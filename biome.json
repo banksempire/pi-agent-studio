@@ -46,7 +46,7 @@
       }
     },
     {
-      "includes": ["src/pi-studio/store/chat.ts", "src/pi-studio/slash/commands.ts"],
+      "includes": ["src/pi-studio/store/chat.ts"],
       "linter": {
         "rules": {
           "suspicious": {

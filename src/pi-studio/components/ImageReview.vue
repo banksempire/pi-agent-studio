@@ -11,13 +11,21 @@ const emit = defineEmits<{ close: [] }>();
 const idx = ref(Math.min(Math.max(0, props.start), props.images.length - 1));
 const urls = computed(() => props.images.map((im) => `data:${im.mimeType};base64,${im.data}`));
 
+function prev() {
+  idx.value = (idx.value - 1 + props.images.length) % props.images.length;
+}
+
+function next() {
+  idx.value = (idx.value + 1) % props.images.length;
+}
+
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     emit('close');
   } else if (e.key === 'ArrowLeft') {
-    idx.value = (idx.value - 1 + props.images.length) % props.images.length;
+    prev();
   } else if (e.key === 'ArrowRight') {
-    idx.value = (idx.value + 1) % props.images.length;
+    next();
   }
 }
 
@@ -39,6 +47,18 @@ onBeforeUnmount(() => keyBinding.release());
 <template>
   <div ref="rootEl" class="img-review" @click.self="emit('close')">
     <button class="img-review-close" title="Close (Esc)" @click="emit('close')"><SvgIcon name="✕" /></button>
+    <button
+      v-if="images.length > 1"
+      class="img-review-nav img-review-nav--prev"
+      title="Previous image (←)"
+      @click="prev"
+    ><SvgIcon name="‹" /></button>
+    <button
+      v-if="images.length > 1"
+      class="img-review-nav img-review-nav--next"
+      title="Next image (→)"
+      @click="next"
+    ><SvgIcon name="›" /></button>
     <div v-if="text" class="img-review-text">{{ text }}</div>
     <div class="img-review-stage">
       <img :src="urls[idx]" class="img-review-main" alt="reviewed image" />
@@ -101,6 +121,32 @@ onBeforeUnmount(() => keyBinding.release());
 }
 .img-review-close:hover {
   background: rgba(255, 255, 255, 0.22);
+}
+.img-review-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 20px;
+  cursor: pointer;
+  z-index: 1;
+}
+.img-review-nav:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+.img-review-nav--prev {
+  left: 12px;
+}
+.img-review-nav--next {
+  right: 12px;
 }
 .img-review-text {
   margin: 40px 24px 0;

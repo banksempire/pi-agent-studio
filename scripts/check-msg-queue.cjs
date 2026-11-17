@@ -665,6 +665,20 @@ function uiQueueRows() {
 
     procs.push(spawnSdkBackend(backendPort));
     await waitUp(backendPort);
+    let uiAfterBoot = [];
+    for (let i = 0; i < 40; i++) {
+      uiAfterBoot = uiQueueRows().filter((r) => r.session_file === FB);
+      if (uiAfterBoot.length === 1 && uiAfterBoot[0].message === 'durable two') break;
+      await delay(250);
+    }
+    report(
+      'restart: the in-flight head is reconciled out of ui_queue (registry owns it)',
+      uiAfterBoot.length === 1 && uiAfterBoot[0].message === 'durable two',
+      JSON.stringify(uiAfterBoot.map((r) => r.message)),
+    );
+
+    fs.writeFileSync(path.join(SDK_STATE_DIR, 'release'), '1');
+
     for (let i = 0; i < 80; i++) {
       sdkHits = readSdkPrompts().filter((p) => p.file === FB && p.message === 'durable two');
       if (sdkHits.length >= 1) break;
@@ -675,14 +689,6 @@ function uiQueueRows() {
       sdkHits.length === 1,
       `deliveries:${sdkHits.length}`,
     );
-    const uiAfterBoot = uiQueueRows().filter((r) => r.session_file === FB);
-    report(
-      'restart: the in-flight head is reconciled out of ui_queue (registry owns it)',
-      uiAfterBoot.length === 1 && uiAfterBoot[0].message === 'durable two',
-      JSON.stringify(uiAfterBoot.map((r) => r.message)),
-    );
-
-    fs.writeFileSync(path.join(SDK_STATE_DIR, 'release'), '1');
 
     console.log('phase 2b — reorder is durable and restores in the new order');
     const FR = makeSession('mq-reorder');

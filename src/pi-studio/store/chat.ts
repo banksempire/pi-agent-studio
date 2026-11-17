@@ -1293,16 +1293,30 @@ function adoptDraftSession(s: ChatSession, file: string): void {
   scheduleWindowPersist();
 }
 
+function carryToolResults(old: DisplayMessage, m: DisplayMessage) {
+  if (m.role !== 'assistant' || !m.toolCalls?.length || !old.toolCalls) return;
+  for (const tc of m.toolCalls) {
+    if (tc.result !== undefined) continue;
+    const prev = old.toolCalls.find((t) => t.id === tc.id);
+    if (!prev || prev.result === undefined) continue;
+    tc.result = prev.result;
+    tc.isError = prev.isError;
+  }
+}
+
 function upsert(s: ChatSession, m: DisplayMessage) {
   const msgs = s.messages;
   const lastIdx = msgs.length - 1;
   if (lastIdx >= 0 && msgs[lastIdx].id === m.id) {
+    carryToolResults(msgs[lastIdx], m);
     msgs[lastIdx] = m;
     return;
   }
   const i = msgs.findIndex((x) => x.id === m.id);
-  if (i >= 0) msgs[i] = m;
-  else msgs.push(m);
+  if (i >= 0) {
+    carryToolResults(msgs[i], m);
+    msgs[i] = m;
+  } else msgs.push(m);
 }
 
 function lastAssistant(s: ChatSession): DisplayMessage | undefined {

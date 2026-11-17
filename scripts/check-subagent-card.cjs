@@ -376,11 +376,11 @@ async function openCard(page, gid, idx) {
       null,
       { timeout: 20000 },
     );
-    const doneHead = await groupHead(page, 'work-asst-live-1');
+    const midRunHead = await groupHead(page, 'work-asst-live-1');
     report(
-      'L6 finished tool card turns ok and the group closes as done',
-      !!doneHead && !doneHead.wip && doneHead.text.includes('2 actions done'),
-      JSON.stringify(doneHead),
+      'L6 finished tool card turns ok while the live tail group stays wip mid-run',
+      !!midRunHead && midRunHead.wip && !midRunHead.text.includes('actions done'),
+      JSON.stringify(midRunHead),
     );
 
     stub.emit('message', liveFile, {
@@ -392,6 +392,12 @@ async function openCard(page, gid, idx) {
     });
     stub.emit('session_status', liveFile, { status: 'idle' });
     await delay(400);
+    const doneHead = await groupHead(page, 'work-asst-live-1');
+    report(
+      'L7 group closes as done once the reply text settles the run',
+      !!doneHead && !doneHead.wip && doneHead.text.includes('2 actions done'),
+      JSON.stringify(doneHead),
+    );
 
     await page.locator('.sf-pl-item', { hasText: 'reload order probe' }).first().click({ force: true });
     await page.waitForFunction(() => !!document.querySelector('[data-part-id="work-order2"]'), null, {

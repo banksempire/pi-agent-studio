@@ -2752,14 +2752,16 @@ export async function fetchMessages(sessionId: string) {
   const params = new URLSearchParams({ file: s.file, limit: String(PAGE_SIZE) });
   try {
     const data = await api<any>(`/api/sessions/messages?${params.toString()}`);
-    s.messages = (data.messages ?? []) as DisplayMessage[];
-    s.messagesLoaded = true;
-    s.oldestId = data.oldestId ?? null;
-    s.hasMoreOlder = !!data.hasMore;
-    s.loadingOlder = false;
-    applySessionInfo(s, data);
+    const live = findSession(sessionId) ?? s;
+    live.messages = (data.messages ?? []) as DisplayMessage[];
+    live.messagesLoaded = true;
+    live.oldestId = data.oldestId ?? null;
+    live.hasMoreOlder = !!data.hasMore;
+    live.loadingOlder = false;
+    applySessionInfo(live, data);
   } catch (e) {
-    s.loadingOlder = false;
+    const live = findSession(sessionId) ?? s;
+    live.loadingOlder = false;
     if (!(e instanceof TypeError)) {
       setSessionError(sessionId, `Failed to load messages: ${e instanceof Error ? e.message : e}`);
     }
@@ -2832,31 +2834,33 @@ export async function syncTail(sessionId: string) {
     : `file=${encodeURIComponent(s.file)}&limit=${String(PAGE_SIZE)}`;
   try {
     const data = await api<any>(`/api/sessions/messages?${query}`);
+    const live = findSession(sessionId);
+    if (!live) return;
     const incoming = (data.messages ?? []) as DisplayMessage[];
     if (incoming.length > 0) {
-      const seenId = new Set(s.messages.map((m) => m.id));
-      const seenTs = new Set(s.messages.map((m) => `${m.role}:${m.ts}`));
+      const seenId = new Set(live.messages.map((m) => m.id));
+      const seenTs = new Set(live.messages.map((m) => `${m.role}:${m.ts}`));
       const fresh: DisplayMessage[] = [];
       for (const m of incoming) {
         if (seenId.has(m.id) || seenTs.has(`${m.role}:${m.ts}`)) continue;
         if (m.role === 'user') {
-          const p = s.messages.findIndex(
+          const p = live.messages.findIndex(
             (x) => x.role === 'user' && x.id.startsWith('pending-') && x.text === m.text,
           );
           if (p >= 0) {
-            s.messages[p] = m;
+            live.messages[p] = m;
             continue;
           }
         }
         fresh.push(m);
       }
-      if (fresh.length > 0) s.messages = [...s.messages, ...fresh];
+      if (fresh.length > 0) live.messages = [...live.messages, ...fresh];
     }
     if (!lastEntryId) {
-      s.oldestId = data.oldestId ?? s.oldestId;
-      s.hasMoreOlder = !!data.hasMore;
+      live.oldestId = data.oldestId ?? live.oldestId;
+      live.hasMoreOlder = !!data.hasMore;
     }
-    applySessionInfo(s, data);
+    applySessionInfo(live, data);
   } catch {}
 }
 

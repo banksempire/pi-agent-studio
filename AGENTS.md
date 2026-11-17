@@ -39,6 +39,7 @@ Area → suite (`npm run <script>`; full list in `package.json`):
 | pinned sessions | `check:pinned` |
 | transcript rows, streaming + scroll | `check:transcript`, `check:stream-scroll`, `check:bubble-anchor` |
 | action-group flash (exactly one flash per group completion, never mid-run) | `check:flash` |
+| transcript load race (fetch response landing on a merged session object) | `check:transcript-race` |
 | message pagination | `check:pagination` |
 | mobile shell | `check:mobile` |
 | SSE robustness | `check:sse` |

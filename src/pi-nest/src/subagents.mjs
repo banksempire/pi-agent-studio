@@ -14,12 +14,12 @@ import {
 } from './workflow-engine.mjs';
 
 export const SUBAGENTS_DIRNAME = '_subagents';
-const CHILD_TOOLS = ['read', 'grep', 'find', 'ls'];
-const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
+export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls'];
+export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
 const CHILD_MODES = ['read', 'write'];
-const CHILD_TIMEOUT_MS = Number(process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS ?? 15 * 60_000);
-const CHILD_WRITE_TIMEOUT_MS = Number(process.env.PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS ?? 30 * 60_000);
-const REPAIR_PROMPT =
+export const CHILD_TIMEOUT_MS = Number(process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS ?? 15 * 60_000);
+export const CHILD_WRITE_TIMEOUT_MS = Number(process.env.PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS ?? 30 * 60_000);
+export const REPAIR_PROMPT =
   'You used tools but never produced a final answer. Respond now with a concise, self-contained summary of your findings. Do not use tools.';
 const RESULT_PREVIEW_CHARS = 400;
 const TOOL_RESULT_CAP = 4000;
@@ -28,14 +28,14 @@ const FEED_MAX_LINES = 40;
 const FEED_MAX_CHARS = 8000;
 const FEED_TICK_MS = 400;
 
-const SUBAGENT_CONTRACT = [
+export const SUBAGENT_CONTRACT = [
   'You are a focused sub-agent spawned by a coordinator.',
   'Your final message is the only thing the coordinator receives - end with a concise, self-contained answer.',
   'You are read-only: gather and report; do not attempt changes.',
   'Do not spawn further agents. Do not prefix shell paths with cd - work from your current directory.',
 ].join(' ');
 
-const SUBAGENT_CONTRACT_WRITE = [
+export const SUBAGENT_CONTRACT_WRITE = [
   'You are a hands-on sub-agent spawned by a coordinator to do coding work.',
   'Work only inside your current directory.',
   'Never git commit, git push, or create branches or worktrees - the coordinator owns version control.',
@@ -49,18 +49,18 @@ function nowLabel() {
   return new Date().toISOString();
 }
 
-function parentFolderId(agentId) {
+export function parentFolderId(agentId) {
   const base = path.basename(String(agentId)).replace(/\.jsonl$/, '');
   return base || `sess-${randomUUID().slice(0, 8)}`;
 }
 
-function modelKeyOf(model) {
+export function modelKeyOf(model) {
   const provider = String(model?.provider ?? 'unknown');
   const id = String(model?.id ?? 'unknown');
   return { provider, model: `${provider}/${id}`.toLowerCase() };
 }
 
-function resolveModel(parentSession, wanted) {
+export function resolveModel(parentSession, wanted) {
   if (!wanted) return parentSession?.model ?? null;
   const wantedLow = String(wanted).toLowerCase();
   const available = parentSession?.modelRuntime?.getAvailableSnapshot?.() ?? [];
@@ -104,14 +104,19 @@ export function createAnswerCollector() {
   };
 }
 
-function truncate(text, cap = TOOL_RESULT_CAP, location = '') {
+export function truncate(text, cap = TOOL_RESULT_CAP, location = '') {
   const t = String(text ?? '');
   if (t.length <= cap) return t;
   return `${t.slice(0, cap)}\n… [truncated - full result: ${location || 'not persisted'}]`;
 }
 
-export function createSubagentManager({ sessionsRoot, getSession = () => null, limits = {} } = {}) {
-  const governor = new SlotGovernor(limits);
+export function createSubagentManager({
+  sessionsRoot,
+  getSession = () => null,
+  limits = {},
+  governor: sharedGovernor = null,
+} = {}) {
+  const governor = sharedGovernor ?? new SlotGovernor(limits);
   const runs = new Map();
   const byParent = new Map();
 
@@ -776,7 +781,7 @@ export function createSubagentManager({ sessionsRoot, getSession = () => null, l
     return out;
   }
 
-  function gc({ session = null, before = null, all = false, dryRun = false } = {}) {
+  function gc({ session = null, before = null, all = false, dryRun = false, isLive = () => false } = {}) {
     if (!session && !before && !all) {
       return { ok: false, error: 'choose a target: --session <id>, --before <duration|ts>, or --all' };
     }
@@ -802,6 +807,7 @@ export function createSubagentManager({ sessionsRoot, getSession = () => null, l
         const row = readChildRow(p, e.name);
         if (!row) continue;
         if (runs.has(row.id)) continue;
+        if (isLive(row.id, row)) continue;
         if (row.status === 'running') continue;
         if (cutoff !== null) {
           const ts = row.finishedAt ?? row.startedAt ?? 0;
@@ -867,6 +873,7 @@ export function createSubagentManager({ sessionsRoot, getSession = () => null, l
         if (!existsSync(resultPath)) continue;
         try {
           const meta = JSON.parse(readFileSync(resultPath, 'utf8'));
+          if (meta.kind === 'swarm') continue;
           if (meta.status !== 'running') continue;
           meta.status = 'interrupted';
           meta.error = 'backend restarted while the sub-agent was running';

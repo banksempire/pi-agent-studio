@@ -41,6 +41,7 @@
     "check:stream-scroll": "node scripts/check-stream-scroll.cjs",
     "check:flash": "node scripts/check-flash.cjs",
     "check:bubble-anchor": "node scripts/check-bubble-anchor.cjs",
+    "check:workgroups": "node scripts/check-workgroups.cjs",
     "check:backend-restart": "node scripts/check-backend-restart.cjs",
     "check:restart-selfkill": "node scripts/check-restart-selfkill.cjs",
     "check:modelapi": "node scripts/check-model-api.cjs",

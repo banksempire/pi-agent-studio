@@ -47,6 +47,7 @@
     "check:peakhours": "node scripts/check-peak-hours.cjs",
     "check:scheduler": "node scripts/check-scheduler.cjs",
     "check:subagents": "node scripts/check-subagents.cjs",
+    "check:toolusage": "node scripts/check-toolusage.cjs",
     "check:swarm": "node scripts/check-swarm.cjs",
     "check:subagent-card": "node scripts/check-subagent-card.cjs",
     "check:transcript": "node scripts/check-transcript.cjs"

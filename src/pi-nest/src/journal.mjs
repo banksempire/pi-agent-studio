@@ -143,6 +143,15 @@ function applySchema(db) {
       pinned_at INTEGER NOT NULL
     );
   `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tool_usage (
+      tool_name TEXT NOT NULL,
+      day TEXT NOT NULL,
+      calls INTEGER NOT NULL DEFAULT 0,
+      errors INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (tool_name, day)
+    );
+  `);
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -233,6 +242,15 @@ export function openJournal(dbPath, { spillPath = null, legacyStatesPath = null 
     ),
     pinClear: db.prepare('DELETE FROM session_pins WHERE file = ?'),
     pinList: db.prepare('SELECT file FROM session_pins ORDER BY pinned_at DESC, file DESC'),
+    toolCall: db.prepare(
+      'INSERT INTO tool_usage (tool_name, day, calls, errors) VALUES (?, ?, 1, 0) ON CONFLICT(tool_name, day) DO UPDATE SET calls = calls + 1',
+    ),
+    toolError: db.prepare(
+      'INSERT INTO tool_usage (tool_name, day, calls, errors) VALUES (?, ?, 0, 1) ON CONFLICT(tool_name, day) DO UPDATE SET errors = errors + 1',
+    ),
+    toolSummary: db.prepare(
+      "SELECT tool_name AS tool, SUM(calls) AS calls, SUM(errors) AS errors FROM tool_usage WHERE day >= date('now', '-' || ? || ' days') GROUP BY tool_name ORDER BY SUM(calls) DESC",
+    ),
     uiClearAll: db.prepare('UPDATE sessions SET ui_state = NULL, ui_error = ?'),
     uiUpsert: db.prepare(
       'INSERT INTO sessions (file, ui_state, ui_error) VALUES (?, ?, ?) ON CONFLICT(file) DO UPDATE SET ui_state = excluded.ui_state, ui_error = excluded.ui_error',
@@ -617,6 +635,36 @@ export function openJournal(dbPath, { spillPath = null, legacyStatesPath = null 
         return stmt.pinList.all().map((r) => r.file);
       } catch (e) {
         warn('listPins', e);
+        return [];
+      }
+    },
+    recordToolCall(toolName) {
+      try {
+        stmt.toolCall.run(String(toolName), new Date().toISOString().slice(0, 10));
+        return true;
+      } catch (e) {
+        warn('recordToolCall', e);
+        return false;
+      }
+    },
+    recordToolError(toolName) {
+      try {
+        stmt.toolError.run(String(toolName), new Date().toISOString().slice(0, 10));
+        return true;
+      } catch (e) {
+        warn('recordToolError', e);
+        return false;
+      }
+    },
+    toolUsageSummary(days = 7) {
+      try {
+        return stmt.toolSummary.all(Number(days)).map((r) => ({
+          tool: r.tool,
+          calls: Number(r.calls),
+          errors: Number(r.errors),
+        }));
+      } catch (e) {
+        warn('toolUsageSummary', e);
         return [];
       }
     },

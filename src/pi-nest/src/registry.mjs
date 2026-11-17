@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { extractText, hashId, messageId, newSessionPath, sdk, toDisplayMessage } from './sdk-bridge.mjs';
+import { createToolTelemetry } from './telemetry.mjs';
 
 export const STALE_RUN_MS = Number(process.env.PI_NEST_STALE_RUN_MS ?? 20 * 60 * 1000);
 export const IDLE_EVICT_MS = Number(process.env.PI_NEST_IDLE_EVICT_MS ?? 60 * 60 * 1000);
@@ -138,12 +139,14 @@ export class AgentRegistry extends EventEmitter {
   #pending = new Map();
   #opening = new Map();
   #journal;
+  #telemetry;
   #subagents = null;
   #swarm = null;
 
   constructor({ journal = null } = {}) {
     super();
     this.#journal = journal;
+    this.#telemetry = createToolTelemetry(journal);
   }
 
   setSubagents(subagents) {
@@ -594,6 +597,7 @@ export class AgentRegistry extends EventEmitter {
   #attach(agentId, live) {
     live.session.subscribe((ev) => {
       live.lastEventAt = Date.now();
+      this.#telemetry?.onEvent(ev);
       try {
         switch (ev.type) {
           case 'agent_start':

@@ -6,7 +6,7 @@ import { createViewListenerBinder, hostDocOf, hostViewOf } from '@sf/lib/overlay
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
-import { ActionBubble, ActionGroup, type ActionKind, actionName } from '../actionBubble';
+import { ActionBubble, ActionGroup, type ActionKind, type ActionStatus, actionName } from '../actionBubble';
 import { dataUrlOf, processImageFile } from '../imageAttach';
 import {
   attachmentsOf,
@@ -748,29 +748,30 @@ watch(
 );
 
 const flash = ref<Record<string, 'ok' | 'fail'>>({});
-const prevGroupWip = new Map<string, boolean>();
+const prevBubbleStatus = new Map<string, ActionStatus>();
 watch(items, (list) => {
   for (const item of list) {
     if (item.kind !== 'agent') continue;
     for (const part of item.parts) {
       if (part.kind !== 'group') continue;
-      const g = part.group;
-      const prev = prevGroupWip.get(g.id);
-      if (prev === true && !g.wip) {
-        const kind = g.bubbles.some((b) => b.status === 'fail') ? 'fail' : 'ok';
-        const gid = g.id;
-        const sid = props.sessionId;
-        flash.value = { ...flash.value, [gid]: kind };
-        window.setTimeout(() => {
-          if (props.sessionId !== sid) return;
-          if (flash.value[gid]) {
-            const next = { ...flash.value };
-            delete next[gid];
-            flash.value = next;
-          }
-        }, 1400);
+      for (const b of part.group.bubbles) {
+        const prev = prevBubbleStatus.get(b.key);
+        if (prev === 'pending' && b.status !== 'pending') {
+          const kind = b.status === 'ok' ? 'ok' : 'fail';
+          const gid = part.group.id;
+          const sid = props.sessionId;
+          flash.value = { ...flash.value, [gid]: kind };
+          window.setTimeout(() => {
+            if (props.sessionId !== sid) return;
+            if (flash.value[gid]) {
+              const next = { ...flash.value };
+              delete next[gid];
+              flash.value = next;
+            }
+          }, 1400);
+        }
+        prevBubbleStatus.set(b.key, b.status);
       }
-      prevGroupWip.set(g.id, g.wip);
     }
   }
 });

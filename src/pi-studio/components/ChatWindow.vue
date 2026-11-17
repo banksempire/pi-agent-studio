@@ -564,6 +564,8 @@ const items = computed<ChatItem[]>(() => {
   const out: ChatItem[] = [];
   const work: { src: number; mv: PendingMove }[] = [];
   let workId = '';
+  let workSeq = 0;
+  let workSeqMsg = '';
   const parts: AgentPart[] = [];
   let header: TurnHeader = {};
 
@@ -621,7 +623,14 @@ const items = computed<ChatItem[]>(() => {
     kind: ActionKind,
     mv: Omit<PendingMove, 'kind' | 'name'> & { name?: string },
   ) => {
-    if (!workId) workId = `work-${msgId}`;
+    if (!workId) {
+      if (workSeqMsg !== msgId) {
+        workSeqMsg = msgId;
+        workSeq = 0;
+      }
+      workId = workSeq === 0 ? `work-${msgId}` : `work-${msgId}#${workSeq}`;
+      workSeq++;
+    }
     ensureHeader(header, msgs[src]);
     work.push({ src, mv: { ...mv, kind, name: actionName(kind, mv.name) } });
   };

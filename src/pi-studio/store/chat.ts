@@ -1293,6 +1293,19 @@ function adoptDraftSession(s: ChatSession, file: string): void {
   scheduleWindowPersist();
 }
 
+function carryToolResults(s: ChatSession, m: DisplayMessage) {
+  if (m.role !== 'assistant' || !m.toolCalls?.length) return;
+  const old = s.messages.find((x) => x.id === m.id);
+  if (!old?.toolCalls) return;
+  for (const tc of m.toolCalls) {
+    if (tc.result !== undefined) continue;
+    const prev = old.toolCalls.find((t) => t.id === tc.id);
+    if (!prev || prev.result === undefined) continue;
+    tc.result = prev.result;
+    tc.isError = prev.isError;
+  }
+}
+
 function upsert(s: ChatSession, m: DisplayMessage) {
   const msgs = s.messages;
   const lastIdx = msgs.length - 1;
@@ -1421,6 +1434,7 @@ function handleEvent(ev: any) {
       } else if (m.role === 'toolResult') {
         mergeToolResult(s, m.toolCallId ?? '', m.text, !!m.isError);
       } else {
+        carryToolResults(s, m);
         upsert(s, m);
         if (m.role === 'assistant' && !s.streaming) {
           s.streaming = true;

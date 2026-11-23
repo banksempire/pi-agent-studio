@@ -42,6 +42,19 @@ export const STUB_RUNTIME_MODELS = [
     api: 'openai-completions',
     baseUrl: 'https://stub.example/v1',
   },
+  {
+    id: 'stub-flash',
+    provider: 'stub',
+    name: 'Stub Flash',
+    reasoning: true,
+    contextWindow: 128000,
+    maxTokens: 8192,
+    thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high', max: 'max' },
+    cost: { input: 0.1, output: 0.3, cacheRead: 0.01, cacheWrite: 0.1 },
+    input: ['text'],
+    api: 'openai-completions',
+    baseUrl: 'https://stub.example/v1',
+  },
 ];
 
 export function getAgentDir() {
@@ -153,6 +166,18 @@ async function runChildPrompt(session, file, message) {
   if (behavior === 'fail') {
     session.emit({ type: 'agent_settled' });
     throw new Error('stub child failure');
+  }
+  if (behavior === 'provider-error') {
+    const msg = {
+      role: 'assistant',
+      content: [],
+      stopReason: 'error',
+      errorMessage: rule.reply ?? '401 authentication_error api_key_expired',
+    };
+    appendEntry(file, msg);
+    session.emit({ type: 'message_end', message: msg });
+    session.emit({ type: 'agent_settled' });
+    return;
   }
   if (behavior === 'tool-then-empty') {
     const msg = assistantMessage([

@@ -288,6 +288,109 @@ async function engineTests() {
   report('collector resets on every tool call', coll.answer() === 'recovered');
   coll.push({ role: 'user', content: [{ type: 'text', text: 'ignore me' }] });
   report('collector ignores non-assistant messages', coll.answer() === 'recovered');
+  const errColl = createAnswerCollector();
+  errColl.push({ role: 'assistant', content: [], stopReason: 'error', errorMessage: '401 boom' });
+  report(
+    'collector records provider error stop',
+    errColl.error() === '401 boom' && errColl.answer() === '',
+    JSON.stringify([errColl.error(), errColl.answer()]),
+  );
+  const okColl = createAnswerCollector();
+  okColl.push({ role: 'assistant', content: [{ type: 'text', text: 'fine' }], stopReason: 'stop' });
+  report('collector clean when no error stop', okColl.error() === null, String(okColl.error()));
+
+  console.log('spec defaults + timeouts');
+  const vDefaults = engine.validateSpec({
+    name: 'defs',
+    defaults: { model: 'm', thinking: 'low' },
+    nodes: [
+      { id: 'a', prompt: 'x' },
+      { id: 'b', needs: ['a'], prompt: 'y', model: 'm2', thinking: 'off' },
+    ],
+  });
+  report(
+    'defaults fill model + thinking, node value wins',
+    vDefaults.ok &&
+      vDefaults.normalized.nodes[0].model === 'm' &&
+      vDefaults.normalized.nodes[0].thinking === 'low' &&
+      vDefaults.normalized.nodes[1].model === 'm2' &&
+      vDefaults.normalized.nodes[1].thinking === 'off',
+    JSON.stringify(vDefaults.normalized?.nodes?.map((n) => [n.model, n.thinking])),
+  );
+  const vTimeoutDefault = engine.validateSpec({
+    defaults: { timeout: 'none' },
+    nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'off' }],
+  });
+  report(
+    'defaults.timeout none flows to node',
+    vTimeoutDefault.ok && vTimeoutDefault.normalized.nodes[0].timeout === null,
+    JSON.stringify(vTimeoutDefault.normalized?.nodes?.[0]?.timeout),
+  );
+  const vTimeoutNode = engine.validateSpec({
+    defaults: { timeout: 'none' },
+    nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'off', timeout: 1200 }],
+  });
+  report(
+    'node timeout overrides default',
+    vTimeoutNode.ok && vTimeoutNode.normalized.nodes[0].timeout === 1200,
+    JSON.stringify(vTimeoutNode.normalized?.nodes?.[0]?.timeout),
+  );
+  const badDefaults = engine.validateSpec({ defaults: 'nope', nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'defaults must be an object',
+    !badDefaults.ok && badDefaults.error.includes('spec.defaults must be an object'),
+    badDefaults.error,
+  );
+  const badDefTimeout = engine.validateSpec({
+    defaults: { timeout: 0 },
+    nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'off' }],
+  });
+  report(
+    'defaults.timeout zero rejected',
+    !badDefTimeout.ok && badDefTimeout.error.includes("must be a positive number of milliseconds or 'none'"),
+    badDefTimeout.error,
+  );
+  const zeroNode = engine.validateSpec({
+    nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'off', timeout: 0 }],
+  });
+  report(
+    'node timeout zero rejected, points at none',
+    !zeroNode.ok && zeroNode.error.includes("positive number of milliseconds or 'none'"),
+    zeroNode.error,
+  );
+  const negNode = engine.validateSpec({
+    nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'off', timeout: -5 }],
+  });
+  report('node timeout negative rejected', !negNode.ok && negNode.error.includes("'none'"), negNode.error);
+  const badThinkingDefault = engine.validateSpec({
+    defaults: { thinking: 'banana' },
+    nodes: [{ id: 'a', prompt: 'x' }],
+  });
+  report(
+    'defaults.thinking validated',
+    !badThinkingDefault.ok && badThinkingDefault.error.includes('spec.defaults.thinking'),
+    badThinkingDefault.error,
+  );
+
+  console.log('model resolution order');
+  const { resolveModel } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
+  const zaiModel = { provider: 'zai-coding-cn', id: 'glm-5.3-flash' };
+  const ocModel = { provider: 'opencode', id: 'glm-5.3-flash' };
+  const modelParent = { model: zaiModel, modelRuntime: { getAvailableSnapshot: () => [ocModel, zaiModel] } };
+  report(
+    'unprefixed id resolves to the session provider first',
+    resolveModel(modelParent, 'glm-5.3-flash') === zaiModel,
+  );
+  report(
+    'prefixed id resolves to the named provider',
+    resolveModel(modelParent, 'opencode/glm-5.3-flash') === ocModel,
+  );
+  report(
+    'prefixed session-provider id still resolves',
+    resolveModel(modelParent, 'zai-coding-cn/glm-5.3-flash') === zaiModel,
+  );
+  report('unknown id stays undefined', resolveModel(modelParent, 'nope/missing') === undefined);
+  report('no wanted returns the session model', resolveModel(modelParent) === zaiModel);
 }
 
 async function managerTests() {
@@ -843,6 +946,193 @@ async function managerTests() {
 
   manager.gc({ session: parentId });
   report('thinking test runs cleaned up', !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1')));
+
+  console.log('provider error surfacing');
+  appendChildRule({
+    match: 'provider dies',
+    behavior: 'provider-error',
+    reply: '401 authentication_error api_key_expired (provider opencode)',
+  });
+  const promptsBeforeErr = childPrompts().length;
+  const [errRun] = await manager.runTasks(parentId, [
+    { prompt: 'provider dies now', model: 'stub/stub-flash', thinking: 'low' },
+  ]);
+  report(
+    'provider error fails the run with the provider message',
+    errRun.status === 'failed' && errRun.error.includes('provider error:') && errRun.error.includes('401'),
+    errRun.error,
+  );
+  const errPrompts = childPrompts()
+    .slice(promptsBeforeErr)
+    .map((p) => p.message);
+  report('no repair nudge after provider error', errPrompts.length === 1, JSON.stringify(errPrompts));
+  const errMeta = readChildResults('parent-1').find((r) => r.id === errRun.id);
+  report(
+    'result.json carries errorDetail + transcript path',
+    String(errMeta?.errorDetail ?? '').includes('401') &&
+      typeof errMeta?.transcript === 'string' &&
+      fs.existsSync(errMeta.transcript),
+    JSON.stringify([errMeta?.errorDetail, errMeta?.transcript]),
+  );
+
+  console.log('thinking floor mapping');
+  appendChildRule({ match: 'flash probe', behavior: 'reply', reply: 'flash done' });
+  const [flashRun] = await manager.runTasks(parentId, [
+    { prompt: 'flash probe off', model: 'stub/stub-flash', thinking: 'off' },
+  ]);
+  report(
+    'off maps to model floor on ladder without off',
+    flashRun.status === 'completed',
+    `${flashRun.status}:${flashRun.error}`,
+  );
+  const flashMeta = readChildResults('parent-1').find((r) => r.id === flashRun.id);
+  report(
+    'result.json records requested + applied thinking',
+    flashMeta?.thinking === 'off' && flashMeta?.thinkingApplied === 'low',
+    JSON.stringify([flashMeta?.thinking, flashMeta?.thinkingApplied]),
+  );
+  report(
+    'child session ran at the mapped floor',
+    childSessions().some((s) => s.file.includes(flashRun.id) && s.thinkingLevel === 'low'),
+    JSON.stringify(childSessions().map((s) => [s.file.split('/').pop(), s.thinkingLevel])),
+  );
+  const [flashMin] = await manager.runTasks(parentId, [
+    { prompt: 'flash probe minimal', model: 'stub/stub-flash', thinking: 'minimal' },
+  ]);
+  report('minimal maps to the floor too', flashMin.status === 'completed', flashMin.error);
+  const [flashBad] = await manager.runTasks(parentId, [
+    { prompt: 'flash probe unsupported', model: 'stub/stub-flash', thinking: 'medium' },
+  ]);
+  report(
+    'genuinely unsupported level still fails',
+    flashBad.status === 'failed' &&
+      flashBad.error.includes("unsupported thinking level 'medium' for model stub-flash"),
+    flashBad.error,
+  );
+  appendChildRule({ match: 'flash defaults', behavior: 'reply', reply: 'defaults done' });
+  const wfFloor = await manager.runWorkflow(parentId, {
+    name: 'floorspec',
+    defaults: { model: 'stub/stub-flash', thinking: 'off', timeout: 'none' },
+    nodes: [{ id: 'a', prompt: 'flash defaults work' }],
+  });
+  report('workflow defaults fill model + thinking', wfFloor.ok, wfFloor.error);
+  const floorMeta = readChildResults('parent-1').find((r) => r.label === 'floorspec:a');
+  report(
+    'workflow defaults node ran at floor with none timeout',
+    floorMeta?.thinkingApplied === 'low' && floorMeta?.timeoutMs === null,
+    JSON.stringify([floorMeta?.thinking, floorMeta?.thinkingApplied, floorMeta?.timeoutMs]),
+  );
+  manager.gc({ session: parentId });
+
+  console.log('per-node timeout');
+  appendChildRule({ match: 'hang tight', behavior: 'hang' });
+  const killStart = Date.now();
+  const wfTimeout = await manager.runWorkflow(parentId, {
+    name: 'quickkill',
+    nodes: [{ id: 'a', prompt: 'hang tight but bounded', model: 'stub-pro', thinking: 'off', timeout: 300 }],
+  });
+  const killMs = Date.now() - killStart;
+  report(
+    'node timeout kills a hung child quickly',
+    !wfTimeout.ok && wfTimeout.error.includes('a: timed out') && killMs < 2000,
+    `${wfTimeout.error} (${killMs}ms)`,
+  );
+  const toMeta = readChildResults('parent-1').find((r) => r.label === 'quickkill:a');
+  report(
+    'result.json flags timedOut + timeoutMs',
+    toMeta?.timedOut === true && toMeta?.timeoutMs === 300,
+    JSON.stringify([toMeta?.timedOut, toMeta?.timeoutMs]),
+  );
+  report(
+    'timed-out node carries the transcript path',
+    typeof toMeta?.transcript === 'string' && fs.existsSync(toMeta.transcript),
+    String(toMeta?.transcript),
+  );
+  const noneStart = Date.now();
+  const releaseTimer = setTimeout(() => {
+    fs.writeFileSync(path.join(STUB_STATE_DIR, 'release'), 'go');
+  }, 400);
+  const wfNone = await manager.runWorkflow(parentId, {
+    name: 'unbounded',
+    defaults: { timeout: 'none' },
+    nodes: [{ id: 'a', prompt: 'hang tight but released', model: 'stub-pro', thinking: 'off' }],
+  });
+  clearTimeout(releaseTimer);
+  try {
+    fs.rmSync(path.join(STUB_STATE_DIR, 'release'));
+  } catch {}
+  const noneMs = Date.now() - noneStart;
+  report(
+    "timeout 'none' lets the child settle instead of killing it",
+    wfNone.ok && noneMs >= 380,
+    `${wfNone.error} (${noneMs}ms)`,
+  );
+  manager.gc({ session: parentId });
+
+  console.log('orphan service teardown sweep');
+  const { sweepRunServices, isProcessAlive } = await import(
+    pathToFileURL(path.join(NEST, 'teardown.mjs')).href
+  );
+  const spawnOrphan = (cwd) =>
+    new Promise((resolve) => {
+      const sh = spawn('sh', ['-c', 'sleep 30 & echo $!'], {
+        cwd,
+        detached: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      let out = '';
+      sh.stdout.on('data', (c) => (out += c));
+      sh.on('exit', () => resolve({ pid: Number(out.trim()), pgid: sh.pid }));
+    });
+  const svcRoot = path.join(TMP, 'svc-root');
+  const pidsDir = path.join(svcRoot, '.studio', 'state', 'instances', 'inst', 'pids');
+  fs.mkdirSync(pidsDir, { recursive: true });
+  const orphan = await spawnOrphan(svcRoot);
+  await delay(150);
+  const orphanPidFile = path.join(pidsDir, 'backend.json');
+  fs.writeFileSync(
+    orphanPidFile,
+    `${JSON.stringify({ pid: orphan.pid, pgid: orphan.pgid, service: 'backend', instance: 'inst', cwd: svcRoot })}\n`,
+  );
+  const foreignPidFile = path.join(pidsDir, 'foreign.json');
+  fs.writeFileSync(
+    foreignPidFile,
+    `${JSON.stringify({ pid: process.pid, pgid: process.pid, service: 'web', instance: 'inst', cwd: PRODUCT_ROOT })}\n`,
+  );
+  const sweep = await sweepRunServices(svcRoot);
+  report(
+    'sweep kills the orphaned service and cleans its pidfile',
+    sweep.killed.length === 1 && sweep.killed[0].pid === orphan.pid && !fs.existsSync(orphanPidFile),
+    JSON.stringify(sweep.killed),
+  );
+  await delay(100);
+  report('orphan process is dead', !isProcessAlive(orphan.pid), `pid ${orphan.pid}`);
+  report(
+    'sweep spares the foreign-cwd process and keeps its pidfile',
+    sweep.skipped.some((s) => s.pid === process.pid) && fs.existsSync(foreignPidFile),
+    JSON.stringify(sweep.skipped),
+  );
+  const orphan2 = await spawnOrphan(svcRoot);
+  await delay(150);
+  fs.writeFileSync(
+    orphanPidFile,
+    `${JSON.stringify({ pid: orphan2.pid, pgid: orphan2.pid, service: 'backend', instance: 'inst', cwd: svcRoot })}\n`,
+  );
+  const prevCwdEnv = process.env.PI_STUDIO_CWD;
+  process.env.PI_STUDIO_CWD = svcRoot;
+  const guarded = await sweepRunServices(svcRoot);
+  report(
+    'sweep never touches the shared workspace root instances',
+    guarded.killed.length === 0 && fs.existsSync(orphanPidFile),
+    JSON.stringify(guarded.killed),
+  );
+  process.env.PI_STUDIO_CWD = prevCwdEnv;
+  const sweep2 = await sweepRunServices(svcRoot);
+  report('guard lifted: sweep kills the remaining orphan', sweep2.killed.length === 1);
+  report(
+    'sweep on a root without pidfiles is a no-op',
+    (await sweepRunServices(path.join(TMP, 'nothing-here'))).killed.length === 0,
+  );
 
   return { manager, parentId };
 }

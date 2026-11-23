@@ -3,10 +3,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import path from 'node:path';
 import { SlotGovernor } from './governor.mjs';
 import { sdk, supportedThinkingLevels, textOf, typebox } from './sdk-bridge.mjs';
+import { sweepRunServices } from './teardown.mjs';
 import {
   applyItem,
   interpolatePrompt,
   MAX_TASKS,
+  normalizeTimeoutMs,
   splitForEachEntries,
   THINKING_LEVELS,
   validateSpec,
@@ -17,8 +19,8 @@ export const SUBAGENTS_DIRNAME = '_subagents';
 export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls'];
 export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
 const CHILD_MODES = ['read', 'write'];
-export const CHILD_TIMEOUT_MS = Number(process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS ?? 15 * 60_000);
-export const CHILD_WRITE_TIMEOUT_MS = Number(process.env.PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS ?? 30 * 60_000);
+export const CHILD_TIMEOUT_MS = Number(process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS ?? 30 * 60_000);
+export const CHILD_WRITE_TIMEOUT_MS = Number(process.env.PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS ?? 60 * 60_000);
 export const REPAIR_PROMPT =
   'You used tools but never produced a final answer. Respond now with a concise, self-contained summary of your findings. Do not use tools.';
 const RESULT_PREVIEW_CHARS = 400;
@@ -63,12 +65,25 @@ export function modelKeyOf(model) {
 export function resolveModel(parentSession, wanted) {
   if (!wanted) return parentSession?.model ?? null;
   const wantedLow = String(wanted).toLowerCase();
+  const parent = parentSession?.model;
+  if (parent && String(parent.id).toLowerCase() === wantedLow) return parent;
   const available = parentSession?.modelRuntime?.getAvailableSnapshot?.() ?? [];
   for (const m of available) {
-    if (String(m.id).toLowerCase() === wantedLow) return m;
     if (`${String(m.provider)}/${String(m.id)}`.toLowerCase() === wantedLow) return m;
   }
+  for (const m of available) {
+    if (String(m.id).toLowerCase() === wantedLow) return m;
+  }
   return undefined;
+}
+
+export function resolveThinking(model, wanted) {
+  const supported = supportedThinkingLevels(model);
+  if (supported.includes(wanted)) return { level: wanted, mapped: false };
+  if (wanted === 'off' || wanted === 'minimal') {
+    return { level: supported[0] ?? 'off', mapped: true };
+  }
+  return null;
 }
 
 export function finalAnswerFromTurns(turns) {
@@ -86,9 +101,13 @@ export function finalAnswerFromTurns(turns) {
 
 export function createAnswerCollector() {
   let parts = [];
+  let lastError = null;
   return {
     push(message) {
       if (message?.role !== 'assistant') return;
+      if (message.stopReason === 'error' && message.errorMessage) {
+        lastError = String(message.errorMessage);
+      }
       const hasToolCalls =
         Array.isArray(message.content) && message.content.some((b) => b?.type === 'toolCall');
       if (hasToolCalls) {
@@ -100,6 +119,9 @@ export function createAnswerCollector() {
     },
     answer() {
       return parts.join('\n').trim();
+    },
+    error() {
+      return lastError;
     },
   };
 }
@@ -206,6 +228,10 @@ export function createSubagentManager({
     return path.join(baseDir(run.parent), run.id, 'result.json');
   }
 
+  function transcriptPathFor(run) {
+    return path.join(baseDir(run.parent), run.id, 'transcript.jsonl');
+  }
+
   function childSession(run, parentSession, modelRuntime, model, thinkingLevel) {
     const parent = parentSession ?? getSession(run.parent);
     const cwd = resolveRunCwd(run, parent);
@@ -283,38 +309,56 @@ export function createSubagentManager({
       const collected = createAnswerCollector();
       subscribeChild(child.session, collected, feed);
       let timedOut = false;
-      const timeoutMs = run.mode === 'write' ? CHILD_WRITE_TIMEOUT_MS : CHILD_TIMEOUT_MS;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        child.session.abort().catch(() => {});
-      }, timeoutMs);
-      timer.unref?.();
+      const effectiveTimeoutMs =
+        run.timeoutMs === null
+          ? null
+          : (run.timeoutMs ?? (run.mode === 'write' ? CHILD_WRITE_TIMEOUT_MS : CHILD_TIMEOUT_MS));
+      let timer = null;
+      if (effectiveTimeoutMs !== null) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          child.session.abort().catch(() => {});
+        }, effectiveTimeoutMs);
+        timer.unref?.();
+      }
       try {
         await child.session.prompt(run.prompt);
         if (run.status === 'aborted') {
           run.error = run.error || 'parent aborted';
         } else if (timedOut) {
           run.status = 'failed';
+          run.timedOut = true;
           run.error = 'timed out';
+          const sweep = await sweepRunServices(resolveRunCwd(run, parentSession));
+          if (sweep.killed.length > 0) {
+            run.error += `; teardown killed ${sweep.killed.length} orphaned service process(es)`;
+          }
         } else {
           let answer = collected.answer();
-          if (!answer) {
-            await child.session.prompt(REPAIR_PROMPT);
-            answer = collected.answer();
-          }
-          if (!answer) {
+          const providerError = collected.error();
+          if (!answer && providerError) {
             run.status = 'failed';
-            run.error = 'child produced no final answer';
+            run.error = `provider error: ${providerError}`;
+            run.errorDetail = providerError;
           } else {
-            run.status = 'completed';
-            run.result = answer;
+            if (!answer) {
+              await child.session.prompt(REPAIR_PROMPT);
+              answer = collected.answer();
+            }
+            if (!answer) {
+              run.status = 'failed';
+              run.error = 'child produced no final answer';
+            } else {
+              run.status = 'completed';
+              run.result = answer;
+            }
           }
         }
       } catch (e) {
         run.status = 'failed';
         run.error = String(e?.message ?? e);
       } finally {
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
       }
     } catch (e) {
       run.status = 'failed';
@@ -352,11 +396,16 @@ export function createSubagentManager({
             prompt: run.prompt,
             model: run.model ?? null,
             thinking: run.thinking ?? null,
+            thinkingApplied: run.thinkingApplied ?? null,
             cwd: run.cwd ?? null,
             mode: run.mode ?? 'read',
             branch: run.branch ?? null,
+            timeoutMs: run.timeoutMs ?? null,
+            timedOut: !!run.timedOut,
             result: run.result ?? '',
             error: run.error ?? '',
+            errorDetail: run.errorDetail ?? null,
+            transcript: transcriptPathFor(run),
             startedAt: run.startedAt ?? null,
             finishedAt: run.finishedAt ?? null,
             updatedAt: nowLabel(),
@@ -382,9 +431,13 @@ export function createSubagentManager({
       prompt: t.prompt,
       model: t.model ?? null,
       thinking: t.thinking ?? null,
+      thinkingApplied: null,
       cwd: t.cwd ?? null,
       mode: t.mode ?? 'read',
       branch: typeof t.branch === 'string' && t.branch.trim() ? t.branch : null,
+      timeoutMs: normalizeTimeoutMs(t.timeout),
+      timedOut: false,
+      errorDetail: null,
       status: 'queued',
       result: '',
       error: '',
@@ -398,24 +451,31 @@ export function createSubagentManager({
           run.error = `invalid mode '${run.mode}' (use read|write)`;
           return Promise.resolve();
         }
+        if (Number.isNaN(run.timeoutMs)) {
+          run.status = 'failed';
+          run.error = `timeout must be a positive number of milliseconds or 'none'`;
+          return Promise.resolve();
+        }
         const model = resolveModel(parent, run.model);
         if (run.model && model === undefined) {
           run.status = 'failed';
           run.error = `unknown model '${run.model}'`;
           return Promise.resolve();
         }
-        if (run.thinking && !supportedThinkingLevels(model).includes(run.thinking)) {
+        const thinking = resolveThinking(model, run.thinking);
+        if (run.thinking && !thinking) {
           run.status = 'failed';
           run.error = `unsupported thinking level '${run.thinking}' for model ${
             model?.id ?? 'unknown'
           } (supported: ${supportedThinkingLevels(model).join(', ')})`;
           return Promise.resolve();
         }
+        run.thinkingApplied = thinking?.level ?? null;
         return runOne(run, {
           parentSession: parent,
           modelRuntime: parent.modelRuntime,
           model,
-          thinkingLevel: run.thinking ?? undefined,
+          thinkingLevel: thinking?.level ?? undefined,
           onUpdate,
         });
       }),
@@ -444,7 +504,8 @@ export function createSubagentManager({
           results.set(nodeId, { status: 'failed', text: '', error: `unknown model '${node.model}'` });
           continue;
         }
-        if (node.thinking && !supportedThinkingLevels(model).includes(node.thinking)) {
+        const thinking = resolveThinking(model, node.thinking);
+        if (node.thinking && !thinking) {
           results.set(nodeId, {
             status: 'failed',
             text: '',
@@ -465,9 +526,13 @@ export function createSubagentManager({
             prompt,
             model: node.model ?? null,
             thinking: node.thinking ?? null,
+            thinkingApplied: null,
             cwd: node.cwd ?? null,
             mode: node.mode ?? 'read',
             branch: node.branch ?? null,
+            timeoutMs: node.timeout,
+            timedOut: false,
+            errorDetail: null,
             nodeId,
             status: 'queued',
             result: '',
@@ -475,11 +540,12 @@ export function createSubagentManager({
             startedAt: null,
             finishedAt: null,
           };
+          run.thinkingApplied = thinking?.level ?? null;
           const done = runOne(run, {
             parentSession: parent,
             modelRuntime: parent.modelRuntime,
             model,
-            thinkingLevel: node.thinking ?? undefined,
+            thinkingLevel: thinking?.level ?? undefined,
             onUpdate,
           }).then(() => {
             if (!instances.has(nodeId)) instances.set(nodeId, []);
@@ -610,6 +676,12 @@ export function createSubagentManager({
                   "Hands tier: 'read' (default; read/grep/find/ls) or 'write' (adds edit/write/bash for coding work in its own worktree)",
               }),
             ),
+            timeout: typebox.Type.Optional(
+              typebox.Type.Union([typebox.Type.Number(), typebox.Type.Literal('none')], {
+                description:
+                  "Timeout in ms for this task, or 'none' for unbounded. Default: 30 min read / 60 min write (PI_STUDIO_SUBAGENT_TIMEOUT_MS / PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS)",
+              }),
+            ),
             branch: typebox.Type.Optional(
               typebox.Type.String({
                 description:
@@ -628,7 +700,11 @@ export function createSubagentManager({
           .map((r) => {
             const file = resultPathFor(r);
             const onDisk = existsSync(file);
-            const head = `[${r.label}] ${r.status}${r.error ? `: ${r.error}` : ''}${onDisk ? ` - full result: ${file}` : ''}`;
+            const transcript = transcriptPathFor(r);
+            const transcriptOnDisk = r.status !== 'completed' && existsSync(transcript);
+            const head = `[${r.label}] ${r.status}${r.error ? `: ${r.error}` : ''}${
+              onDisk ? ` - full result: ${file}` : ''
+            }${transcriptOnDisk ? ` - transcript: ${transcript}` : ''}`;
             return r.result ? `${head}\n${truncate(r.result, TOOL_RESULT_CAP, onDisk ? file : '')}` : head;
           })
           .join('\n\n');
@@ -645,7 +721,10 @@ export function createSubagentManager({
       label: 'Workflow',
       description: [
         'Run a deterministic multi-step workflow of sub-agents from a JSON spec (read-only unless a node sets mode write).',
-        'Every node MUST specify model and thinking explicitly - the call fails otherwise; no defaults are applied.',
+        'Every node must resolve a model and thinking - set them per node or once in a spec-level defaults block (node value wins);',
+        'the call fails if a node resolves to neither. Nodes accept timeout (positive ms, or "none" for unbounded); unset uses',
+        'spec defaults.timeout, then the global caps (PI_STUDIO_SUBAGENT_TIMEOUT_MS / PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS).',
+        'On models whose thinking ladder lacks off (e.g. flash tiers), off/minimal map to the model floor instead of failing.',
         'Nodes run in dependency order (needs edges); nodes sharing a dependency wave run in parallel.',
         'A node prompt can reference upstream results with {{nodeId}}; a node with forEach splits an upstream result',
         'into entries and runs once per entry with {{item}}. Deterministic: the engine executes the plan, no runtime replanning.',
@@ -659,7 +738,8 @@ export function createSubagentManager({
         'The workflow call blocks until the whole DAG finishes or fails - never plan to keep working while it runs.',
         'For build pipelines: plan (read) -> implement (write, one task-worktree cwd per node) -> verify (write, run checks) -> review (read); merge task branches into your dev branch yourself afterwards.',
         'Set thinking per node deliberately - do not mirror your own level; non-reasoning models accept only off.',
-        'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model and thinking present on every node.',
+        'On ladders without off (flash tiers) off/minimal map to the model floor; a per-node timeout or "none" overrides the global caps.',
+        'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model and thinking resolvable on every node (explicitly or via spec defaults).',
         'If this tool fails, confuses you, or forces a workaround, file grounded feedback with the forum skill (post to topic tool:workflow, quoting the failing call via --excerpt); check that topic for known issues and workarounds before heavy use.',
       ],
       parameters: typebox.Type.Object({
@@ -667,7 +747,7 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output?, nodes: [{ id, prompt, model (required), thinking (required), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output?, defaults?: { model?, thinking?, timeout? }, nodes: [{ id, prompt, model?, thinking?, needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: ms|"none", onFailure?: "fail"|"continue" }] } - model/thinking/timeout fall back to the defaults block when omitted',
             additionalProperties: true,
           },
         ),

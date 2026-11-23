@@ -7,6 +7,13 @@ export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhig
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const REF_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
+export function normalizeTimeoutMs(value) {
+  if (value === undefined || value === null) return undefined;
+  if (value === 'none') return null;
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  return NaN;
+}
+
 export function validateSpec(spec) {
   if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) {
     return { ok: false, error: 'spec must be a JSON object' };
@@ -18,6 +25,26 @@ export function validateSpec(spec) {
     return { ok: false, error: `too many nodes (${spec.nodes.length}); max ${MAX_NODES}` };
   }
   const name = typeof spec.name === 'string' && spec.name.trim() ? spec.name.trim().slice(0, 80) : 'workflow';
+  const defaults = spec.defaults === undefined ? {} : spec.defaults;
+  if (typeof defaults !== 'object' || defaults === null || Array.isArray(defaults)) {
+    return { ok: false, error: 'spec.defaults must be an object' };
+  }
+  if (defaults.model !== undefined && (typeof defaults.model !== 'string' || !defaults.model.trim())) {
+    return { ok: false, error: 'spec.defaults.model must be a non-empty string' };
+  }
+  if (defaults.thinking !== undefined && !THINKING_LEVELS.includes(defaults.thinking)) {
+    return {
+      ok: false,
+      error: `spec.defaults.thinking must be one of ${THINKING_LEVELS.join('|')}`,
+    };
+  }
+  const defaultsTimeout = normalizeTimeoutMs(defaults.timeout);
+  if (Number.isNaN(defaultsTimeout)) {
+    return {
+      ok: false,
+      error: `spec.defaults.timeout must be a positive number of milliseconds or 'none'`,
+    };
+  }
   const byId = new Map();
   for (const raw of spec.nodes) {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -30,16 +57,31 @@ export function validateSpec(spec) {
     if (typeof raw.prompt !== 'string' || !raw.prompt.trim()) {
       return { ok: false, error: `node '${raw.id}' needs a non-empty prompt` };
     }
-    if (typeof raw.model !== 'string' || !raw.model.trim()) {
-      return { ok: false, error: `node '${raw.id}': model is required (no default is applied)` };
+    const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model : defaults.model;
+    if (!model) {
+      return {
+        ok: false,
+        error: `node '${raw.id}': model is required (set it on the node or pass spec.defaults.model)`,
+      };
     }
-    if (raw.thinking === undefined) {
-      return { ok: false, error: `node '${raw.id}': thinking is required (no default is applied)` };
+    const thinking = raw.thinking === undefined ? defaults.thinking : raw.thinking;
+    if (thinking === undefined) {
+      return {
+        ok: false,
+        error: `node '${raw.id}': thinking is required (set it on the node or pass spec.defaults.thinking)`,
+      };
     }
-    if (!THINKING_LEVELS.includes(raw.thinking)) {
+    if (!THINKING_LEVELS.includes(thinking)) {
       return {
         ok: false,
         error: `node '${raw.id}': thinking must be one of ${THINKING_LEVELS.join('|')}`,
+      };
+    }
+    const timeout = raw.timeout === undefined ? defaultsTimeout : normalizeTimeoutMs(raw.timeout);
+    if (Number.isNaN(timeout)) {
+      return {
+        ok: false,
+        error: `node '${raw.id}': timeout must be a positive number of milliseconds or 'none'`,
       };
     }
     if (raw.onFailure !== undefined && raw.onFailure !== 'fail' && raw.onFailure !== 'continue') {
@@ -68,7 +110,7 @@ export function validateSpec(spec) {
     if (forEach === raw.id) {
       return { ok: false, error: `node '${raw.id}' cannot forEach itself` };
     }
-    byId.set(raw.id, { raw, needs, forEach });
+    byId.set(raw.id, { raw, needs, forEach, model, thinking, timeout });
   }
   for (const [id, { needs, forEach }] of byId) {
     for (const need of needs) {
@@ -110,15 +152,16 @@ export function validateSpec(spec) {
     normalized: {
       name,
       output,
-      nodes: [...byId.values()].map(({ raw, needs, forEach }) => ({
+      nodes: [...byId.values()].map(({ raw, needs, forEach, model, thinking, timeout }) => ({
         id: raw.id,
         prompt: raw.prompt,
         needs,
         forEach,
-        model: raw.model,
+        model,
         cwd: raw.cwd ?? null,
         role: raw.role ?? null,
-        thinking: raw.thinking,
+        thinking,
+        timeout,
         mode: raw.mode ?? 'read',
         branch: raw.branch ?? null,
         onFailure: raw.onFailure ?? 'fail',

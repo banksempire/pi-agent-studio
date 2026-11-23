@@ -300,7 +300,7 @@ const STUB_MODELS = [
       `${beforeProvider}/${beforeModel}/${beforeThinking}`,
     );
 
-    await page.locator('[data-sub-body="session-model"] .sf-pc-menubtn').click();
+    await page.locator('[data-sub-body="session-model"] .sf-dialog-btn').click();
     await page.waitForSelector('.sf-menu-pop', { timeout: 5000 });
     await page.locator('.sf-menu-row', { hasText: 'stub' }).hover();
     await page.locator('.sf-menu-row', { hasText: 'Stub Pro' }).waitFor({ timeout: 5000 });
@@ -816,7 +816,7 @@ const STUB_MODELS = [
     report('the Chat menu no longer offers Change Model…', changeModelRows === 0, `rows=${changeModelRows}`);
     await page.keyboard.press('Escape');
     await delay(300);
-    await page.locator('[data-sub-body="session-model"] .sf-pc-menubtn').click();
+    await page.locator('[data-sub-body="session-model"] .sf-dialog-btn').click();
     await delay(600);
     const pickerOpen = await page.locator('[data-sub-body="session-model"] .sf-menu-pop').count();
     report(
@@ -863,7 +863,7 @@ const STUB_MODELS = [
       JSON.stringify(state.gets),
     );
 
-    await page.locator('[data-sub-body="session-model"] .sf-pc-menubtn').click();
+    await page.locator('[data-sub-body="session-model"] .sf-dialog-btn').click();
     await page.waitForSelector('.sf-menu-pop', { timeout: 5000 });
     await page.locator('.sf-menu-row', { hasText: 'stub' }).hover();
     await page.locator('.sf-menu-row', { hasText: 'Stub Pro' }).waitFor({ timeout: 5000 });

@@ -1293,7 +1293,7 @@ function patchStatus(port, p, body) {
     console.log('model or thinking change while the session works queues a model item (FIFO)');
     await idleUntilSend();
     await waitCount(boxes, 0);
-    const pickerBtn = page.locator('[data-sub-body="session-model"] .sf-pc-menubtn');
+    const pickerBtn = page.locator('[data-sub-body="session-model"] .sf-dialog-btn');
     const pickModel = async (modelName, level) => {
       await clickWhenVisible(pickerBtn);
       await page.waitForSelector('.sf-menu-pop', { timeout: 5000 });

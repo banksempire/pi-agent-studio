@@ -367,7 +367,7 @@
                   "bind": "model-picker-rows"
                 },
                 {
-                  "type": "menuButton",
+                  "type": "button",
                   "label": "Change Model",
                   "bind": "model-picker-menu",
                   "title": "Change Model",

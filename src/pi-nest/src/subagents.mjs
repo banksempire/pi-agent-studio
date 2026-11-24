@@ -80,15 +80,16 @@ export function resolveModel(parentSession, wanted) {
 }
 
 export function resolveModelAndThinking(parentSession, wantedModel, wantedThinking) {
-  const wantsOverride = Boolean(wantedModel);
-  if (wantsOverride && !String(wantedModel).includes('/')) {
+  const modelWish = typeof wantedModel === 'string' ? wantedModel.trim() : undefined;
+  const wantsOverride = Boolean(modelWish);
+  if (wantsOverride && !modelWish.includes('/')) {
     return {
-      error: `model override must be provider-qualified 'provider/model' (bare '${wantedModel}' is ambiguous across providers)`,
+      error: `model override must be provider-qualified 'provider/model' (bare '${modelWish}' is ambiguous across providers)`,
     };
   }
-  const model = wantsOverride ? resolveModel(parentSession, wantedModel) : (parentSession?.model ?? null);
+  const model = wantsOverride ? resolveModel(parentSession, modelWish) : (parentSession?.model ?? null);
   if (wantsOverride && model === undefined) {
-    return { error: `unknown model '${wantedModel}'` };
+    return { error: `unknown model '${modelWish}'` };
   }
   if (wantsOverride && !wantedThinking) {
     return { error: 'thinking is required when overriding the model (state the thinking level explicitly)' };
@@ -490,6 +491,11 @@ export function createSubagentManager({
     try {
       await Promise.all(
         built.map((run) => {
+          if (signal?.aborted) {
+            run.status = 'aborted';
+            run.error = 'parent aborted';
+            return Promise.resolve();
+          }
           if (!CHILD_MODES.includes(run.mode)) {
             run.status = 'failed';
             run.error = `invalid mode '${run.mode}' (use read|write)`;
@@ -544,6 +550,10 @@ export function createSubagentManager({
         const jobs = [];
         for (const nodeId of wave) {
           const node = byId.get(nodeId);
+          if (signal?.aborted) {
+            results.set(nodeId, { status: 'failed', text: '', error: 'parent aborted' });
+            continue;
+          }
           const resolved = resolveModelAndThinking(parent, node.model, node.thinking);
           if (resolved.error) {
             results.set(nodeId, { status: 'failed', text: '', error: resolved.error });
@@ -790,7 +800,7 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output?, nodes: [{ id, prompt, model? ("provider/model" - bare ids rejected; overrides inherit otherwise), thinking? (required when model is set; inherits session thinking otherwise), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output?, nodes: [{ id, prompt, model? ("provider/model"; omit to inherit the session model - bare ids rejected), thinking? (required when model is set; inherits session thinking otherwise), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),

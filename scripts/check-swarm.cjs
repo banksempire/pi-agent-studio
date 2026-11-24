@@ -1,3 +1,5 @@
+// check:swarm — swarm tool contract: spawn/stop/send lifecycle, background queue wakes,
+// ttl/turn-timeout/budget/heartbeat, governor caps, model/thinking/timeout contract.
 const assert = require('node:assert');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -131,6 +133,12 @@ function parentStub() {
       getAvailableSnapshot: () => [
         { id: 'stub-pro', provider: 'stub', reasoning: true, thinkingLevelMap: { off: 'off', low: 'low' } },
         { id: 'stub-mini', provider: 'stub', reasoning: false, thinkingLevelMap: { off: 'off' } },
+        {
+          id: 'stub-flash',
+          provider: 'stub',
+          reasoning: true,
+          thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: null, high: 'high' },
+        },
       ],
       getAvailable: async () => [],
     },
@@ -141,8 +149,6 @@ function parentStub() {
 async function toolTests() {
   console.log('swarm manager (stub sdk)');
   const { createSwarmManager } = await import(pathToFileURL(path.join(NEST, 'swarm.mjs')).href);
-  const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
-  void stub;
   const parentId = path.join(SESSIONS_ROOT, '--tmp--', 'parent-1.jsonl');
   const parentSession = parentStub();
   const wakes = [];
@@ -268,7 +274,17 @@ async function toolTests() {
     () => swarmTool.execute('c8', { op: 'spawn', agents: [{ prompt: 'bad model probe', model: 'no-such' }] }),
     /must be provider-qualified 'provider\/model'/,
   );
-  report('unknown model rejected inline', true);
+  report('bare model id rejected with qualified-form guidance', true);
+  await assert.rejects(
+    () => swarmTool.execute('c8b', { op: 'spawn', agents: [{ prompt: 'x', model: 'stub/no-such' }] }),
+    /unknown model 'stub\/no-such'/,
+  );
+  report('unknown qualified model rejected inline', true);
+  await assert.rejects(
+    () => swarmTool.execute('c8c', { op: 'spawn', agents: [{ prompt: 'x', model: 'stub/stub-mini' }] }),
+    /thinking is required when overriding the model/,
+  );
+  report('model override without thinking rejected inline', true);
   await assert.rejects(
     () => swarmTool.execute('c9', { op: 'spawn', agents: [{ prompt: 'x', mode: 'banana' }] }),
     /invalid mode 'banana'/,
@@ -283,6 +299,19 @@ async function toolTests() {
     /unsupported thinking level 'low'/,
   );
   report('unsupported thinking rejected', true);
+  {
+    await swarmTool.execute('c10c', {
+      op: 'spawn',
+      agents: [{ prompt: 'flash floor probe', label: 'flasher', model: 'stub/stub-flash', thinking: 'off' }],
+    });
+    await delay(150);
+    const row = manager.statusOf(parentId).find((a) => a.label === 'flasher');
+    report(
+      'off maps to the model floor on restricted ladders (swarm)',
+      !!row && row.status !== 'failed' && !(row.error ?? '').includes('unsupported thinking'),
+      JSON.stringify(row ?? null),
+    );
+  }
   await assert.rejects(
     () =>
       swarmTool.execute('c11', { op: 'spawn', agents: Array.from({ length: 9 }, () => ({ prompt: 'z' })) }),

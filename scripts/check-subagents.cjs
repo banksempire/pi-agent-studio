@@ -1,3 +1,6 @@
+// check:subagents — subagent/workflow runner contract: model/thinking resolution (session
+// inheritance, provider-qualified overrides), seconds timeouts (unbounded default), provider-error
+// surfacing, teardown sweep, feed, governor lanes, gc, http surface.
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -340,7 +343,13 @@ async function engineTests() {
     vNoThink.error,
   );
   const vThinkOnly = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', thinking: 'high' }] });
-  report('thinking alone valid (session model + explicit thinking)', vThinkOnly.ok, vThinkOnly.error ?? '');
+  report(
+    'thinking alone valid (session model + explicit thinking)',
+    vThinkOnly.ok &&
+      vThinkOnly.normalized.nodes[0].model === null &&
+      vThinkOnly.normalized.nodes[0].thinking === 'high',
+    vThinkOnly.error ?? '',
+  );
   const vTo = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
   report(
     'timeout in seconds flows to node',
@@ -703,7 +712,12 @@ async function managerTests() {
     !unknownText.includes('result.json'),
     unknownText.slice(0, 80),
   );
-  report('completed runs do not throw', shortExec && !shortExec.isError, '');
+  report(
+    'completed runs return a structured result',
+    typeof shortExec?.content?.[0]?.text === 'string' &&
+      shortExec.content[0].text.includes('sub-agents: 1 completed, 0 failed'),
+    shortExec?.content?.[0]?.text?.slice(0, 60),
+  );
 
   console.log('subagent live feed');
   const feedUpdates = [];
@@ -861,13 +875,13 @@ async function managerTests() {
   report('gc without target refused', !noTarget.ok);
 
   console.log('optimization hardening');
+  const parent2Id = parentId.replace('parent-1', 'parent-2');
   const queuedManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId || id === parent2Id ? parentSession : null),
     limits: { globalMax: 1, providerMax: 1, modelMax: 1 },
   });
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
-  const parent2Id = parentId.replace('parent-1', 'parent-2');
   const twoSlow = queuedManager.runTasks(parent2Id, [
     { prompt: 'hang tight forever' },
     { prompt: 'quick reply please' },
@@ -1092,9 +1106,10 @@ async function managerTests() {
     { prompt: 'thinking alone probe', thinking: 'high' },
   ]);
   report(
-    'thinking alone keeps the session model',
+    'thinking alone keeps the session model at the explicit level',
     thinkOnly.status === 'completed' &&
-      readChildResults('parent-1').find((r) => r.id === thinkOnly.id)?.modelApplied === 'stub/stub-pro',
+      readChildResults('parent-1').find((r) => r.id === thinkOnly.id)?.modelApplied === 'stub/stub-pro' &&
+      readChildResults('parent-1').find((r) => r.id === thinkOnly.id)?.thinkingApplied === 'high',
     thinkOnly.error,
   );
   const wfBare = await manager
@@ -1172,6 +1187,97 @@ async function managerTests() {
     badTo instanceof Error && String(badTo.message).includes('positive number of seconds'),
     String(badTo.message).slice(0, 100),
   );
+  {
+    const pidsDir = path.join(TMP, '.studio', 'state', 'instances', 'tk', 'pids');
+    fs.mkdirSync(pidsDir, { recursive: true });
+    const sh = spawn('sh', ['-c', 'sleep 30 & echo $!'], {
+      cwd: TMP,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let out = '';
+    sh.stdout.on('data', (c) => (out += c));
+    const orphanPid = await new Promise((resolve) => sh.on('exit', () => resolve(Number(out.trim()))));
+    await delay(150);
+    const orphanPidFile = path.join(pidsDir, 'backend.json');
+    fs.writeFileSync(
+      orphanPidFile,
+      `${JSON.stringify({ pid: orphanPid, pgid: sh.pid, service: 'backend', instance: 'tk', cwd: TMP })}\n`,
+    );
+    appendChildRule({ match: 'hang tight', behavior: 'hang' });
+    const wfSweep = await manager.runWorkflow(parentId, {
+      name: 'quickkill2',
+      nodes: [
+        { id: 'a', prompt: 'hang tight with orphan', model: 'stub/stub-pro', thinking: 'off', timeout: 0.3 },
+      ],
+    });
+    report(
+      'timeout kill sweeps orphaned services under the run cwd',
+      !wfSweep.ok && wfSweep.error.includes('teardown killed 1 orphaned service process(es)'),
+      wfSweep.error,
+    );
+    report('orphan pidfile cleaned by the sweep', !fs.existsSync(orphanPidFile));
+    const { isProcessAlive: zombieAware } = await import(pathToFileURL(path.join(NEST, 'teardown.mjs')).href);
+    report(
+      'orphan service is dead after the sweep',
+      !zombieAware(orphanPid),
+      `pid ${orphanPid} alive=${zombieAware(orphanPid)}`,
+    );
+  }
+
+  console.log('abort signal wiring');
+  appendChildRule({ match: 'hang tight', behavior: 'hang' });
+  {
+    const preSessions = childSessionRecords().length;
+    const preCtrl = new AbortController();
+    preCtrl.abort();
+    const preRuns = await manager.runTasks(
+      parentId,
+      [{ prompt: 'hang tight pre-aborted' }, { prompt: 'hang tight pre-aborted 2' }],
+      { signal: preCtrl.signal },
+    );
+    report(
+      'already-aborted signal aborts all runs without spawning',
+      preRuns.every((r) => r.status === 'aborted' && r.error === 'parent aborted') &&
+        childSessionRecords().length === preSessions,
+      JSON.stringify(preRuns.map((r) => [r.status, r.error])),
+    );
+    const midCtrl = new AbortController();
+    const midPromise = manager.runTasks(parentId, [{ prompt: 'hang tight signal-mid' }], {
+      signal: midCtrl.signal,
+    });
+    await delay(300);
+    midCtrl.abort();
+    const [midRun] = await midPromise;
+    report(
+      'mid-run signal abort cancels the running child',
+      midRun.status === 'aborted' && midRun.error === 'parent aborted',
+      `${midRun.status}:${midRun.error}`,
+    );
+    const wfPreSessions = childSessionRecords().length;
+    const wfCtrl = new AbortController();
+    wfCtrl.abort();
+    const wfAborted = await manager
+      .runWorkflow(
+        parentId,
+        { name: 'abortspec', nodes: [{ id: 'a', prompt: 'x' }] },
+        { signal: wfCtrl.signal },
+      )
+      .then(
+        (v) => v,
+        (e) => e,
+      );
+    report(
+      'pre-aborted signal fails the workflow without spawning',
+      !(wfAborted instanceof Error) &&
+        wfAborted.ok === false &&
+        wfAborted.nodes.some((l) => l.includes('failed') && l.includes('parent aborted')) &&
+        childSessionRecords().length === wfPreSessions,
+      JSON.stringify(wfAborted?.nodes ?? String(wfAborted?.message ?? '').slice(0, 80)),
+    );
+  }
+  manager.gc({ session: parentId });
+
   {
     process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS = '250';
     const fresh = await import(`${pathToFileURL(path.join(NEST, 'subagents.mjs')).href}?cap-test`);

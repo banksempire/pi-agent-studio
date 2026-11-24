@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { SlotGovernor } from './governor.mjs';
-import { sdk, supportedThinkingLevels, typebox } from './sdk-bridge.mjs';
+import { sdk, typebox } from './sdk-bridge.mjs';
 import {
   CHILD_TIMEOUT_MS,
   CHILD_TOOLS,
@@ -12,6 +12,7 @@ import {
   parentFolderId,
   REPAIR_PROMPT,
   resolveModel,
+  resolveModelAndThinking,
   SUBAGENT_CONTRACT,
   SUBAGENT_CONTRACT_WRITE,
   SUBAGENTS_DIRNAME,
@@ -130,7 +131,9 @@ export function createSwarmManager({
             result: agent.result ?? '',
             error: agent.error ?? '',
             model: agent.model ?? null,
+            modelApplied: agent.modelApplied ?? null,
             thinking: agent.thinking ?? null,
+            thinkingApplied: agent.thinkingApplied ?? null,
             cwd: agent.cwd ?? null,
             mode: agent.mode ?? 'read',
             branch: agent.branch ?? null,
@@ -341,12 +344,7 @@ export function createSwarmManager({
     writeResultFile(agent);
     try {
       if (!agent.child) {
-        const handle = await createChildSession(
-          agent,
-          parent,
-          model,
-          agent.thinking ?? parent?.thinkingLevel ?? undefined,
-        );
+        const handle = await createChildSession(agent, parent, model, agent.thinkingApplied ?? undefined);
         agent.child = handle;
         subscribeChild(agent, handle.session);
       }
@@ -494,44 +492,19 @@ export function createSwarmManager({
       };
       if (!agent.label) agent.label = agent.id;
       st.agents.set(agent.id, agent);
-      const model = resolveModel(parent, agent.model);
       if (!CHILD_MODES.includes(agent.mode)) {
         finalize(agent, 'failed', `invalid mode '${agent.mode}' (use read|write)`);
         created.push(agent);
         continue;
       }
-      if (agent.model && !String(agent.model).includes('/')) {
-        finalize(
-          agent,
-          'failed',
-          `model override must be provider-qualified 'provider/model' (bare '${agent.model}' is ambiguous across providers)`,
-        );
+      const resolved = resolveModelAndThinking(parent, agent.model, agent.thinking);
+      if (resolved.error) {
+        finalize(agent, 'failed', resolved.error);
         created.push(agent);
         continue;
       }
-      if (agent.model && model === undefined) {
-        finalize(agent, 'failed', `unknown model '${agent.model}'`);
-        created.push(agent);
-        continue;
-      }
-      if (agent.model && !agent.thinking) {
-        finalize(
-          agent,
-          'failed',
-          'thinking is required when overriding the model (state the thinking level explicitly)',
-        );
-        created.push(agent);
-        continue;
-      }
-      if (agent.thinking && !supportedThinkingLevels(model).includes(agent.thinking)) {
-        finalize(
-          agent,
-          'failed',
-          `unsupported thinking level '${agent.thinking}' for model ${model?.id ?? 'unknown'} (supported: ${supportedThinkingLevels(model).join(', ')})`,
-        );
-        created.push(agent);
-        continue;
-      }
+      agent.modelApplied = resolved.model ? modelKeyOf(resolved.model).model : null;
+      agent.thinkingApplied = resolved.thinking?.level ?? null;
       writeResultFile(agent);
       created.push(agent);
       void runTurn(agent, agent.prompt).catch(() => {});

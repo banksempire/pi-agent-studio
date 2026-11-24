@@ -8,7 +8,7 @@ import {
   applyItem,
   interpolatePrompt,
   MAX_TASKS,
-  normalizeTimeoutMs,
+  normalizeTimeoutSec,
   splitForEachEntries,
   THINKING_LEVELS,
   validateSpec,
@@ -19,8 +19,14 @@ export const SUBAGENTS_DIRNAME = '_subagents';
 export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls'];
 export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
 const CHILD_MODES = ['read', 'write'];
-export const CHILD_TIMEOUT_MS = Number(process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS ?? 30 * 60_000);
-export const CHILD_WRITE_TIMEOUT_MS = Number(process.env.PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS ?? 60 * 60_000);
+function capFromEnv(name) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+export const CHILD_TIMEOUT_MS = capFromEnv('PI_STUDIO_SUBAGENT_TIMEOUT_MS');
+export const CHILD_WRITE_TIMEOUT_MS = capFromEnv('PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS');
 export const REPAIR_PROMPT =
   'You used tools but never produced a final answer. Respond now with a concise, self-contained summary of your findings. Do not use tools.';
 const RESULT_PREVIEW_CHARS = 400;
@@ -65,16 +71,41 @@ export function modelKeyOf(model) {
 export function resolveModel(parentSession, wanted) {
   if (!wanted) return parentSession?.model ?? null;
   const wantedLow = String(wanted).toLowerCase();
-  const parent = parentSession?.model;
-  if (parent && String(parent.id).toLowerCase() === wantedLow) return parent;
+  if (!wantedLow.includes('/')) return undefined;
   const available = parentSession?.modelRuntime?.getAvailableSnapshot?.() ?? [];
   for (const m of available) {
     if (`${String(m.provider)}/${String(m.id)}`.toLowerCase() === wantedLow) return m;
   }
-  for (const m of available) {
-    if (String(m.id).toLowerCase() === wantedLow) return m;
-  }
   return undefined;
+}
+
+export function resolveModelAndThinking(parentSession, wantedModel, wantedThinking) {
+  const wantsOverride = Boolean(wantedModel);
+  if (wantsOverride && !String(wantedModel).includes('/')) {
+    return {
+      error: `model override must be provider-qualified 'provider/model' (bare '${wantedModel}' is ambiguous across providers)`,
+    };
+  }
+  const model = wantsOverride ? resolveModel(parentSession, wantedModel) : (parentSession?.model ?? null);
+  if (wantsOverride && model === undefined) {
+    return { error: `unknown model '${wantedModel}'` };
+  }
+  if (wantsOverride && !wantedThinking) {
+    return { error: 'thinking is required when overriding the model (state the thinking level explicitly)' };
+  }
+  let thinking = null;
+  if (wantedThinking) {
+    thinking = resolveThinking(model, wantedThinking);
+    if (!thinking) {
+      return {
+        error: `unsupported thinking level '${wantedThinking}' for model ${model?.id ?? 'unknown'} (supported: ${supportedThinkingLevels(model).join(', ')})`,
+      };
+    }
+  } else {
+    const sessionLevel = parentSession?.thinkingLevel ?? null;
+    if (sessionLevel) thinking = resolveThinking(model, sessionLevel);
+  }
+  return { model, thinking };
 }
 
 export function resolveThinking(model, wanted) {
@@ -310,9 +341,12 @@ export function createSubagentManager({
       subscribeChild(child.session, collected, feed);
       let timedOut = false;
       const effectiveTimeoutMs =
-        run.timeoutMs === null
-          ? null
-          : (run.timeoutMs ?? (run.mode === 'write' ? CHILD_WRITE_TIMEOUT_MS : CHILD_TIMEOUT_MS));
+        run.timeoutSec != null
+          ? run.timeoutSec * 1000
+          : run.mode === 'write'
+            ? CHILD_WRITE_TIMEOUT_MS
+            : CHILD_TIMEOUT_MS;
+      run.timeoutMs = effectiveTimeoutMs ?? null;
       let timer = null;
       if (effectiveTimeoutMs !== null) {
         timer = setTimeout(() => {
@@ -395,11 +429,13 @@ export function createSubagentManager({
             status: run.status,
             prompt: run.prompt,
             model: run.model ?? null,
+            modelApplied: run.modelApplied ?? null,
             thinking: run.thinking ?? null,
             thinkingApplied: run.thinkingApplied ?? null,
             cwd: run.cwd ?? null,
             mode: run.mode ?? 'read',
             branch: run.branch ?? null,
+            timeoutSec: run.timeoutSec ?? null,
             timeoutMs: run.timeoutMs ?? null,
             timedOut: !!run.timedOut,
             result: run.result ?? '',
@@ -419,7 +455,7 @@ export function createSubagentManager({
     }
   }
 
-  async function runTasks(parentAgentId, tasks, { onUpdate } = {}) {
+  async function runTasks(parentAgentId, tasks, { onUpdate, signal } = {}) {
     const parent = getSession(parentAgentId);
     if (!parent) throw new Error('parent session is not live');
     const built = tasks.map((t, i) => ({
@@ -430,12 +466,14 @@ export function createSubagentManager({
       role: t.role ?? null,
       prompt: t.prompt,
       model: t.model ?? null,
+      modelApplied: null,
       thinking: t.thinking ?? null,
       thinkingApplied: null,
       cwd: t.cwd ?? null,
       mode: t.mode ?? 'read',
       branch: typeof t.branch === 'string' && t.branch.trim() ? t.branch : null,
-      timeoutMs: normalizeTimeoutMs(t.timeout),
+      timeoutSec: normalizeTimeoutSec(t.timeout),
+      timeoutMs: null,
       timedOut: false,
       errorDetail: null,
       status: 'queued',
@@ -444,46 +482,48 @@ export function createSubagentManager({
       startedAt: null,
       finishedAt: null,
     }));
-    await Promise.all(
-      built.map((run) => {
-        if (!CHILD_MODES.includes(run.mode)) {
-          run.status = 'failed';
-          run.error = `invalid mode '${run.mode}' (use read|write)`;
-          return Promise.resolve();
-        }
-        if (Number.isNaN(run.timeoutMs)) {
-          run.status = 'failed';
-          run.error = `timeout must be a positive number of milliseconds or 'none'`;
-          return Promise.resolve();
-        }
-        const model = resolveModel(parent, run.model);
-        if (run.model && model === undefined) {
-          run.status = 'failed';
-          run.error = `unknown model '${run.model}'`;
-          return Promise.resolve();
-        }
-        const thinking = resolveThinking(model, run.thinking);
-        if (run.thinking && !thinking) {
-          run.status = 'failed';
-          run.error = `unsupported thinking level '${run.thinking}' for model ${
-            model?.id ?? 'unknown'
-          } (supported: ${supportedThinkingLevels(model).join(', ')})`;
-          return Promise.resolve();
-        }
-        run.thinkingApplied = thinking?.level ?? null;
-        return runOne(run, {
-          parentSession: parent,
-          modelRuntime: parent.modelRuntime,
-          model,
-          thinkingLevel: thinking?.level ?? undefined,
-          onUpdate,
-        });
-      }),
-    );
+    const onAbort = () => abortForParent(parentAgentId);
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort);
+    }
+    try {
+      await Promise.all(
+        built.map((run) => {
+          if (!CHILD_MODES.includes(run.mode)) {
+            run.status = 'failed';
+            run.error = `invalid mode '${run.mode}' (use read|write)`;
+            return Promise.resolve();
+          }
+          if (Number.isNaN(run.timeoutSec)) {
+            run.status = 'failed';
+            run.error = 'timeout must be a positive number of seconds';
+            return Promise.resolve();
+          }
+          const resolved = resolveModelAndThinking(parent, run.model, run.thinking);
+          if (resolved.error) {
+            run.status = 'failed';
+            run.error = resolved.error;
+            return Promise.resolve();
+          }
+          run.modelApplied = resolved.model ? modelKeyOf(resolved.model).model : null;
+          run.thinkingApplied = resolved.thinking?.level ?? null;
+          return runOne(run, {
+            parentSession: parent,
+            modelRuntime: parent.modelRuntime,
+            model: resolved.model,
+            thinkingLevel: resolved.thinking?.level ?? undefined,
+            onUpdate,
+          });
+        }),
+      );
+    } finally {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    }
     return built;
   }
 
-  async function runWorkflow(parentAgentId, spec, { onUpdate } = {}) {
+  async function runWorkflow(parentAgentId, spec, { onUpdate, signal } = {}) {
     const parent = getSession(parentAgentId);
     if (!parent) throw new Error('parent session is not live');
     const v = validateSpec(spec);
@@ -494,114 +534,115 @@ export function createSubagentManager({
     const instances = new Map();
     const waves = wavesFor(norm);
     let abortedByFailure = null;
-
-    for (const wave of waves) {
-      const jobs = [];
-      for (const nodeId of wave) {
-        const node = byId.get(nodeId);
-        const model = resolveModel(parent, node.model);
-        if (node.model && model === undefined) {
-          results.set(nodeId, { status: 'failed', text: '', error: `unknown model '${node.model}'` });
-          continue;
-        }
-        const thinking = resolveThinking(model, node.thinking);
-        if (node.thinking && !thinking) {
-          results.set(nodeId, {
-            status: 'failed',
-            text: '',
-            error: `unsupported thinking level '${node.thinking}' for model ${
-              model?.id ?? 'unknown'
-            } (supported: ${supportedThinkingLevels(model).join(', ')})`,
-          });
-          continue;
-        }
-        const launch = (suffix, item) => {
-          const prompt = applyItem(interpolatePrompt(node.prompt, results), item ?? '');
-          const run = {
-            id: `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
-            parent: parentAgentId,
-            kind: 'workflow',
-            label: `${norm.name}:${nodeId}${suffix}`,
-            role: node.role ?? null,
-            prompt,
-            model: node.model ?? null,
-            thinking: node.thinking ?? null,
-            thinkingApplied: null,
-            cwd: node.cwd ?? null,
-            mode: node.mode ?? 'read',
-            branch: node.branch ?? null,
-            timeoutMs: node.timeout,
-            timedOut: false,
-            errorDetail: null,
-            nodeId,
-            status: 'queued',
-            result: '',
-            error: '',
-            startedAt: null,
-            finishedAt: null,
+    const onAbort = () => abortForParent(parentAgentId);
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort);
+    }
+    try {
+      for (const wave of waves) {
+        const jobs = [];
+        for (const nodeId of wave) {
+          const node = byId.get(nodeId);
+          const resolved = resolveModelAndThinking(parent, node.model, node.thinking);
+          if (resolved.error) {
+            results.set(nodeId, { status: 'failed', text: '', error: resolved.error });
+            continue;
+          }
+          const model = resolved.model;
+          const thinking = resolved.thinking;
+          const launch = (suffix, item) => {
+            const prompt = applyItem(interpolatePrompt(node.prompt, results), item ?? '');
+            const run = {
+              id: `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
+              parent: parentAgentId,
+              kind: 'workflow',
+              label: `${norm.name}:${nodeId}${suffix}`,
+              role: node.role ?? null,
+              prompt,
+              model: node.model ?? null,
+              modelApplied: model ? modelKeyOf(model).model : null,
+              thinking: node.thinking ?? null,
+              thinkingApplied: thinking?.level ?? null,
+              cwd: node.cwd ?? null,
+              mode: node.mode ?? 'read',
+              branch: node.branch ?? null,
+              timeoutSec: node.timeout,
+              timeoutMs: null,
+              timedOut: false,
+              errorDetail: null,
+              nodeId,
+              status: 'queued',
+              result: '',
+              error: '',
+              startedAt: null,
+              finishedAt: null,
+            };
+            const done = runOne(run, {
+              parentSession: parent,
+              modelRuntime: parent.modelRuntime,
+              model,
+              thinkingLevel: thinking?.level ?? undefined,
+              onUpdate,
+            }).then(() => {
+              if (!instances.has(nodeId)) instances.set(nodeId, []);
+              instances.get(nodeId).push(run);
+            });
+            jobs.push(done);
           };
-          run.thinkingApplied = thinking?.level ?? null;
-          const done = runOne(run, {
-            parentSession: parent,
-            modelRuntime: parent.modelRuntime,
-            model,
-            thinkingLevel: thinking?.level ?? undefined,
-            onUpdate,
-          }).then(() => {
-            if (!instances.has(nodeId)) instances.set(nodeId, []);
-            instances.get(nodeId).push(run);
+          if (node.forEach) {
+            const upstream = results.get(node.forEach);
+            const items =
+              upstream && upstream.status === 'completed' ? splitForEachEntries(upstream.text) : [];
+            if (items.length === 0) {
+              results.set(nodeId, {
+                status: 'failed',
+                text: '',
+                error: `forEach node '${node.forEach}' produced no entries`,
+              });
+              continue;
+            }
+            for (const [i, item] of items.entries()) launch(`#${i + 1}`, item);
+          } else {
+            launch('', null);
+          }
+        }
+        await Promise.all(jobs);
+        for (const nodeId of wave) {
+          const list = instances.get(nodeId) ?? [];
+          if (list.length === 0) continue;
+          const failedRuns = list.filter((r) => r.status !== 'completed');
+          results.set(nodeId, {
+            status: failedRuns.length === 0 ? 'completed' : 'failed',
+            text: list
+              .map((r) => r.result ?? '')
+              .filter(Boolean)
+              .join('\n\n'),
+            error: failedRuns.map((r) => `${r.label}: ${r.error}`).join('; '),
           });
-          jobs.push(done);
-        };
-        if (node.forEach) {
-          const upstream = results.get(node.forEach);
-          const items = upstream && upstream.status === 'completed' ? splitForEachEntries(upstream.text) : [];
-          if (items.length === 0) {
+        }
+        for (const nodeId of wave) {
+          const r = results.get(nodeId);
+          if (!r) {
+            const node = byId.get(nodeId);
             results.set(nodeId, {
               status: 'failed',
               text: '',
-              error: `forEach node '${node.forEach}' produced no entries`,
+              error: node.forEach ? `forEach node '${node.forEach}' produced no entries` : 'unknown model',
             });
-            continue;
           }
-          for (const [i, item] of items.entries()) launch(`#${i + 1}`, item);
-        } else {
-          launch('', null);
         }
-      }
-      await Promise.all(jobs);
-      for (const nodeId of wave) {
-        const list = instances.get(nodeId) ?? [];
-        if (list.length === 0) continue;
-        const failedRuns = list.filter((r) => r.status !== 'completed');
-        results.set(nodeId, {
-          status: failedRuns.length === 0 ? 'completed' : 'failed',
-          text: list
-            .map((r) => r.result ?? '')
-            .filter(Boolean)
-            .join('\n\n'),
-          error: failedRuns.map((r) => `${r.label}: ${r.error}`).join('; '),
-        });
-      }
-      for (const nodeId of wave) {
-        const r = results.get(nodeId);
-        if (!r) {
-          const node = byId.get(nodeId);
-          results.set(nodeId, {
-            status: 'failed',
-            text: '',
-            error: node.forEach ? `forEach node '${node.forEach}' produced no entries` : 'unknown model',
-          });
+        for (const nodeId of wave) {
+          const r = results.get(nodeId);
+          if (r && r.status !== 'completed' && byId.get(nodeId).onFailure === 'fail') {
+            abortedByFailure = `${nodeId}: ${r.error ?? r.status}`;
+            break;
+          }
         }
+        if (abortedByFailure) break;
       }
-      for (const nodeId of wave) {
-        const r = results.get(nodeId);
-        if (r && r.status !== 'completed' && byId.get(nodeId).onFailure === 'fail') {
-          abortedByFailure = `${nodeId}: ${r.error ?? r.status}`;
-          break;
-        }
-      }
-      if (abortedByFailure) break;
+    } finally {
+      if (signal) signal.removeEventListener('abort', onAbort);
     }
 
     const output = results.get(norm.output);
@@ -644,7 +685,7 @@ export function createSubagentManager({
         'Never plan to keep working while a subagent call runs; batch work you want overlapped into the same message.',
         'For heavy coding work: create a dev branch plus task worktrees first (worktree add / worktree add-task), then run mode-write children, each pointed at its own task-worktree cwd.',
         'After write children finish, merge their task branches back into your dev branch yourself - sequentially, verifying after each merge - then remove the task worktrees and branches.',
-        'Do not copy your own thinking level into tasks: omit thinking (default off) unless the task needs it and the target model supports it - non-reasoning models accept only off.',
+        'Do not copy your own thinking level into tasks: omit model and thinking to inherit this session\'s model and thinking level; to use another model set model to "provider/model" and state thinking explicitly - bare model ids are rejected, and non-reasoning models accept only off.',
         'Write self-contained task prompts: a sub-agent sees none of this conversation.',
         'If this tool fails, confuses you, or forces a workaround, file grounded feedback with the forum skill (post to topic tool:subagent, quoting the failing call via --excerpt); check that topic for known issues and workarounds before heavy use.',
       ],
@@ -657,12 +698,13 @@ export function createSubagentManager({
             ),
             model: typebox.Type.Optional(
               typebox.Type.String({
-                description: 'Model id override (e.g. anthropic/claude-haiku). Default: this session model',
+                description:
+                  "Model override, fully qualified as 'provider/model' (bare ids are rejected as ambiguous). Default: this session model",
               }),
             ),
             thinking: typebox.Type.Optional(
               typebox.Type.String({
-                description: `Thinking effort: ${THINKING_LEVELS.join('|')}. Must be supported by the model; default: off`,
+                description: `Thinking effort: ${THINKING_LEVELS.join('|')}. Required when model is overridden; default: this session's thinking level`,
               }),
             ),
             cwd: typebox.Type.Optional(
@@ -677,9 +719,9 @@ export function createSubagentManager({
               }),
             ),
             timeout: typebox.Type.Optional(
-              typebox.Type.Union([typebox.Type.Number(), typebox.Type.Literal('none')], {
+              typebox.Type.Number({
                 description:
-                  "Timeout in ms for this task, or 'none' for unbounded. Default: 30 min read / 60 min write (PI_STUDIO_SUBAGENT_TIMEOUT_MS / PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS)",
+                  'Timeout in seconds for this task; omit for no timeout (PI_STUDIO_SUBAGENT_TIMEOUT_MS / PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS set operator-level caps)',
               }),
             ),
             branch: typebox.Type.Optional(
@@ -692,8 +734,8 @@ export function createSubagentManager({
           { description: `Up to ${MAX_TASKS} tasks, run in parallel`, minItems: 1, maxItems: MAX_TASKS },
         ),
       }),
-      async execute(_id, params, _signal, onUpdate) {
-        const runs = await runTasks(agentId, params.tasks ?? [], { onUpdate });
+      async execute(_id, params, signal, onUpdate) {
+        const runs = await runTasks(agentId, params.tasks ?? [], { onUpdate, signal });
         const done = runs.filter((r) => r.status === 'completed').length;
         const failed = runs.length - done;
         const body = runs
@@ -721,9 +763,10 @@ export function createSubagentManager({
       label: 'Workflow',
       description: [
         'Run a deterministic multi-step workflow of sub-agents from a JSON spec (read-only unless a node sets mode write).',
-        'Every node must resolve a model and thinking - set them per node or once in a spec-level defaults block (node value wins);',
-        'the call fails if a node resolves to neither. Nodes accept timeout (positive ms, or "none" for unbounded); unset uses',
-        'spec defaults.timeout, then the global caps (PI_STUDIO_SUBAGENT_TIMEOUT_MS / PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS).',
+        'Nodes inherit this session\'s model and thinking level by default; overrides must be provider-qualified "provider/model"',
+        'plus an explicit thinking level (bare model ids are rejected as ambiguous across providers).',
+        'Nodes accept timeout in seconds; omitted timeout means unbounded (PI_STUDIO_SUBAGENT_TIMEOUT_MS /',
+        'PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS set operator-level caps).',
         'On models whose thinking ladder lacks off (e.g. flash tiers), off/minimal map to the model floor instead of failing.',
         'Nodes run in dependency order (needs edges); nodes sharing a dependency wave run in parallel.',
         'A node prompt can reference upstream results with {{nodeId}}; a node with forEach splits an upstream result',
@@ -737,9 +780,9 @@ export function createSubagentManager({
         'For multi-step plans with dependencies, prefer the workflow tool over ad-hoc subagent calls - it is deterministic and each node result is saved for review.',
         'The workflow call blocks until the whole DAG finishes or fails - never plan to keep working while it runs.',
         'For build pipelines: plan (read) -> implement (write, one task-worktree cwd per node) -> verify (write, run checks) -> review (read); merge task branches into your dev branch yourself afterwards.',
-        'Set thinking per node deliberately - do not mirror your own level; non-reasoning models accept only off.',
-        'On ladders without off (flash tiers) off/minimal map to the model floor; a per-node timeout or "none" overrides the global caps.',
-        'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model and thinking resolvable on every node (explicitly or via spec defaults).',
+        "Set thinking per node deliberately - omitting model and thinking inherits this session's model and thinking; override only with a provider-qualified model plus explicit thinking; non-reasoning models accept only off.",
+        'On ladders without off (flash tiers) off/minimal map to the model floor; a per-node timeout in seconds bounds a node explicitly.',
+        'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model overrides provider-qualified with thinking stated.',
         'If this tool fails, confuses you, or forces a workaround, file grounded feedback with the forum skill (post to topic tool:workflow, quoting the failing call via --excerpt); check that topic for known issues and workarounds before heavy use.',
       ],
       parameters: typebox.Type.Object({
@@ -747,13 +790,13 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output?, defaults?: { model?, thinking?, timeout? }, nodes: [{ id, prompt, model?, thinking?, needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: ms|"none", onFailure?: "fail"|"continue" }] } - model/thinking/timeout fall back to the defaults block when omitted',
+              'Workflow spec: { name?, output?, nodes: [{ id, prompt, model? ("provider/model" - bare ids rejected; overrides inherit otherwise), thinking? (required when model is set; inherits session thinking otherwise), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),
       }),
-      async execute(_id, params, _signal, onUpdate) {
-        const r = await runWorkflow(agentId, params.spec, { onUpdate });
+      async execute(_id, params, signal, onUpdate) {
+        const r = await runWorkflow(agentId, params.spec, { onUpdate, signal });
         const head = r.ok
           ? `workflow '${r.name}' completed`
           : `workflow '${r.name}' did not complete: ${r.error}`;

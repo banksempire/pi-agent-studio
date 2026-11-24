@@ -127,10 +127,10 @@ async function engineTests() {
   const good = {
     name: 't',
     nodes: [
-      { id: 'a', prompt: 'do a', model: 'stub-pro', thinking: 'off' },
-      { id: 'b', needs: ['a'], prompt: 'use {{a}}', model: 'stub-pro', thinking: 'off' },
-      { id: 'c', needs: ['a'], prompt: 'also {{a}}', model: 'stub-pro', thinking: 'off' },
-      { id: 'd', needs: ['b', 'c'], prompt: 'final {{b}} {{c}}', model: 'stub-pro', thinking: 'off' },
+      { id: 'a', prompt: 'do a', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b', needs: ['a'], prompt: 'use {{a}}', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'c', needs: ['a'], prompt: 'also {{a}}', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'd', needs: ['b', 'c'], prompt: 'final {{b}} {{c}}', model: 'stub/stub-pro', thinking: 'off' },
     ],
   };
   const v = engine.validateSpec(good);
@@ -149,80 +149,85 @@ async function engineTests() {
       'duplicate id',
       {
         nodes: [
-          { id: 'a', prompt: 'x', model: 'm', thinking: 'off' },
-          { id: 'a', prompt: 'y', model: 'm', thinking: 'off' },
+          { id: 'a', prompt: 'x', model: 'prov/m', thinking: 'off' },
+          { id: 'a', prompt: 'y', model: 'prov/m', thinking: 'off' },
         ],
       },
       'duplicate',
     ],
     [
       'unknown need',
-      { nodes: [{ id: 'a', prompt: 'x', needs: ['zz'], model: 'm', thinking: 'off' }] },
+      { nodes: [{ id: 'a', prompt: 'x', needs: ['zz'], model: 'prov/m', thinking: 'off' }] },
       "unknown node 'zz'",
     ],
     [
       'cycle',
       {
         nodes: [
-          { id: 'a', prompt: 'x', needs: ['b'], model: 'm', thinking: 'off' },
-          { id: 'b', prompt: 'y', needs: ['a'], model: 'm', thinking: 'off' },
+          { id: 'a', prompt: 'x', needs: ['b'], model: 'prov/m', thinking: 'off' },
+          { id: 'b', prompt: 'y', needs: ['a'], model: 'prov/m', thinking: 'off' },
         ],
       },
       'cycle',
     ],
     [
       'unknown ref',
-      { nodes: [{ id: 'a', prompt: 'see {{ghost}}', model: 'm', thinking: 'off' }] },
+      { nodes: [{ id: 'a', prompt: 'see {{ghost}}', model: 'prov/m', thinking: 'off' }] },
       "unknown node '{{ghost}}'",
     ],
     [
       'ref without needs',
       {
         nodes: [
-          { id: 'a', prompt: 'x', model: 'm', thinking: 'off' },
-          { id: 'b', prompt: 'use {{a}}', model: 'm', thinking: 'off' },
+          { id: 'a', prompt: 'x', model: 'prov/m', thinking: 'off' },
+          { id: 'b', prompt: 'use {{a}}', model: 'prov/m', thinking: 'off' },
         ],
       },
       'does not list it in needs',
     ],
     [
       'item without forEach',
-      { nodes: [{ id: 'a', prompt: 'item {{item}}', model: 'm', thinking: 'off' }] },
+      { nodes: [{ id: 'a', prompt: 'item {{item}}', model: 'prov/m', thinking: 'off' }] },
       'without forEach',
     ],
     [
       'forEach not in needs',
       {
         nodes: [
-          { id: 'a', prompt: 'x', model: 'm', thinking: 'off' },
-          { id: 'b', forEach: 'a', prompt: 'go {{item}}', model: 'm', thinking: 'off' },
+          { id: 'a', prompt: 'x', model: 'prov/m', thinking: 'off' },
+          { id: 'b', forEach: 'a', prompt: 'go {{item}}', model: 'prov/m', thinking: 'off' },
         ],
       },
       'must also be listed in needs',
     ],
     [
       'bad output',
-      { nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'off' }], output: 'zz' },
+      { nodes: [{ id: 'a', prompt: 'x', model: 'prov/m', thinking: 'off' }], output: 'zz' },
       'unknown',
     ],
     [
       'self need',
-      { nodes: [{ id: 'a', prompt: 'x', needs: ['a'], model: 'm', thinking: 'off' }] },
+      { nodes: [{ id: 'a', prompt: 'x', needs: ['a'], model: 'prov/m', thinking: 'off' }] },
       'cannot need itself',
     ],
     [
       'bad thinking level',
-      { nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'banana' }] },
+      { nodes: [{ id: 'a', prompt: 'x', model: 'prov/m', thinking: 'banana' }] },
       'thinking must be one of',
     ],
-    ['missing model', { nodes: [{ id: 'a', prompt: 'x', thinking: 'off' }] }, 'model is required'],
-    ['missing thinking', { nodes: [{ id: 'a', prompt: 'x', model: 'm' }] }, 'thinking is required'],
+    [
+      'model override without thinking',
+      { nodes: [{ id: 'a', prompt: 'x', model: 'prov/m' }] },
+      'thinking is required when overriding the model',
+    ],
   ];
   for (const [name, spec, expect] of cases) {
     const r = engine.validateSpec(spec);
     report(`rejects: ${name}`, !r.ok && r.error.includes(expect), r.error ?? 'accepted');
   }
-  const vThink = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'high' }] });
+  const vThink = engine.validateSpec({
+    nodes: [{ id: 'a', prompt: 'x', model: 'prov/m', thinking: 'high' }],
+  });
   report(
     'thinking level normalized to node',
     vThink.ok && vThink.normalized.nodes[0].thinking === 'high',
@@ -230,9 +235,9 @@ async function engineTests() {
   );
   const vPlain = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x' }] });
   report(
-    'bare node rejected: no defaults',
-    !vPlain.ok && vPlain.error.includes('model is required'),
-    vPlain.error ?? 'accepted',
+    'bare node valid: session inheritance is the default',
+    vPlain.ok && vPlain.normalized.nodes[0].model === null,
+    vPlain.error ?? '',
   );
   const split = engine.splitForEachEntries('a.ts\n- b.ts\n2. c.ts\n\na.ts');
   report(
@@ -299,98 +304,125 @@ async function engineTests() {
   okColl.push({ role: 'assistant', content: [{ type: 'text', text: 'fine' }], stopReason: 'stop' });
   report('collector clean when no error stop', okColl.error() === null, String(okColl.error()));
 
-  console.log('spec defaults + timeouts');
-  const vDefaults = engine.validateSpec({
-    name: 'defs',
-    defaults: { model: 'm', thinking: 'low' },
-    nodes: [
-      { id: 'a', prompt: 'x' },
-      { id: 'b', needs: ['a'], prompt: 'y', model: 'm2', thinking: 'off' },
-    ],
-  });
+  console.log('spec contract (qualified overrides, session inheritance, seconds timeouts)');
+  const vInherit = engine.validateSpec({ name: 'inh', nodes: [{ id: 'a', prompt: 'x' }] });
   report(
-    'defaults fill model + thinking, node value wins',
-    vDefaults.ok &&
-      vDefaults.normalized.nodes[0].model === 'm' &&
-      vDefaults.normalized.nodes[0].thinking === 'low' &&
-      vDefaults.normalized.nodes[1].model === 'm2' &&
-      vDefaults.normalized.nodes[1].thinking === 'off',
-    JSON.stringify(vDefaults.normalized?.nodes?.map((n) => [n.model, n.thinking])),
+    'node without model/thinking validates (session inheritance is the default)',
+    vInherit.ok &&
+      vInherit.normalized.nodes[0].model === null &&
+      vInherit.normalized.nodes[0].thinking === null,
+    JSON.stringify(vInherit.normalized?.nodes?.[0]),
   );
-  const vTimeoutDefault = engine.validateSpec({
-    defaults: { timeout: 'none' },
-    nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'off' }],
+  const vQualified = engine.validateSpec({
+    nodes: [{ id: 'a', prompt: 'x', model: 'prov/model-x', thinking: 'low' }],
   });
   report(
-    'defaults.timeout none flows to node',
-    vTimeoutDefault.ok && vTimeoutDefault.normalized.nodes[0].timeout === null,
-    JSON.stringify(vTimeoutDefault.normalized?.nodes?.[0]?.timeout),
+    'qualified override + thinking flows through normalization',
+    vQualified.ok &&
+      vQualified.normalized.nodes[0].model === 'prov/model-x' &&
+      vQualified.normalized.nodes[0].thinking === 'low',
+    vQualified.error ?? '',
   );
-  const vTimeoutNode = engine.validateSpec({
-    defaults: { timeout: 'none' },
-    nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'off', timeout: 1200 }],
+  const vBare = engine.validateSpec({
+    nodes: [{ id: 'a', prompt: 'x', model: 'bare-model', thinking: 'low' }],
   });
   report(
-    'node timeout overrides default',
-    vTimeoutNode.ok && vTimeoutNode.normalized.nodes[0].timeout === 1200,
-    JSON.stringify(vTimeoutNode.normalized?.nodes?.[0]?.timeout),
+    'bare model id rejected as ambiguous',
+    !vBare.ok &&
+      vBare.error.includes("must be provider-qualified 'provider/model'") &&
+      vBare.error.includes('bare-model'),
+    vBare.error,
   );
-  const badDefaults = engine.validateSpec({ defaults: 'nope', nodes: [{ id: 'a', prompt: 'x' }] });
+  const vNoThink = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', model: 'prov/model-x' }] });
   report(
-    'defaults must be an object',
-    !badDefaults.ok && badDefaults.error.includes('spec.defaults must be an object'),
-    badDefaults.error,
+    'model override without thinking rejected',
+    !vNoThink.ok && vNoThink.error.includes('thinking is required when overriding the model'),
+    vNoThink.error,
   );
-  const badDefTimeout = engine.validateSpec({
-    defaults: { timeout: 0 },
-    nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'off' }],
-  });
+  const vThinkOnly = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', thinking: 'high' }] });
+  report('thinking alone valid (session model + explicit thinking)', vThinkOnly.ok, vThinkOnly.error ?? '');
+  const vTo = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
   report(
-    'defaults.timeout zero rejected',
-    !badDefTimeout.ok && badDefTimeout.error.includes("must be a positive number of milliseconds or 'none'"),
-    badDefTimeout.error,
+    'timeout in seconds flows to node',
+    vTo.ok && vTo.normalized.nodes[0].timeout === 5,
+    vTo.error ?? '',
   );
-  const zeroNode = engine.validateSpec({
-    nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'off', timeout: 0 }],
-  });
+  const vToAbsent = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x' }] });
   report(
-    'node timeout zero rejected, points at none',
-    !zeroNode.ok && zeroNode.error.includes("positive number of milliseconds or 'none'"),
-    zeroNode.error,
+    'timeout absent means unbounded (null)',
+    vToAbsent.ok && vToAbsent.normalized.nodes[0].timeout === null,
   );
-  const negNode = engine.validateSpec({
-    nodes: [{ id: 'a', prompt: 'x', model: 'm', thinking: 'off', timeout: -5 }],
-  });
-  report('node timeout negative rejected', !negNode.ok && negNode.error.includes("'none'"), negNode.error);
-  const badThinkingDefault = engine.validateSpec({
-    defaults: { thinking: 'banana' },
-    nodes: [{ id: 'a', prompt: 'x' }],
-  });
+  const vToZero = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: 0 }] });
   report(
-    'defaults.thinking validated',
-    !badThinkingDefault.ok && badThinkingDefault.error.includes('spec.defaults.thinking'),
-    badThinkingDefault.error,
+    'timeout zero rejected',
+    !vToZero.ok && vToZero.error.includes('positive number of seconds'),
+    vToZero.error,
+  );
+  const vToNeg = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: -2 }] });
+  report(
+    'timeout negative rejected',
+    !vToNeg.ok && vToNeg.error.includes('positive number of seconds'),
+    vToNeg.error,
+  );
+  const vToNone = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: 'none' }] });
+  report(
+    "timeout 'none' no longer part of the contract",
+    !vToNone.ok && vToNone.error.includes('positive number of seconds'),
+    vToNone.error,
+  );
+  const vDefaults = engine.validateSpec({ defaults: { model: 'prov/m' }, nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'spec.defaults block rejected',
+    !vDefaults.ok && vDefaults.error.includes('spec.defaults is not supported'),
+    vDefaults.error,
   );
 
-  console.log('model resolution order');
+  console.log('model resolution (qualified only)');
   const { resolveModel } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
-  const zaiModel = { provider: 'zai-coding-cn', id: 'glm-5.3-flash' };
-  const ocModel = { provider: 'opencode', id: 'glm-5.3-flash' };
+  const zaiModel = {
+    provider: 'zai-coding-cn',
+    id: 'glm-5.3-flash',
+    reasoning: true,
+    thinkingLevelMap: { low: 'low', high: 'high' },
+  };
+  const ocModel = {
+    provider: 'opencode',
+    id: 'glm-5.3-flash',
+    reasoning: true,
+    thinkingLevelMap: { low: 'low', high: 'high' },
+  };
   const modelParent = { model: zaiModel, modelRuntime: { getAvailableSnapshot: () => [ocModel, zaiModel] } };
   report(
-    'unprefixed id resolves to the session provider first',
-    resolveModel(modelParent, 'glm-5.3-flash') === zaiModel,
+    'bare id never resolves (caller teaches the qualified form)',
+    resolveModel(modelParent, 'glm-5.3-flash') === undefined,
   );
   report(
-    'prefixed id resolves to the named provider',
-    resolveModel(modelParent, 'opencode/glm-5.3-flash') === ocModel,
+    'qualified id resolves exactly',
+    resolveModel(modelParent, 'opencode/glm-5.3-flash') === ocModel &&
+      resolveModel(modelParent, 'zai-coding-cn/glm-5.3-flash') === zaiModel,
   );
-  report(
-    'prefixed session-provider id still resolves',
-    resolveModel(modelParent, 'zai-coding-cn/glm-5.3-flash') === zaiModel,
-  );
-  report('unknown id stays undefined', resolveModel(modelParent, 'nope/missing') === undefined);
+  report('qualified id is case-insensitive', resolveModel(modelParent, 'OpenCode/GLM-5.3-Flash') === ocModel);
+  report('unknown qualified id stays undefined', resolveModel(modelParent, 'nope/missing') === undefined);
   report('no wanted returns the session model', resolveModel(modelParent) === zaiModel);
+  const { resolveModelAndThinking } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
+  const inherit = resolveModelAndThinking({ model: zaiModel, thinkingLevel: 'low' }, undefined, undefined);
+  report(
+    'omitted model+thinking inherit the session pair',
+    inherit.model === zaiModel && inherit.thinking?.level === 'low' && !inherit.thinking.mapped,
+    JSON.stringify([inherit.model?.id, inherit.thinking]),
+  );
+  const overrideNoThink = resolveModelAndThinking(modelParent, 'opencode/glm-5.3-flash', undefined);
+  report(
+    'override without thinking rejected',
+    overrideNoThink.error?.includes('thinking is required when overriding the model'),
+    overrideNoThink.error,
+  );
+  const bareOverride = resolveModelAndThinking(modelParent, 'glm-5.3-flash', 'low');
+  report(
+    'bare override rejected with qualified-form guidance',
+    bareOverride.error?.includes("must be provider-qualified 'provider/model'"),
+    bareOverride.error,
+  );
 }
 
 async function managerTests() {
@@ -405,7 +437,7 @@ async function managerTests() {
   const parentId = path.join(SESSIONS_ROOT, '--tmp--', parent);
   const parentSession = {
     model: stub.STUB_RUNTIME_MODELS[0],
-    thinkingLevel: 'off',
+    thinkingLevel: 'low',
     modelRuntime: {
       getAvailableSnapshot: () => stub.STUB_RUNTIME_MODELS,
       getAvailable: async () => stub.STUB_RUNTIME_MODELS,
@@ -438,7 +470,7 @@ async function managerTests() {
   );
   report(
     'workflow guidelines tell the model not to mirror its own thinking level',
-    wfDef.promptGuidelines.some((g) => /do not mirror your own level/.test(g)),
+    wfDef.promptGuidelines.some((g) => /omitting model and thinking inherits/.test(g)),
   );
   report(
     'workflow description states blocking semantics',
@@ -593,7 +625,7 @@ async function managerTests() {
   try {
     await manager.runWorkflow(parentId, {
       name: 'badmode',
-      nodes: [{ id: 'a', prompt: 'p', model: 'stub-pro', thinking: 'off', mode: 'portal' }],
+      nodes: [{ id: 'a', prompt: 'p', model: 'stub/stub-pro', thinking: 'off', mode: 'portal' }],
     });
   } catch (e) {
     badSpecErr = String(e?.message ?? e);
@@ -607,7 +639,7 @@ async function managerTests() {
       {
         id: 'imp',
         prompt: 'wf write task',
-        model: 'stub-pro',
+        model: 'stub/stub-pro',
         thinking: 'off',
         mode: 'write',
         branch: 'feat-x/task-2',
@@ -713,7 +745,7 @@ async function managerTests() {
     .execute('exec-4', {
       spec: {
         name: 'failspec',
-        nodes: [{ id: 'a', prompt: 'explode quietly', model: 'stub-pro', thinking: 'off' }],
+        nodes: [{ id: 'a', prompt: 'explode quietly', model: 'stub/stub-pro', thinking: 'off' }],
       },
     })
     .then(
@@ -730,20 +762,20 @@ async function managerTests() {
   const wf = {
     name: 'audit',
     nodes: [
-      { id: 'scan', prompt: 'list the routes', model: 'stub-pro', thinking: 'off' },
+      { id: 'scan', prompt: 'list the routes', model: 'stub/stub-pro', thinking: 'off' },
       {
         id: 'audit',
         needs: ['scan'],
         forEach: 'scan',
         prompt: 'audit {{item}} closely',
-        model: 'stub-pro',
+        model: 'stub/stub-pro',
         thinking: 'off',
       },
       {
         id: 'verify',
         needs: ['audit'],
         prompt: 'verify these findings: {{audit}}',
-        model: 'stub-pro',
+        model: 'stub/stub-pro',
         thinking: 'off',
       },
     ],
@@ -779,7 +811,7 @@ async function managerTests() {
   try {
     await manager.runWorkflow(
       parentId,
-      { nodes: [{ id: 'a', prompt: 'x', needs: ['a'], model: 'stub-pro', thinking: 'off' }] },
+      { nodes: [{ id: 'a', prompt: 'x', needs: ['a'], model: 'stub/stub-pro', thinking: 'off' }] },
       {},
     );
   } catch (e) {
@@ -892,7 +924,7 @@ async function managerTests() {
   appendChildRule({ match: 'think hard', behavior: 'reply', reply: 'thought about it' });
   const rHigh = await manager.runWorkflow(parentId, {
     name: 'think',
-    nodes: [{ id: 'a', prompt: 'think hard', model: 'stub-pro', thinking: 'high' }],
+    nodes: [{ id: 'a', prompt: 'think hard', model: 'stub/stub-pro', thinking: 'high' }],
   });
   report('node thinking=high runs', rHigh.ok, rHigh.error);
   report(
@@ -905,7 +937,7 @@ async function managerTests() {
 
   const rXhigh = await manager.runWorkflow(parentId, {
     name: 'tx',
-    nodes: [{ id: 'a', prompt: 'never runs', model: 'stub-pro', thinking: 'xhigh' }],
+    nodes: [{ id: 'a', prompt: 'never runs', model: 'stub/stub-pro', thinking: 'xhigh' }],
   });
   report(
     'unsupported level fails with model id in error',
@@ -938,7 +970,11 @@ async function managerTests() {
 
   const [defaultTask] = await manager.runTasks(parentId, [{ prompt: 'default thinking probe' }]);
   const defaultMeta = readChildResults('parent-1').find((r) => r.id === defaultTask.id);
-  report('thinking unset records null', defaultMeta?.thinking === null, String(defaultMeta?.thinking));
+  report(
+    'thinking unset records null (requested) + inherited session level (applied)',
+    defaultMeta?.thinking === null && defaultMeta?.thinkingApplied === 'low',
+    JSON.stringify([defaultMeta?.thinking, defaultMeta?.thinkingApplied]),
+  );
   report(
     'no child ever created at unsupported level',
     childSessions().length > 0 && childSessions().every((s) => s.thinkingLevel !== 'xhigh'),
@@ -1009,39 +1045,94 @@ async function managerTests() {
       flashBad.error.includes("unsupported thinking level 'medium' for model stub-flash"),
     flashBad.error,
   );
-  appendChildRule({ match: 'flash defaults', behavior: 'reply', reply: 'defaults done' });
-  const wfFloor = await manager.runWorkflow(parentId, {
-    name: 'floorspec',
-    defaults: { model: 'stub/stub-flash', thinking: 'off', timeout: 'none' },
-    nodes: [{ id: 'a', prompt: 'flash defaults work' }],
+  appendChildRule({ match: 'inherit probe', behavior: 'reply', reply: 'inherited config' });
+  const wfInherit = await manager.runWorkflow(parentId, {
+    name: 'inherit',
+    nodes: [{ id: 'a', prompt: 'inherit probe' }],
   });
-  report('workflow defaults fill model + thinking', wfFloor.ok, wfFloor.error);
-  const floorMeta = readChildResults('parent-1').find((r) => r.label === 'floorspec:a');
+  report('node without model/thinking runs on session config', wfInherit.ok, wfInherit.error);
+  const inheritMeta = readChildResults('parent-1').find((r) => r.label === 'inherit:a');
   report(
-    'workflow defaults node ran at floor with none timeout',
-    floorMeta?.thinkingApplied === 'low' && floorMeta?.timeoutMs === null,
-    JSON.stringify([floorMeta?.thinking, floorMeta?.thinkingApplied, floorMeta?.timeoutMs]),
+    'result.json records inherited model + applied session thinking',
+    inheritMeta?.model === null &&
+      inheritMeta?.modelApplied === 'stub/stub-pro' &&
+      inheritMeta?.thinkingApplied === 'low',
+    JSON.stringify([inheritMeta?.model, inheritMeta?.modelApplied, inheritMeta?.thinkingApplied]),
+  );
+  report(
+    'child session ran at the inherited session thinking level',
+    childSessions().some((s) => s.file.includes(inheritMeta.id) && s.thinkingLevel === 'low'),
+    JSON.stringify(childSessions().map((s) => [s.file.split('/').pop(), s.thinkingLevel])),
+  );
+  const [inhTask] = await manager.runTasks(parentId, [{ prompt: 'inherit probe task path' }]);
+  report(
+    'subagent task inherits session model + thinking too',
+    inhTask.status === 'completed' &&
+      readChildResults('parent-1').find((r) => r.id === inhTask.id)?.modelApplied === 'stub/stub-pro',
+    inhTask.error,
+  );
+  const [bareTask] = await manager.runTasks(parentId, [{ prompt: 'bare id probe', model: 'stub-pro' }]);
+  report(
+    'bare model id rejected with qualified-form guidance',
+    bareTask.status === 'failed' &&
+      bareTask.error.includes("must be provider-qualified 'provider/model'") &&
+      bareTask.error.includes('stub-pro'),
+    bareTask.error,
+  );
+  const [noThinkTask] = await manager.runTasks(parentId, [
+    { prompt: 'override without thinking probe', model: 'stub/stub-flash' },
+  ]);
+  report(
+    'model override without thinking rejected',
+    noThinkTask.status === 'failed' &&
+      noThinkTask.error.includes('thinking is required when overriding the model'),
+    noThinkTask.error,
+  );
+  const [thinkOnly] = await manager.runTasks(parentId, [
+    { prompt: 'thinking alone probe', thinking: 'high' },
+  ]);
+  report(
+    'thinking alone keeps the session model',
+    thinkOnly.status === 'completed' &&
+      readChildResults('parent-1').find((r) => r.id === thinkOnly.id)?.modelApplied === 'stub/stub-pro',
+    thinkOnly.error,
+  );
+  const wfBare = await manager
+    .runWorkflow(parentId, {
+      name: 'barespec',
+      nodes: [{ id: 'a', prompt: 'x', model: 'stub-pro', thinking: 'off' }],
+    })
+    .then(
+      (v) => v,
+      (e) => e,
+    );
+  report(
+    'workflow spec with bare model id rejected before spawn',
+    wfBare instanceof Error && String(wfBare.message).includes("must be provider-qualified 'provider/model'"),
+    String(wfBare.message).slice(0, 120),
   );
   manager.gc({ session: parentId });
 
-  console.log('per-node timeout');
+  console.log('per-node timeout (seconds; default unbounded)');
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
   const killStart = Date.now();
   const wfTimeout = await manager.runWorkflow(parentId, {
     name: 'quickkill',
-    nodes: [{ id: 'a', prompt: 'hang tight but bounded', model: 'stub-pro', thinking: 'off', timeout: 300 }],
+    nodes: [
+      { id: 'a', prompt: 'hang tight but bounded', model: 'stub/stub-pro', thinking: 'off', timeout: 0.3 },
+    ],
   });
   const killMs = Date.now() - killStart;
   report(
-    'node timeout kills a hung child quickly',
+    'explicit timeout in seconds kills a hung child quickly',
     !wfTimeout.ok && wfTimeout.error.includes('a: timed out') && killMs < 2000,
     `${wfTimeout.error} (${killMs}ms)`,
   );
   const toMeta = readChildResults('parent-1').find((r) => r.label === 'quickkill:a');
   report(
-    'result.json flags timedOut + timeoutMs',
-    toMeta?.timedOut === true && toMeta?.timeoutMs === 300,
-    JSON.stringify([toMeta?.timedOut, toMeta?.timeoutMs]),
+    'result.json flags timedOut + requested seconds + effective ms',
+    toMeta?.timedOut === true && toMeta?.timeoutSec === 0.3 && toMeta?.timeoutMs === 300,
+    JSON.stringify([toMeta?.timedOut, toMeta?.timeoutSec, toMeta?.timeoutMs]),
   );
   report(
     'timed-out node carries the transcript path',
@@ -1052,21 +1143,58 @@ async function managerTests() {
   const releaseTimer = setTimeout(() => {
     fs.writeFileSync(path.join(STUB_STATE_DIR, 'release'), 'go');
   }, 400);
-  const wfNone = await manager.runWorkflow(parentId, {
+  const wfUnbounded = await manager.runWorkflow(parentId, {
     name: 'unbounded',
-    defaults: { timeout: 'none' },
-    nodes: [{ id: 'a', prompt: 'hang tight but released', model: 'stub-pro', thinking: 'off' }],
+    nodes: [{ id: 'a', prompt: 'hang tight but released', model: 'stub/stub-pro', thinking: 'off' }],
   });
   clearTimeout(releaseTimer);
   try {
     fs.rmSync(path.join(STUB_STATE_DIR, 'release'));
   } catch {}
   const noneMs = Date.now() - noneStart;
+  const unbMeta = readChildResults('parent-1').find((r) => r.label === 'unbounded:a');
   report(
-    "timeout 'none' lets the child settle instead of killing it",
-    wfNone.ok && noneMs >= 380,
-    `${wfNone.error} (${noneMs}ms)`,
+    'no timeout means no kill timer (child settles on its own)',
+    wfUnbounded.ok && noneMs >= 380 && unbMeta?.timeoutMs === null && unbMeta?.timedOut === false,
+    `${wfUnbounded.error} (${noneMs}ms) ${JSON.stringify([unbMeta?.timeoutMs, unbMeta?.timedOut])}`,
   );
+  const badTo = await manager
+    .runWorkflow(parentId, {
+      name: 'badto',
+      nodes: [{ id: 'a', prompt: 'x', model: 'stub/stub-pro', thinking: 'off', timeout: -1 }],
+    })
+    .then(
+      (v) => v,
+      (e) => e,
+    );
+  report(
+    'invalid timeout rejected',
+    badTo instanceof Error && String(badTo.message).includes('positive number of seconds'),
+    String(badTo.message).slice(0, 100),
+  );
+  {
+    process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS = '250';
+    const fresh = await import(`${pathToFileURL(path.join(NEST, 'subagents.mjs')).href}?cap-test`);
+    report(
+      'env cap parsed at module scope (null when unset, ms when set)',
+      fresh.CHILD_TIMEOUT_MS === 250 && fresh.CHILD_WRITE_TIMEOUT_MS === null,
+      JSON.stringify([fresh.CHILD_TIMEOUT_MS, fresh.CHILD_WRITE_TIMEOUT_MS]),
+    );
+    const cappedManager = fresh.createSubagentManager({
+      sessionsRoot: SESSIONS_ROOT,
+      getSession: (id) => (id === parentId ? parentSession : null),
+      limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
+    });
+    const capStart = Date.now();
+    const [cappedRun] = await cappedManager.runTasks(parentId, [{ prompt: 'hang tight under env cap' }]);
+    const capMs = Date.now() - capStart;
+    report(
+      'env cap bounds a run without explicit timeout',
+      cappedRun.status === 'failed' && cappedRun.error.startsWith('timed out') && capMs < 2000,
+      `${cappedRun.status}:${cappedRun.error} (${capMs}ms)`,
+    );
+    delete process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS;
+  }
   manager.gc({ session: parentId });
 
   console.log('orphan service teardown sweep');

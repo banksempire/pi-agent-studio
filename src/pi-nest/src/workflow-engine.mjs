@@ -7,9 +7,8 @@ export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhig
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const REF_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
-export function normalizeTimeoutMs(value) {
+export function normalizeTimeoutSec(value) {
   if (value === undefined || value === null) return undefined;
-  if (value === 'none') return null;
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
   return NaN;
 }
@@ -25,24 +24,11 @@ export function validateSpec(spec) {
     return { ok: false, error: `too many nodes (${spec.nodes.length}); max ${MAX_NODES}` };
   }
   const name = typeof spec.name === 'string' && spec.name.trim() ? spec.name.trim().slice(0, 80) : 'workflow';
-  const defaults = spec.defaults === undefined ? {} : spec.defaults;
-  if (typeof defaults !== 'object' || defaults === null || Array.isArray(defaults)) {
-    return { ok: false, error: 'spec.defaults must be an object' };
-  }
-  if (defaults.model !== undefined && (typeof defaults.model !== 'string' || !defaults.model.trim())) {
-    return { ok: false, error: 'spec.defaults.model must be a non-empty string' };
-  }
-  if (defaults.thinking !== undefined && !THINKING_LEVELS.includes(defaults.thinking)) {
+  if (spec.defaults !== undefined) {
     return {
       ok: false,
-      error: `spec.defaults.thinking must be one of ${THINKING_LEVELS.join('|')}`,
-    };
-  }
-  const defaultsTimeout = normalizeTimeoutMs(defaults.timeout);
-  if (Number.isNaN(defaultsTimeout)) {
-    return {
-      ok: false,
-      error: `spec.defaults.timeout must be a positive number of milliseconds or 'none'`,
+      error:
+        'spec.defaults is not supported: nodes inherit the session model and thinking level; set timeout per node',
     };
   }
   const byId = new Map();
@@ -57,31 +43,31 @@ export function validateSpec(spec) {
     if (typeof raw.prompt !== 'string' || !raw.prompt.trim()) {
       return { ok: false, error: `node '${raw.id}' needs a non-empty prompt` };
     }
-    const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model : defaults.model;
-    if (!model) {
+    const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model : null;
+    if (model !== null && !model.includes('/')) {
       return {
         ok: false,
-        error: `node '${raw.id}': model is required (set it on the node or pass spec.defaults.model)`,
+        error: `node '${raw.id}': model override must be provider-qualified 'provider/model' (bare '${model}' is ambiguous across providers)`,
       };
     }
-    const thinking = raw.thinking === undefined ? defaults.thinking : raw.thinking;
-    if (thinking === undefined) {
+    if (model !== null && raw.thinking === undefined) {
       return {
         ok: false,
-        error: `node '${raw.id}': thinking is required (set it on the node or pass spec.defaults.thinking)`,
+        error: `node '${raw.id}': thinking is required when overriding the model`,
       };
     }
-    if (!THINKING_LEVELS.includes(thinking)) {
+    const thinking = raw.thinking === undefined ? null : raw.thinking;
+    if (thinking !== null && !THINKING_LEVELS.includes(thinking)) {
       return {
         ok: false,
         error: `node '${raw.id}': thinking must be one of ${THINKING_LEVELS.join('|')}`,
       };
     }
-    const timeout = raw.timeout === undefined ? defaultsTimeout : normalizeTimeoutMs(raw.timeout);
+    const timeout = normalizeTimeoutSec(raw.timeout);
     if (Number.isNaN(timeout)) {
       return {
         ok: false,
-        error: `node '${raw.id}': timeout must be a positive number of milliseconds or 'none'`,
+        error: `node '${raw.id}': timeout must be a positive number of seconds`,
       };
     }
     if (raw.onFailure !== undefined && raw.onFailure !== 'fail' && raw.onFailure !== 'continue') {
@@ -161,7 +147,7 @@ export function validateSpec(spec) {
         cwd: raw.cwd ?? null,
         role: raw.role ?? null,
         thinking,
-        timeout,
+        timeout: timeout ?? null,
         mode: raw.mode ?? 'read',
         branch: raw.branch ?? null,
         onFailure: raw.onFailure ?? 'fail',

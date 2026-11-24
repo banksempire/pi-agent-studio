@@ -341,7 +341,12 @@ export function createSwarmManager({
     writeResultFile(agent);
     try {
       if (!agent.child) {
-        const handle = await createChildSession(agent, parent, model, agent.thinking ?? undefined);
+        const handle = await createChildSession(
+          agent,
+          parent,
+          model,
+          agent.thinking ?? parent?.thinkingLevel ?? undefined,
+        );
         agent.child = handle;
         subscribeChild(agent, handle.session);
       }
@@ -352,13 +357,16 @@ export function createSwarmManager({
       }
       agent.collector = createAnswerCollector();
       const timeoutMs = agent.mode === 'write' ? cfg.writeTurnTimeoutMs : cfg.turnTimeoutMs;
-      const timer = setTimeout(() => {
-        agent.timedOut = true;
-        try {
-          agent.child?.session?.abort?.()?.catch?.(() => {});
-        } catch {}
-      }, timeoutMs);
-      timer.unref?.();
+      let timer = null;
+      if (timeoutMs != null && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          agent.timedOut = true;
+          try {
+            agent.child?.session?.abort?.()?.catch?.(() => {});
+          } catch {}
+        }, timeoutMs);
+        timer.unref?.();
+      }
       let turnError = '';
       try {
         await agent.child.session.prompt(message);
@@ -492,8 +500,26 @@ export function createSwarmManager({
         created.push(agent);
         continue;
       }
+      if (agent.model && !String(agent.model).includes('/')) {
+        finalize(
+          agent,
+          'failed',
+          `model override must be provider-qualified 'provider/model' (bare '${agent.model}' is ambiguous across providers)`,
+        );
+        created.push(agent);
+        continue;
+      }
       if (agent.model && model === undefined) {
         finalize(agent, 'failed', `unknown model '${agent.model}'`);
+        created.push(agent);
+        continue;
+      }
+      if (agent.model && !agent.thinking) {
+        finalize(
+          agent,
+          'failed',
+          'thinking is required when overriding the model (state the thinking level explicitly)',
+        );
         created.push(agent);
         continue;
       }
@@ -802,7 +828,7 @@ export function createSwarmManager({
         'status is for on-demand snapshots only, e.g. when the user asks how the swarm is doing.',
         'send reuses the agent context - refer to its earlier task instead of repeating it; queueing behind a running agent is fine.',
         'Write agents: one task worktree each (one writer per cwd), never commit/push/branch - merge task branches yourself.',
-        'Do not copy your own thinking level into agents: omit thinking (default off) unless the task needs it and the model supports it.',
+        'Omit model and thinking to inherit this session\'s model and thinking level; to use another model set model to "provider/model" and state thinking explicitly - bare model ids are rejected.',
         'If this tool fails, confuses you, or forces a workaround - or you hit any bug, difficulty, recommendation, or feature request while using it - file grounded feedback with the forum skill (post to topic tool:swarm, quoting the failing call via --excerpt); check that topic for known issues and workarounds before heavy use.',
       ],
       parameters: typebox.Type.Object({
@@ -820,11 +846,14 @@ export function createSwarmManager({
                 typebox.Type.String({ description: 'Extra role hint appended to the agent system prompt' }),
               ),
               model: typebox.Type.Optional(
-                typebox.Type.String({ description: 'Model id override. Default: this session model' }),
+                typebox.Type.String({
+                  description:
+                    "Model override, fully qualified as 'provider/model' (bare ids are rejected as ambiguous). Default: this session model",
+                }),
               ),
               thinking: typebox.Type.Optional(
                 typebox.Type.String({
-                  description: `Thinking effort: ${THINKING_LEVELS.join('|')}. Must be supported by the model; default: off`,
+                  description: `Thinking effort: ${THINKING_LEVELS.join('|')}. Required when model is overridden; default: this session's thinking level`,
                 }),
               ),
               cwd: typebox.Type.Optional(

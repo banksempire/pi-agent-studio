@@ -266,7 +266,7 @@ async function toolTests() {
   console.log('spawn validation and caps');
   await assert.rejects(
     () => swarmTool.execute('c8', { op: 'spawn', agents: [{ prompt: 'bad model probe', model: 'no-such' }] }),
-    /unknown model 'no-such'/,
+    /must be provider-qualified 'provider\/model'/,
   );
   report('unknown model rejected inline', true);
   await assert.rejects(

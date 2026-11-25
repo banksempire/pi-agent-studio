@@ -249,10 +249,11 @@ function collectPageErrors(page, errors) {
     );
 
     const button = page.locator(readAllButton);
+    const iconPaths = await button.locator('svg.sf-icon--svg path').count();
     report(
-      'R2 the read-all utility button renders next to the filter in the Sessions header',
-      (await button.count()) === 1,
-      `count=${await button.count()}`,
+      'R2 the read-all utility renders the checks icon next to the filter in the Sessions header',
+      (await button.count()) === 1 && iconPaths === 3,
+      `count=${await button.count()} tick-paths=${iconPaths}`,
     );
 
     const visitPosts = [];

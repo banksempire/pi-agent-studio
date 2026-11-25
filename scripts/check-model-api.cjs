@@ -260,6 +260,8 @@ const STUB_MODELS = [
 
     const modelRow = (key) =>
       page.locator(`[data-sub-body="session-model"] .kv-row:has(.kv-key:text-is("${key}")) .kv-value`);
+    const modelActionBtn = (label) =>
+      page.locator('[data-sub-body="session-model"] .sf-pc-btn-row .sf-dialog-btn', { hasText: label });
 
     await page.locator('.sf-subsection-util[title="New Chat (Ctrl+N)"]').first().click();
     await page.waitForSelector('.sf-tab:has-text("New Chat")', { timeout: 10000 });
@@ -291,6 +293,28 @@ const STUB_MODELS = [
 
     await page.waitForSelector('[data-sub-body="session-model"] .kv-row', { timeout: 10000 });
     await modelRow('Model').waitFor({ timeout: 10000 });
+    const btnRow = page.locator('[data-sub-body="session-model"] .sf-pc-btn-row');
+    const btnRowCount = await btnRow.count();
+    report('Model section renders one buttonRow', btnRowCount === 1, `rows=${btnRowCount}`);
+    const rowButtons = btnRow.locator('.sf-dialog-btn');
+    const btnCount = await rowButtons.count();
+    report('buttonRow renders exactly two buttons', btnCount === 2, `buttons=${btnCount}`);
+    const boxA = await rowButtons.nth(0).boundingBox();
+    const boxB = await rowButtons.nth(1).boundingBox();
+    report(
+      'buttonRow buttons sit side by side',
+      boxA !== null &&
+        boxB !== null &&
+        Math.abs(boxA.y - boxB.y) < 2 &&
+        (boxA.x + boxA.width <= boxB.x + 0.5 || boxB.x + boxB.width <= boxA.x + 0.5),
+      JSON.stringify([boxA, boxB]),
+    );
+    const btnLabels = (await rowButtons.allTextContents()).map((t) => t.trim());
+    report(
+      "buttonRow buttons are 'Change Model' and 'Copy Info'",
+      btnLabels[0] === 'Change Model' && btnLabels[1] === 'Copy Info',
+      JSON.stringify(btnLabels),
+    );
     const beforeProvider = await modelRow('Provider').textContent();
     const beforeModel = await modelRow('Model').textContent();
     const beforeThinking = await modelRow('Thinking').textContent();
@@ -300,7 +324,47 @@ const STUB_MODELS = [
       `${beforeProvider}/${beforeModel}/${beforeThinking}`,
     );
 
-    await page.locator('[data-sub-body="session-model"] .sf-dialog-btn').click();
+    await page.evaluate(() => {
+      window.__clipWrites = [];
+      Object.defineProperty(navigator, 'clipboard', {
+        value: {
+          writeText: (t) => {
+            window.__clipWrites.push(t);
+            return Promise.resolve();
+          },
+        },
+        configurable: true,
+      });
+    });
+    const miniDef = STUB_MODELS.find((m) => m.id === 'stub-mini');
+    const expectedOffCopy = `${miniDef.provider}/${miniDef.name}`;
+    await modelActionBtn('Copy Info').click();
+    await page.waitForFunction(() => (window.__clipWrites ?? []).length >= 1);
+    const offCopy = await page.evaluate(() => window.__clipWrites[0]);
+    report(
+      'Copy Info writes exactly provider/model with thinking off — no (None), no Thinking suffix',
+      offCopy === expectedOffCopy,
+      offCopy,
+    );
+    const offFlashed = await modelActionBtn('Copied')
+      .waitFor({ timeout: 2000 })
+      .then(() => true)
+      .catch(() => false);
+    report('Copy Info label flashes to Copied right after the click', offFlashed);
+    const offReverted = await page
+      .waitForFunction(
+        () =>
+          [...document.querySelectorAll('[data-sub-body="session-model"] .sf-dialog-btn')].some(
+            (b) => b.textContent?.trim() === 'Copy Info',
+          ),
+        null,
+        { timeout: 2500 },
+      )
+      .then(() => true)
+      .catch(() => false);
+    report('Copied label reverts to Copy Info within ~2s', offReverted);
+
+    await modelActionBtn('Change Model').click();
     await page.waitForSelector('.sf-menu-pop', { timeout: 5000 });
     await page.locator('.sf-menu-row', { hasText: 'stub' }).hover();
     await page.locator('.sf-menu-row', { hasText: 'Stub Pro' }).waitFor({ timeout: 5000 });
@@ -816,7 +880,7 @@ const STUB_MODELS = [
     report('the Chat menu no longer offers Change Model…', changeModelRows === 0, `rows=${changeModelRows}`);
     await page.keyboard.press('Escape');
     await delay(300);
-    await page.locator('[data-sub-body="session-model"] .sf-dialog-btn').click();
+    await modelActionBtn('Change Model').click();
     await delay(600);
     const pickerOpen = await page.locator('[data-sub-body="session-model"] .sf-menu-pop').count();
     report(
@@ -863,7 +927,7 @@ const STUB_MODELS = [
       JSON.stringify(state.gets),
     );
 
-    await page.locator('[data-sub-body="session-model"] .sf-dialog-btn').click();
+    await modelActionBtn('Change Model').click();
     await page.waitForSelector('.sf-menu-pop', { timeout: 5000 });
     await page.locator('.sf-menu-row', { hasText: 'stub' }).hover();
     await page.locator('.sf-menu-row', { hasText: 'Stub Pro' }).waitFor({ timeout: 5000 });
@@ -911,6 +975,36 @@ const STUB_MODELS = [
       'realized chat keeps showing the chosen model from GET /api/models?file=',
       rModel === 'Stub Pro' && rThinking === 'low',
       `${rModel}/${rThinking}`,
+    );
+
+    const errBeforeCopy = errors.length;
+    const proDef = STUB_MODELS.find((m) => m.id === 'stub-pro');
+    const expectedCopy = `${proDef.provider}/${proDef.name} Thinking: ${state.currentLevel}`;
+    await modelActionBtn('Copy Info').click();
+    await page.waitForFunction(() => (window.__clipWrites ?? []).length >= 2);
+    const clipText = await page.evaluate(() => window.__clipWrites[1]);
+    report('Copy Info writes exactly provider/model Thinking: level', clipText === expectedCopy, clipText);
+    const flashed = await modelActionBtn('Copied')
+      .waitFor({ timeout: 2000 })
+      .then(() => true)
+      .catch(() => false);
+    report('Copy Info flashes Copied again on the second copy', flashed);
+    const reverted = await page
+      .waitForFunction(
+        () =>
+          [...document.querySelectorAll('[data-sub-body="session-model"] .sf-dialog-btn')].some(
+            (b) => b.textContent?.trim() === 'Copy Info',
+          ),
+        null,
+        { timeout: 2500 },
+      )
+      .then(() => true)
+      .catch(() => false);
+    report('second Copied flash also reverts within ~2s', reverted);
+    report(
+      'no page errors during the copy-info block',
+      errors.length === errBeforeCopy,
+      errors.join(' | ').slice(0, 300),
     );
 
     const sdkPort = await freePort();

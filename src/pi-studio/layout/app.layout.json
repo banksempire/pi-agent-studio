@@ -372,11 +372,8 @@
                   "bind": "model-picker-rows"
                 },
                 {
-                  "type": "button",
-                  "label": "Change Model",
-                  "bind": "model-picker-menu",
-                  "title": "Change Model",
-                  "action": "pick-model"
+                  "type": "buttonRow",
+                  "bind": "model-picker-actions"
                 }
               ]
             },

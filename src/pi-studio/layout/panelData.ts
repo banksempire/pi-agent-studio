@@ -1,3 +1,4 @@
+import { copyTextToClipboard } from '@sf/lib/clipboard';
 import { registerPanelData } from '@sf/registry';
 import type {
   BadgeTone,
@@ -262,13 +263,20 @@ async function commitSessionModel(m: ModelInfo, thinkLevel: string) {
   }
 }
 
-registerPanelData('model-picker-rows', () => {
+function sessionModelSelection() {
   const s = activeSession.value;
   const c = sessionModel.catalog;
   const choice = s && !s.file ? store.draftModelChoiceOf(s.id) : null;
-  const current = choice?.model ?? c?.current ?? null;
-  const level = choice ? choice.level : c?.currentThinkingLevel;
-  const modelTip = choice
+  return {
+    current: choice?.model ?? c?.current ?? null,
+    level: choice ? choice.level : c?.currentThinkingLevel,
+    isDraft: !!choice,
+  };
+}
+
+registerPanelData('model-picker-rows', () => {
+  const { current, level, isDraft } = sessionModelSelection();
+  const modelTip = isDraft
     ? 'Model for this new chat — applies when you send the first message'
     : 'Default model for new chats';
   return [
@@ -279,6 +287,27 @@ registerPanelData('model-picker-rows', () => {
 });
 
 registerPanelData('model-picker-menu', () => modelMenuItems(sessionModel.catalog?.models ?? []));
+
+const modelInfoCopied = ref(false);
+let modelInfoCopyTimer: number | undefined;
+
+registerPanelData('model-picker-actions', () => {
+  const { current } = sessionModelSelection();
+  return [
+    {
+      label: 'Change Model',
+      bind: 'model-picker-menu',
+      action: 'pick-model',
+      title: 'Change Model',
+    },
+    {
+      label: modelInfoCopied.value ? 'Copied' : 'Copy Info',
+      action: 'copy-model-info',
+      title: 'Copy model info',
+      disabled: !current,
+    },
+  ];
+});
 
 const SESSION_DOT: Record<string, DotTone> = { idle: 'muted', running: 'ok-pulse' };
 
@@ -915,6 +944,22 @@ export function handlePanelAction(action: string | undefined, payload: unknown):
     case 'pick-model': {
       const data = (payload as { data?: { model?: ModelInfo; level?: string } } | undefined)?.data;
       if (data?.model && data.level !== undefined) void commitSessionModel(data.model, data.level);
+      break;
+    }
+    case 'copy-model-info': {
+      const { current, level } = sessionModelSelection();
+      if (!current) break;
+      let text = `${current.provider}/${current.name || current.id}`;
+      if (level && level !== 'off') text += ` Thinking: ${level}`;
+      void copyTextToClipboard(text)
+        .then(() => {
+          modelInfoCopied.value = true;
+          if (modelInfoCopyTimer) window.clearTimeout(modelInfoCopyTimer);
+          modelInfoCopyTimer = window.setTimeout(() => {
+            modelInfoCopied.value = false;
+          }, 1200);
+        })
+        .catch(() => {});
       break;
     }
     case 'set-model-pref':

@@ -620,6 +620,7 @@ async function stateOfSession(port, file) {
   t = await (async () => {
     const F_B1 = writeSessionFile('sync-bulk1', {});
     const F_B2 = writeSessionFile('sync-bulk2', {});
+    const F_B3 = writeSessionFile('sync-bulk3', {});
     const U = sseClient(gatewayPort);
     await waitReady(U);
     const toUnread = async (file) => {
@@ -634,29 +635,35 @@ async function stateOfSession(port, file) {
     };
     await toUnread(F_B1);
     await toUnread(F_B2);
-    const bulk = await postJson(gatewayPort, '/api/events/visit', {
+    await toUnread(F_B3);
+    await postJson(gatewayPort, '/api/events/visit', { clientId: U.clientId, file: F_B3 });
+    await waitFor(U, (e) => e.type === 'session_state' && e.file === F_B3 && e.state === 'open', 'open F_B3');
+    await postJson(gatewayPort, '/api/events/open', { clientId: U.clientId, files: [F_B3] });
+    await delay(400);
+    const bulk = await postJson(gatewayPort, '/api/events/read', {
       clientId: U.clientId,
-      files: [F_B1, F_B2],
+      files: [F_B1, F_B2, F_B3],
     });
     await waitFor(
       U,
-      (e) => e.type === 'session_state' && e.file === F_B1 && e.state === 'open',
-      'bulk open 1',
+      (e) => e.type === 'session_state' && e.file === F_B1 && e.state === 'close',
+      'bulk close 1',
     );
     await waitFor(
       U,
-      (e) => e.type === 'session_state' && e.file === F_B2 && e.state === 'open',
-      'bulk open 2',
+      (e) => e.type === 'session_state' && e.file === F_B2 && e.state === 'close',
+      'bulk close 2',
     );
     const s1 = await stateOfSession(gatewayPort, F_B1);
     const s2 = await stateOfSession(gatewayPort, F_B2);
+    const s3 = await stateOfSession(gatewayPort, F_B3);
     U.destroy();
     return {
-      ok: bulk.status === 200 && s1 === 'open' && s2 === 'open',
-      why: `bulk visit both unread → open: ${s1}/${s2} http:${bulk.status}`,
+      ok: bulk.status === 200 && s1 === 'close' && s2 === 'close' && s3 === 'open',
+      why: `bulk read closes unopened unread (${s1}/${s2}); open-with-views stays ${s3}; http:${bulk.status}`,
     };
   })();
-  report('S16 bulk visit (files array) marks every unread session read in one request', t.ok, t.why);
+  report('S16 bulk read closes unopened read sessions, keeps genuinely open ones', t.ok, t.why);
 
   A.destroy();
   gateway.kill('SIGTERM');

@@ -256,20 +256,20 @@ function collectPageErrors(page, errors) {
       `count=${await button.count()} tick-paths=${iconPaths}`,
     );
 
-    const visitPosts = [];
+    const readPosts = [];
     page.on('request', (req) => {
-      if (req.method() === 'POST' && req.url().includes('/api/events/visit')) {
-        visitPosts.push(req.postData() ?? '');
+      if (req.method() === 'POST' && req.url().includes('/api/events/read')) {
+        readPosts.push(req.postData() ?? '');
       }
     });
     await button.click();
-    await page
-      .locator(`${sessionsBody} .sf-pl-item`, { hasText: 'ReadAll-A' })
-      .first()
-      .locator('.sf-pl-badge', { hasText: 'open' })
-      .waitFor({ timeout: 5000 });
+    await page.waitForFunction(
+      (sel) => document.querySelectorAll(`${sel} .sf-pl-item`).length === 0,
+      sessionsBody,
+      { timeout: 5000 },
+    );
 
-    const bulk = visitPosts.find((body) => {
+    const bulk = readPosts.find((body) => {
       try {
         const j = JSON.parse(body);
         return (
@@ -282,12 +282,11 @@ function collectPageErrors(page, errors) {
         return false;
       }
     });
-    const a1 = await badgeOf(page, 'ReadAll-A');
-    const b1 = await badgeOf(page, 'ReadAll-B');
+    const itemsLeft = await page.locator(`${sessionsBody} .sf-pl-item`).count();
     report(
-      'R3 one click marks every unread session read via a single bulk visit request',
-      bulk !== undefined && a1?.trim() === 'open' && b1?.trim() === 'open',
-      `bulk=${bulk !== undefined} A="${a1}" B="${b1}" posts=${visitPosts.length}`,
+      'R3 one click marks every unread session read via a single bulk read request; read sessions leave the panel',
+      bulk !== undefined && itemsLeft === 0,
+      `bulk=${bulk !== undefined} items=${itemsLeft} posts=${readPosts.length}`,
     );
 
     await delay(400);

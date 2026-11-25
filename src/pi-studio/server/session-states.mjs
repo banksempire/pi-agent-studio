@@ -220,6 +220,14 @@ export function createSessionStates({
     if (e.state === 'unread' || e.state === 'error') setState(file, e, 'open');
   }
 
+  function noteRead(file) {
+    const e = entries.get(file);
+    if (!e) return;
+    if (e.state === 'working' || e.state === 'error') return;
+    if (e.views === 0) setState(file, e, 'close');
+    else if (e.state !== 'open') setState(file, e, 'open');
+  }
+
   function noteViews(file, count) {
     if (count > 0) {
       const existed = entries.has(file);
@@ -303,6 +311,7 @@ export function createSessionStates({
     noteAssistantOutcome,
     noteAgentSettled,
     noteVisit,
+    noteRead,
     noteViews,
     noteFileRunStart,
     noteFileActivity,

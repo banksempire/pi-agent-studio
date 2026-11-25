@@ -1345,7 +1345,13 @@ const server = createServer(async (req, res) => {
 
     if (p.startsWith('/api/events/') && req.method === 'POST') {
       const action = p.slice('/api/events/'.length);
-      if (action !== 'heartbeat' && action !== 'open' && action !== 'close' && action !== 'visit') {
+      if (
+        action !== 'heartbeat' &&
+        action !== 'open' &&
+        action !== 'close' &&
+        action !== 'visit' &&
+        action !== 'read'
+      ) {
         return sendJson(res, 404, { ok: false, error: 'not found' });
       }
       const body = await readBody(req);
@@ -1377,9 +1383,13 @@ const server = createServer(async (req, res) => {
       if (action === 'visit') {
         const file = typeof body.file === 'string' ? body.file : '';
         if (file) sessionStates.noteVisit(file);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (action === 'read') {
         if (Array.isArray(body.files)) {
           const bulk = body.files.filter((f) => typeof f === 'string').slice(0, 256);
-          for (const f of bulk) sessionStates.noteVisit(f);
+          for (const f of bulk) sessionStates.noteRead(f);
         }
         sendJson(res, 200, { ok: true });
         return;

@@ -21,11 +21,12 @@ Task-specific manual. The workspace contract (ground rules, workflow, ports) liv
 
 ## Testing
 
-Suites: `npm run check:<name>` — full list in `package.json`; every `scripts/check-*.cjs` states its scenario in its header. Browser suites run minutes — one suite per command (workspace check-suite safety rules apply). `typecheck` is `vue-tsc` (plain `tsc` does NOT check `.vue`); `build` is the prod build.
+Suites: `npm run check:<name>` — full list in `package.json`; the script name names its scenario and every run prints per-assertion ✓ lines describing what is checked (code files carry no comment headers, so read the script's assertions for its exact contract). Browser suites run minutes — one suite per command (workspace check-suite safety rules apply). `typecheck` is `vue-tsc` (plain `tsc` does NOT check `.vue`); `build` is the prod build.
 
 - New suites boot a private stub stack via `scripts/lib/suite-stack.cjs` (`spawnStackProc`/`installStackCleanup`/`sweepStaleStackProcesses`/`assertMemoryHeadroom`). Roughly half the older suites predate it and roll their own cleanup — don't copy their pattern.
 - Suite logs land under `/tmp` (`*-backend.log` / `*-vite.log`) — grep the script for `BACKEND_LOG` for the exact path; read them when a suite fails mysteriously.
 - Model seams (grep the check script you're running to see which it uses): `PI_STUDIO_CLIENT_MODULE` swaps the agent client for the stub (`scripts/lib/stub-backend.cjs`; controlled by `STUB_CONTROL_FILE`, prompts/aborts logged to `STUB_PROMPT_LOG`/`STUB_ABORT_LOG` — extend there when a suite must assert backend delivery). `PI_SDK_DIR` points at the stub SDK (`scripts/lib/stub-sdk`): real registry + real journal, prompts hang until `STUB_STATE_DIR/release` appears.
+- Driving a session to a settled state (unread, read, flash-complete): write the session file directly — `fs.appendFileSync` a user message followed by a terminal assistant message (`stopReason: 'stop'`) — never drive the state through a stub-sdk `prompt()`: the stub appends only the user entry and emits `agent_settled`, so the file's tail is a non-terminal user message and the server's scanner (`applyFileEntries` — user → `noteFileRunStart`) flips the settled session back to `working` ~500ms after release, where it sticks. Working examples: `check-sessions-read-all.cjs`, S10 of `check-session-sync.cjs`.
 
 ## Product behaviors (the suites are the spec — read the `check:*` sources for exact semantics)
 

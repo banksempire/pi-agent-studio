@@ -1052,7 +1052,7 @@ const STUB_MODELS = [
     report(
       'server default resolution: fallback when no settings and no chat history',
       r.status === 200 &&
-        r.body.models?.length === 2 &&
+        r.body.models?.length === 3 &&
         r.body.default?.id === 'stub-pro' &&
         r.body.defaultSource === 'fallback' &&
         r.body.defaultThinkingLevel === null,

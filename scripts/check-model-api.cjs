@@ -301,6 +301,7 @@ const STUB_MODELS = [
     report('buttonRow renders exactly two buttons', btnCount === 2, `buttons=${btnCount}`);
     const boxA = await rowButtons.nth(0).boundingBox();
     const boxB = await rowButtons.nth(1).boundingBox();
+    const shareA = boxA && boxB ? boxA.width / (boxA.width + boxB.width) : 0;
     report(
       'buttonRow buttons sit side by side',
       boxA !== null &&
@@ -308,6 +309,11 @@ const STUB_MODELS = [
         Math.abs(boxA.y - boxB.y) < 2 &&
         (boxA.x + boxA.width <= boxB.x + 0.5 || boxB.x + boxB.width <= boxA.x + 0.5),
       JSON.stringify([boxA, boxB]),
+    );
+    report(
+      'Change Model takes the 60% share incl. its menu wrapper',
+      shareA > 0.585 && shareA < 0.615,
+      `shareA=${shareA.toFixed(3)}`,
     );
     const btnLabels = (await rowButtons.allTextContents()).map((t) => t.trim());
     report(

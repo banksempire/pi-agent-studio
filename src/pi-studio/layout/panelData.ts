@@ -299,12 +299,14 @@ registerPanelData('model-picker-actions', () => {
       bind: 'model-picker-menu',
       action: 'pick-model',
       title: 'Change Model',
+      weight: 6,
     },
     {
       label: modelInfoCopied.value ? 'Copied' : 'Copy Info',
       action: 'copy-model-info',
       title: 'Copy model info',
       disabled: !current,
+      weight: 4,
     },
   ];
 });

@@ -1594,6 +1594,23 @@ export function noteVisit(sessionId: string) {
   }).catch(() => {});
 }
 
+export function markAllRead() {
+  const files: string[] = [];
+  for (const s of state.sessions) {
+    const st = state.sessionStates[s.file];
+    if (st?.state !== 'unread') continue;
+    state.sessionStates[s.file] = { state: 'open', error: '' };
+    visitSentAt[s.file] = Date.now();
+    files.push(s.file);
+  }
+  if (!esClientId || files.length === 0) return;
+  fetch('/api/events/visit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientId: esClientId, files }),
+  }).catch(() => {});
+}
+
 function syncViewSubscriptions() {
   const next = viewFiles();
   const nextSet = new Set(next);
@@ -2978,6 +2995,7 @@ export const store = {
   syncedSessions,
   syncStateOf,
   noteVisit,
+  markAllRead,
   newChat,
   openChat,
   noteChatInteraction,

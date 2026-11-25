@@ -126,6 +126,11 @@
                 "minHeight": 80,
                 "utilities": [
                   {
+                    "id": "session-read-all",
+                    "icon": "✓",
+                    "tooltip": "Mark all unread sessions as read"
+                  },
+                  {
                     "id": "session-filter",
                     "icon": "filter",
                     "tooltip": "Filter sessions by status"

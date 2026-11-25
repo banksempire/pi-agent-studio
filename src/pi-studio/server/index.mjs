@@ -1377,6 +1377,10 @@ const server = createServer(async (req, res) => {
       if (action === 'visit') {
         const file = typeof body.file === 'string' ? body.file : '';
         if (file) sessionStates.noteVisit(file);
+        if (Array.isArray(body.files)) {
+          const bulk = body.files.filter((f) => typeof f === 'string').slice(0, 256);
+          for (const f of bulk) sessionStates.noteVisit(f);
+        }
         sendJson(res, 200, { ok: true });
         return;
       }

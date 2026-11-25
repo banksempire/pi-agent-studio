@@ -52,6 +52,7 @@
     "check:swarm": "node scripts/check-swarm.cjs",
     "check:subagent-card": "node scripts/check-subagent-card.cjs",
     "check:transcript": "node scripts/check-transcript.cjs",
+    "check:sessions-read-all": "node scripts/check-sessions-read-all.cjs",
     "check:transcript-race": "node scripts/check-transcript-race.cjs"
   },
   "dependencies": {

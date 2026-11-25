@@ -52,6 +52,9 @@ function onAction(e: FrameworkAction) {
     case 'session-filter':
       if (typeof e.payload === 'string') store.toggleStateFilter(e.payload as SessionSyncState);
       break;
+    case 'session-read-all':
+      store.markAllRead();
+      break;
     default:
       if (e.source === 'panel') handlePanelAction(e.action, e.payload);
   }

@@ -617,6 +617,47 @@ async function stateOfSession(port, file) {
   })();
   report('S15 deleting a session file pushes session_remove', t.ok, t.why);
 
+  t = await (async () => {
+    const F_B1 = writeSessionFile('sync-bulk1', {});
+    const F_B2 = writeSessionFile('sync-bulk2', {});
+    const U = sseClient(gatewayPort);
+    await waitReady(U);
+    const toUnread = async (file) => {
+      await postJson(gatewayPort, '/api/chat', { file, message: 'run' });
+      await stub.emit('session_status', file, { status: 'running' });
+      await stub.emit('session_status', file, { status: 'idle' });
+      await waitFor(
+        U,
+        (e) => e.type === 'session_state' && e.file === file && e.state === 'unread',
+        `unread ${path.basename(file)}`,
+      );
+    };
+    await toUnread(F_B1);
+    await toUnread(F_B2);
+    const bulk = await postJson(gatewayPort, '/api/events/visit', {
+      clientId: U.clientId,
+      files: [F_B1, F_B2],
+    });
+    await waitFor(
+      U,
+      (e) => e.type === 'session_state' && e.file === F_B1 && e.state === 'open',
+      'bulk open 1',
+    );
+    await waitFor(
+      U,
+      (e) => e.type === 'session_state' && e.file === F_B2 && e.state === 'open',
+      'bulk open 2',
+    );
+    const s1 = await stateOfSession(gatewayPort, F_B1);
+    const s2 = await stateOfSession(gatewayPort, F_B2);
+    U.destroy();
+    return {
+      ok: bulk.status === 200 && s1 === 'open' && s2 === 'open',
+      why: `bulk visit both unread → open: ${s1}/${s2} http:${bulk.status}`,
+    };
+  })();
+  report('S16 bulk visit (files array) marks every unread session read in one request', t.ok, t.why);
+
   A.destroy();
   gateway.kill('SIGTERM');
 

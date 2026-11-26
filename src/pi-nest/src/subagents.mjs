@@ -7,6 +7,7 @@ import { sweepRunServices } from './teardown.mjs';
 import {
   applyItem,
   interpolatePrompt,
+  resolveTier,
   splitForEachEntries,
   validateSpec,
   wavesFor,
@@ -169,6 +170,7 @@ export function createSubagentManager({
   getSession = () => null,
   limits = {},
   governor: sharedGovernor = null,
+  resolveTierConfig = null,
 } = {}) {
   const governor = sharedGovernor ?? new SlotGovernor(limits);
   const runs = new Map();
@@ -430,6 +432,7 @@ export function createSubagentManager({
             status: run.status,
             prompt: run.prompt,
             model: run.model ?? null,
+            tier: run.tier ?? null,
             modelApplied: run.modelApplied ?? null,
             thinking: run.thinking ?? null,
             thinkingApplied: run.thinkingApplied ?? null,
@@ -481,7 +484,14 @@ export function createSubagentManager({
             results.set(nodeId, { status: 'failed', text: '', error: 'parent aborted' });
             continue;
           }
-          const resolved = resolveModelAndThinking(parent, node.model, node.thinking);
+          const tiered = node.model ? { tier: null } : resolveTier(norm.tier, node.tier, resolveTierConfig);
+          if (tiered.error) {
+            results.set(nodeId, { status: 'failed', text: '', error: tiered.error });
+            continue;
+          }
+          const wantedModel = tiered.tier ? tiered.model : node.model;
+          const wantedThinking = tiered.tier ? (node.thinking ?? tiered.thinking) : node.thinking;
+          const resolved = resolveModelAndThinking(parent, wantedModel, wantedThinking);
           if (resolved.error) {
             results.set(nodeId, { status: 'failed', text: '', error: resolved.error });
             continue;
@@ -497,9 +507,10 @@ export function createSubagentManager({
               label: `${norm.name}:${nodeId}${suffix}`,
               role: node.role ?? null,
               prompt,
-              model: node.model ?? null,
+              model: wantedModel ?? null,
+              tier: tiered.tier ?? null,
               modelApplied: model ? modelKeyOf(model).model : null,
-              thinking: node.thinking ?? null,
+              thinking: wantedThinking ?? null,
               thinkingApplied: thinking?.level ?? null,
               cwd: node.cwd ?? null,
               mode: node.mode ?? 'read',
@@ -607,6 +618,8 @@ export function createSubagentManager({
         'Run a deterministic multi-step workflow of sub-agents from a JSON spec (read-only unless a node sets mode write).',
         'Nodes inherit this session\'s model and thinking level by default; overrides must be provider-qualified "provider/model"',
         'plus an explicit thinking level (bare model ids are rejected as ambiguous across providers).',
+        'Set spec.tier or per-node tier to "high"|"mid"|"low" to run nodes on the model configured in Model Configs -',
+        'the tier supplies model and thinking; an explicit node model+thinking overrides the workflow tier; unconfigured tiers fail the node.',
         'Nodes accept timeout in seconds; omitted timeout means unbounded (PI_STUDIO_SUBAGENT_TIMEOUT_MS /',
         'PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS set operator-level caps).',
         'On models whose thinking ladder lacks off (e.g. flash tiers), off/minimal map to the model floor instead of failing.',
@@ -623,6 +636,7 @@ export function createSubagentManager({
         'The workflow call blocks until the whole DAG finishes or fails - never plan to keep working while it runs.',
         'For build pipelines: plan (read) -> implement (write, one task-worktree cwd per node) -> verify (write, run checks) -> review (read); merge task branches into your dev branch yourself afterwards.',
         "Set thinking per node deliberately - omitting model and thinking inherits this session's model and thinking; override only with a provider-qualified model plus explicit thinking; non-reasoning models accept only off.",
+        'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier - the tier supplies model and thinking, explicit node model+thinking overrides it, unconfigured tiers fail the node.',
         'On ladders without off (flash tiers) off/minimal map to the model floor; a per-node timeout in seconds bounds a node explicitly.',
         'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model overrides provider-qualified with thinking stated.',
         'If this tool fails, confuses you, or forces a workaround, file grounded feedback with the forum skill (post to topic tool:workflow, quoting the failing call via --excerpt); check that topic for known issues and workarounds before heavy use.',
@@ -632,7 +646,7 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output?, nodes: [{ id, prompt, model? ("provider/model"; omit to inherit the session model - bare ids rejected), thinking? (required when model is set; inherits session thinking otherwise), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), nodes: [{ id, prompt, model? ("provider/model"; omit to inherit the session model - bare ids rejected), thinking? (required when model is set; inherits session thinking otherwise), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),

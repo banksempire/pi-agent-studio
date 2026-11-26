@@ -24,7 +24,7 @@ const VITE_LOG = '/tmp/model-tiers-check-vite.log';
 
 const FIELD_KEYS = ['high-model', 'high-thinking', 'mid-model', 'mid-thinking', 'low-model', 'low-thinking'];
 const MODEL_FIELDS = ['high-model', 'mid-model', 'low-model'];
-const CATALOG_IDS = ['stub/stub-pro', 'stub/stub-mini', 'stub/stub-flash'];
+const CATALOG_NAMES = ['Stub Pro', 'Stub Mini', 'Stub Flash'];
 
 const HIGH_TIER = { model: 'stub/stub-pro', thinking: 'high' };
 const MID_TIER = { model: 'stub/stub-flash', thinking: 'low' };
@@ -206,122 +206,70 @@ function deepEqual(a, b) {
         return { status: res.status, body: out };
       }, payload);
 
-    const selectLoc = (tid) =>
-      page.locator(`select[data-testid="${tid}"], [data-testid="${tid}"] select`).first();
+    const popSelector = '.sf-root > .sf-select-pop';
+    const optionRx = (label) => new RegExp(`^${label.replace(/[.*+?${}()|[\]\\]/g, '\\$&')}$`);
 
-    const optionsOf = (tid) =>
-      page.evaluate((t) => {
-        const sel =
-          document.querySelector(`select[data-testid="${t}"]`) ??
-          document.querySelector(`[data-testid="${t}"] select`);
-        if (!sel) return null;
-        return [...sel.options].map((o) => ({
-          value: o.value,
-          text: (o.textContent ?? '').trim(),
-          group: (o.closest('optgroup')?.label ?? '').trim(),
-        }));
-      }, tid);
+    const triggerBtn = (tid) => page.locator(`button[role="combobox"]#tier-${tid}`);
 
-    const groupsOf = (tid) =>
-      page.evaluate((t) => {
-        const sel =
-          document.querySelector(`select[data-testid="${t}"]`) ??
-          document.querySelector(`[data-testid="${t}"] select`);
-        if (!sel) return null;
-        return {
-          groups: [...sel.querySelectorAll('optgroup')].map((g) => (g.label ?? '').trim()),
-          options: [...sel.options].map((o) => ({
-            value: o.value,
-            text: (o.textContent ?? '').trim(),
-            group: (o.closest('optgroup')?.label ?? '').trim(),
-          })),
-        };
-      }, tid);
+    const triggerText = async (tid) => ((await triggerBtn(tid).textContent()) ?? '').trim();
 
-    const pickOption = async (tid, want) => {
-      try {
-        const value = await selectLoc(tid).evaluate((sel, target) => {
-          const norm = (o) => ({
-            value: o.value,
-            text: (o.textContent ?? '').trim(),
-            group: (o.closest('optgroup')?.label ?? '').trim().toLowerCase(),
-          });
-          const infos = [...sel.options].map(norm);
-          const provider = target.includes('/') ? target.split('/')[0] : '';
-          const bare = target.includes('/') ? target.split('/').slice(1).join('/') : target;
-          const hit =
-            infos.find((i) => i.value === target) ??
-            infos.find((i) => i.text === target) ??
-            (provider ? infos.find((i) => i.value === bare && i.group === provider) : undefined);
-          if (hit) return hit.value;
-          if (target === '') {
-            const blank =
-              infos.find((i) => i.value === '') ??
-              infos.find((i) => i.text === '' || /^(none|\(none\)|—|-)$/i.test(i.text));
-            return blank ? blank.value : null;
+    const openPop = async (tid) => {
+      await triggerBtn(tid).click();
+      const pop = page.locator(popSelector);
+      await pop.waitFor({ state: 'visible', timeout: 5000 });
+      return pop;
+    };
+
+    const shutPop = async (pop) => {
+      const popId = (await pop.getAttribute('id')) ?? '';
+      const trigger = page.locator(`#${popId.replace(/-listbox$/, '')}`);
+      await trigger.click();
+      await pop.waitFor({ state: 'detached', timeout: 5000 });
+    };
+
+    const popInfo = async (tid) => {
+      const pop = await openPop(tid);
+      const info = await pop.evaluate((el) => {
+        const groups = [];
+        const rows = [];
+        const rowGroups = [];
+        let current = '';
+        for (const node of el.querySelectorAll('.sf-select-group, .sf-select-row')) {
+          if (node.classList.contains('sf-select-group')) {
+            current = (node.textContent || '').trim();
+            groups.push(current);
+          } else {
+            const label = (node.querySelector('.sf-select-row-label') ?? node).textContent || '';
+            rows.push(label.trim());
+            rowGroups.push(current);
           }
-          return null;
-        }, want);
-        if (value === null || value === undefined) return false;
-        await selectLoc(tid).selectOption(value);
+        }
+        return { groups, rows, rowGroups };
+      });
+      await shutPop(pop);
+      return info;
+    };
+
+    const pickOption = async (tid, label) => {
+      try {
+        const pop = await openPop(tid);
+        const row = pop.locator('.sf-select-row', { hasText: optionRx(label) }).first();
+        if ((await row.count()) === 0) {
+          await shutPop(pop);
+          return false;
+        }
+        await row.click();
+        await pop.waitFor({ state: 'detached', timeout: 5000 });
         return true;
       } catch {
         return false;
       }
     };
 
-    const optionsInclude = async (tid, want, timeoutMs = 4000) => {
-      const end = Date.now() + timeoutMs;
-      while (Date.now() <= end) {
-        const opts = await optionsOf(tid);
-        if (opts?.some((o) => o.value === want || o.text === want)) return true;
-        await delay(150);
-      }
-      return false;
-    };
-
-    const selectedInfo = (tid) =>
-      page.evaluate((t) => {
-        const sel =
-          document.querySelector(`select[data-testid="${t}"]`) ??
-          document.querySelector(`[data-testid="${t}"] select`);
-        if (!sel) return null;
-        const opt = sel.selectedOptions[0] ?? null;
-        if (!opt) return null;
-        return {
-          value: opt.value,
-          text: (opt.textContent ?? '').trim(),
-          group: (opt.closest('optgroup')?.label ?? '').trim(),
-        };
-      }, tid);
-
-    const matchesQualified = (info, qualified) => {
-      if (!info) return false;
-      if (info.value === qualified || info.text === qualified) return true;
-      const [provider, bare] = qualified.split('/');
-      return info.value === bare && info.group.trim().toLowerCase() === provider;
-    };
-
-    const matchesPlain = (info, want) => !!info && (info.value === want || info.text === want);
-
-    const matchesBlank = (info) =>
-      !info || info.value === '' || ['none', '(none)', '—', '-'].includes(info.text.toLowerCase());
-
-    const matchesOption = (opts, qualified) => {
-      if (!opts) return false;
-      const [provider, bare] = qualified.split('/');
-      return opts.some(
-        (o) =>
-          o.value === qualified ||
-          o.text === qualified ||
-          (o.value === bare && o.group.trim().toLowerCase() === provider),
-      );
-    };
-
     const waitFor = async (fn, timeoutMs = 10000) => {
       const end = Date.now() + timeoutMs;
       while (Date.now() <= end) {
-        if (fn()) return true;
+        if (await fn()) return true;
         await delay(150);
       }
       return false;
@@ -346,7 +294,7 @@ function deepEqual(a, b) {
     };
 
     const catalogBtn = (label) => page.locator(`.model-catalog-bar button:text-is("${label}")`).first();
-    const dialogBtn = (label) => page.locator(`.sf-dialog button:text-is("${label}")`).first();
+    const dialogBtn = (label) => page.locator('.sf-dialog-foot button', { hasText: label }).first();
     const dialogGone = () =>
       page
         .waitForFunction(() => !document.querySelector('.sf-dialog'), null, { timeout: 10000 })
@@ -411,21 +359,19 @@ function deepEqual(a, b) {
 
     const fieldPresence = {};
     for (const key of FIELD_KEYS) {
-      fieldPresence[key] = await page.evaluate((t) => {
-        const el = document.querySelector(`[data-testid="${t}"]`);
-        if (!el) return false;
-        if (el.tagName === 'SELECT') return true;
-        return !!el.querySelector('select');
-      }, key);
+      fieldPresence[key] = await page.evaluate(
+        (t) => !!document.querySelector(`button[role="combobox"]#tier-${t}`),
+        key,
+      );
     }
     report(
-      'dialog exposes the six tier fields (high/mid/low × model/thinking data-testids)',
+      'dialog exposes the six tier fields (high/mid/low × model/thinking comboboxes)',
       FIELD_KEYS.every((k) => fieldPresence[k]),
       JSON.stringify(fieldPresence),
     );
 
-    const saveCount = await page.locator('.sf-dialog button:text-is("Save")').count();
-    const cancelCount = await page.locator('.sf-dialog button:text-is("Cancel")').count();
+    const saveCount = await page.locator('.sf-dialog-foot button', { hasText: 'Save' }).count();
+    const cancelCount = await page.locator('.sf-dialog-foot button', { hasText: 'Cancel' }).count();
     report(
       'dialog has Save and Cancel buttons',
       saveCount >= 1 && cancelCount >= 1,
@@ -434,30 +380,35 @@ function deepEqual(a, b) {
 
     const groupChecks = {};
     for (const key of MODEL_FIELDS) {
-      const info = await groupsOf(key);
+      const info = await popInfo(key);
+      const groupOf = new Map(info.rows.map((r, i) => [r, info.rowGroups[i]]));
       groupChecks[key] =
-        !!info && info.groups.includes('stub') && CATALOG_IDS.every((id) => matchesOption(info.options, id));
+        !!info &&
+        info.groups.includes('Inherit') &&
+        info.groups.includes('stub') &&
+        CATALOG_NAMES.every((n) => groupOf.get(n) === 'stub');
     }
     report(
-      'model selects group options by provider and list the stub catalog ids',
+      'model comboboxes group options by provider (Inherit + stub) and list the stub catalog models',
       MODEL_FIELDS.every((k) => groupChecks[k]),
       JSON.stringify(groupChecks),
     );
 
-    const pickedHighModel = await pickOption('high-model', HIGH_TIER.model);
-    const highLadder = await optionsInclude('high-thinking', HIGH_TIER.thinking);
+    const highInfo = await popInfo('high-model');
+    const pickedHighModel = await pickOption('high-model', 'Stub Pro');
+    const highLadder = (await popInfo('high-thinking')).rows.includes(HIGH_TIER.thinking);
     const pickedHighLevel = highLadder ? await pickOption('high-thinking', HIGH_TIER.thinking) : false;
     report(
-      'stub/stub-pro ladder exposes high, picked for the high tier',
-      pickedHighModel && highLadder && pickedHighLevel,
-      `model=${pickedHighModel} ladder=${highLadder} level=${pickedHighLevel}`,
+      'Stub Pro ladder exposes high, picked for the high tier',
+      highInfo.rows.includes('Stub Pro') && pickedHighModel && highLadder && pickedHighLevel,
+      `listed=${highInfo.rows.includes('Stub Pro')} model=${pickedHighModel} ladder=${highLadder} level=${pickedHighLevel}`,
     );
 
-    const pickedMidModel = await pickOption('mid-model', MID_TIER.model);
-    const midLadder = await optionsInclude('mid-thinking', MID_TIER.thinking);
+    const pickedMidModel = await pickOption('mid-model', 'Stub Flash');
+    const midLadder = (await popInfo('mid-thinking')).rows.includes(MID_TIER.thinking);
     const pickedMidLevel = midLadder ? await pickOption('mid-thinking', MID_TIER.thinking) : false;
     report(
-      'stub/stub-flash ladder exposes low, picked for the mid tier',
+      'Stub Flash ladder exposes low, picked for the mid tier',
       pickedMidModel && midLadder && pickedMidLevel,
       `model=${pickedMidModel} ladder=${midLadder} level=${pickedMidLevel}`,
     );
@@ -481,7 +432,7 @@ function deepEqual(a, b) {
       JSON.stringify(savedGet),
     );
 
-    const fileSaved = await waitFileTiers(SAVED_TIERS);
+    const fileSaved = await waitFileTiers(SAVED_TIERS.tiers);
     report(
       'tiers file at PI_STUDIO_MODEL_TIERS_PATH matches the exact JSON shape',
       fileSaved,
@@ -493,18 +444,18 @@ function deepEqual(a, b) {
     await catalogBtn('Config').click();
     await page.waitForSelector('.sf-dialog', { timeout: 10000 });
     const prefill = {};
-    prefill['high-model'] = matchesQualified(await selectedInfo('high-model'), HIGH_TIER.model);
-    prefill['high-thinking'] = matchesPlain(await selectedInfo('high-thinking'), HIGH_TIER.thinking);
-    prefill['mid-model'] = matchesQualified(await selectedInfo('mid-model'), MID_TIER.model);
-    prefill['mid-thinking'] = matchesPlain(await selectedInfo('mid-thinking'), MID_TIER.thinking);
-    prefill['low-model'] = matchesBlank(await selectedInfo('low-model'));
+    prefill['high-model'] = (await triggerText('high-model')) === 'Stub Pro';
+    prefill['high-thinking'] = (await triggerText('high-thinking')) === HIGH_TIER.thinking;
+    prefill['mid-model'] = (await triggerText('mid-model')) === 'Stub Flash';
+    prefill['mid-thinking'] = (await triggerText('mid-thinking')) === MID_TIER.thinking;
+    prefill['low-model'] = (await triggerText('low-model')) === '(inherit session)';
     report(
       'reopened dialog prefills saved tiers (high=stub/stub-pro+high, mid=stub/stub-flash+low, low empty)',
       Object.values(prefill).every(Boolean),
       JSON.stringify(prefill),
     );
 
-    const clearedField = await pickOption('mid-model', '');
+    const clearedField = await pickOption('mid-model', '(inherit session)');
     report('empty model option available to clear a tier', clearedField, `cleared=${clearedField}`);
 
     const putsBeforeClear = tierPuts.length;
@@ -526,7 +477,7 @@ function deepEqual(a, b) {
       JSON.stringify(clearedGet),
     );
 
-    const fileCleared = await waitFileTiers(CLEARED_TIERS);
+    const fileCleared = await waitFileTiers(CLEARED_TIERS.tiers);
     report(
       'tiers file reflects the cleared tier',
       fileCleared,
@@ -570,11 +521,37 @@ function deepEqual(a, b) {
 
     await catalogBtn('Config').click();
     await page.waitForSelector('.sf-dialog', { timeout: 10000 });
+    await pickOption('low-model', 'Stub Mini');
+    const putsBeforeHint = tierPuts.length;
+    await dialogBtn('Save').click();
+    const hintSeen = await waitFor(async () => {
+      const hint = page.locator('.sf-dialog .sf-form-hint--error');
+      return (await hint.count()) > 0 && ((await hint.first().textContent()) || '').trim().length > 0;
+    }, 5000);
+    await delay(800);
+    const dialogCount = await page.locator('.sf-dialog').count();
+    report(
+      'missing thinking level surfaces a visible error and keeps the dialog open',
+      hintSeen && dialogCount === 1 && tierPuts.length === putsBeforeHint + 1,
+      `hint=${hintSeen} open=${dialogCount} puts=${tierPuts.length - putsBeforeHint}`,
+    );
+
+    await pickOption('low-model', '(inherit session)');
+    await dialogBtn('Save').click();
+    const restored = await dialogGone();
+    report(
+      'restoring inherit persists the cleared low tier and closes the dialog',
+      restored && deepEqual(readFileTiers(), CLEARED_TIERS.tiers),
+      `closed=${restored} file=${JSON.stringify(readFileTiers())}`,
+    );
+
+    await catalogBtn('Config').click();
+    await page.waitForSelector('.sf-dialog', { timeout: 10000 });
     await dialogBtn('Cancel').click();
     const cancelClosed = await dialogGone();
     report(
       'Cancel closes the dialog without persisting changes',
-      cancelClosed && deepEqual(readFileTiers(), CLEARED_TIERS),
+      cancelClosed && deepEqual(readFileTiers(), CLEARED_TIERS.tiers),
       `closed=${cancelClosed}`,
     );
 

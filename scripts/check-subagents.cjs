@@ -707,10 +707,24 @@ async function managerTests() {
       wfRec.contract.includes('Never git commit'),
   );
   report(
+    'write child contract carries the read-cap + grep glob warnings',
+    typeof wfRec?.contract === 'string' &&
+      wfRec.contract.includes('you have only part of the file') &&
+      wfRec.contract.includes('grep resolves glob against the session root'),
+  );
+  report(
     'read child contract stays read-only',
     childSessionRecords().some(
       (s) => typeof s.contract === 'string' && s.contract.includes('You are read-only'),
     ),
+  );
+  report(
+    'child contracts carry the read-cap partial-read warning',
+    childSessionRecords().some((s) => s.contract?.includes('you have only part of the file')),
+  );
+  report(
+    'child contracts carry the grep glob-root warning',
+    childSessionRecords().some((s) => s.contract?.includes('grep resolves glob against the session root')),
   );
   const wfMeta = readChildResults('parent-1').find((r) => r.prompt === 'wf write task');
   report(

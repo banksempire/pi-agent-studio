@@ -72,6 +72,7 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
     getSession: (id) => registry.liveSession(id),
     limits: schedulerLimits,
     governor,
+    resolveTierConfig: () => modelTiers.get(),
   });
   registry.setSubagents(subagents);
   const sweptChildren = subagents.sweepInterrupted();

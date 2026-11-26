@@ -45,6 +45,7 @@
     "check:backend-restart": "node scripts/check-backend-restart.cjs",
     "check:restart-selfkill": "node scripts/check-restart-selfkill.cjs",
     "check:modelapi": "node scripts/check-model-api.cjs",
+    "check:model-tiers": "node scripts/check-model-tiers.cjs",
     "check:peakhours": "node scripts/check-peak-hours.cjs",
     "check:scheduler": "node scripts/check-scheduler.cjs",
     "check:subagents": "node scripts/check-subagents.cjs",

@@ -141,7 +141,6 @@ export class AgentRegistry extends EventEmitter {
   #journal;
   #telemetry;
   #subagents = null;
-  #swarm = null;
 
   constructor({ journal = null } = {}) {
     super();
@@ -153,16 +152,12 @@ export class AgentRegistry extends EventEmitter {
     this.#subagents = subagents;
   }
 
-  setSwarm(swarm) {
-    this.#swarm = swarm;
-  }
-
   liveSession(agentId) {
     return this.#live.get(agentId)?.session ?? null;
   }
 
   #customTools(agentId) {
-    return [...(this.#subagents?.toolsFor(agentId) ?? []), ...(this.#swarm?.toolsFor(agentId) ?? [])];
+    return this.#subagents?.toolsFor(agentId) ?? [];
   }
 
   createSession(cwd) {
@@ -248,9 +243,6 @@ export class AgentRegistry extends EventEmitter {
   }
 
   async close(agentId) {
-    try {
-      this.#swarm?.retireForParent(agentId, 'parent session closed');
-    } catch {}
     const live = this.#live.get(agentId);
     if (live) {
       this.#live.delete(agentId);

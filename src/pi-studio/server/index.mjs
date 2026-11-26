@@ -14,7 +14,6 @@ import { AgentRegistry, WATCHDOG_INTERVAL_MS } from '../../pi-nest/src/registry.
 import { computeNextDue, Scheduler } from '../../pi-nest/src/scheduler.mjs';
 import { configureSessionPaths } from '../../pi-nest/src/sdk-bridge.mjs';
 import { createSubagentManager, SUBAGENTS_DIRNAME } from '../../pi-nest/src/subagents.mjs';
-import { createSwarmManager } from '../../pi-nest/src/swarm.mjs';
 import { normalizeJobInput, payloadFromInput, validateJob } from './job-input.mjs';
 import { createMessageQueue, normalizeAttachments } from './message-queue.mjs';
 import { createPeakHoursStore } from './peak-hours.mjs';
@@ -53,7 +52,6 @@ configureSessionPaths({ sessionsRoot: SESSIONS_ROOT, newChatCwd: NEW_CHAT_CWD })
 let registry = null;
 let journal = null;
 let subagents = null;
-let swarm = null;
 let client;
 if (process.env.PI_STUDIO_CLIENT_MODULE) {
   const mod = await import(pathToFileURL(process.env.PI_STUDIO_CLIENT_MODULE).href);
@@ -72,24 +70,10 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
     limits: schedulerLimits,
     governor,
   });
-  swarm = createSwarmManager({
-    sessionsRoot: SESSIONS_ROOT,
-    getSession: (id) => registry.liveSession(id),
-    governor,
-    deliver: async (agentId, message) => {
-      await registry.prompt(agentId, message, { interrupt: false });
-    },
-  });
   registry.setSubagents(subagents);
-  registry.setSwarm(swarm);
   const sweptChildren = subagents.sweepInterrupted();
   if (sweptChildren > 0)
     console.log(`[backend] marked ${sweptChildren} sub-agent run(s) interrupted from previous boot`);
-  const sweptSwarm = swarm.sweepInterrupted();
-  if (sweptSwarm.count > 0)
-    console.log(
-      `[backend] marked ${sweptSwarm.count} swarm agent(s) interrupted from previous boot (${sweptSwarm.parents} session(s) to wake)`,
-    );
   client = createLocalClient(registry);
 }
 const messageQueue = createMessageQueue({ client, journal, emit: (ev) => emit(ev) });
@@ -1913,11 +1897,6 @@ const server = createServer(async (req, res) => {
       if (!subagents) return sendJson(res, 503, { error: 'sub-agents unavailable (stub client mode)' });
       const session = url.searchParams.get('session');
       const rows = subagents.list({ session });
-      for (const row of swarm?.liveRows(session) ?? []) {
-        const i = rows.findIndex((r) => r.id === row.id);
-        if (i >= 0) rows[i] = row;
-        else rows.push(row);
-      }
       rows.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
       sendJson(res, 200, { runs: rows });
       return;
@@ -1931,7 +1910,6 @@ const server = createServer(async (req, res) => {
         before: body?.before ?? null,
         all: body?.all === true,
         dryRun: body?.dryRun === true,
-        isLive: (id) => swarm?.isLiveId(id) === true,
       });
       sendJson(res, r.ok ? 200 : 400, r);
       return;
@@ -1959,7 +1937,6 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 500, { error: 'failed to persist scheduler config' });
       scheduler.setLimits(patch);
       subagents?.setLimits(patch);
-      swarm?.setLimits(patch);
       sendJson(res, 200, { config: scheduler.stats().limits });
       return;
     }
@@ -2242,7 +2219,6 @@ async function shutdownGracefully(sig) {
   console.log(`[backend] received ${sig} — draining (grace ${DRAIN_MS}ms)`);
   server.close(() => {});
   try {
-    swarm?.dispose();
     if (registry) {
       const r = await registry.drain({ timeoutMs: DRAIN_MS });
       if (r && (r.queued || r.interrupted)) {
@@ -2571,7 +2547,7 @@ server.listen(PORT, HOST, () => {
   logMemoryState('boot');
   wireClientEvents();
   void bootReconcile();
-  void bootRecover().then(() => swarm?.flushBootWakes());
+  void bootRecover();
   const restored = messageQueue.restore();
   if (restored > 0) console.log(`[backend] restored ${restored} queued message(s) from the journal`);
   console.log(`pi-agent-studio backend on ${HOST}:${PORT}`);

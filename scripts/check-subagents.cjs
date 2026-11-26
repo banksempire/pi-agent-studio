@@ -1,4 +1,4 @@
-// check:subagents — subagent/workflow runner contract: model/thinking resolution (session
+// check:subagents — workflow runner contract: model/thinking resolution (session
 // inheritance, provider-qualified overrides), seconds timeouts (unbounded default), provider-error
 // surfacing, teardown sweep, feed, governor lanes, gc, http surface.
 const { spawn } = require('node:child_process');
@@ -104,10 +104,6 @@ function subagentDirs(parent) {
   const dir = path.join(SESSIONS_ROOT, '_subagents', parent);
   if (!fs.existsSync(dir)) return [];
   return fs.readdirSync(dir).filter((e) => fs.existsSync(path.join(dir, e, 'result.json')));
-}
-
-function existsSyncSafe(parent, childId) {
-  return fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', parent, childId, 'result.json'));
 }
 
 function readChildResults(parent) {
@@ -460,23 +456,9 @@ async function managerTests() {
   });
 
   const tools = manager.toolsFor(parentId);
-  report('tools: subagent + workflow registered', tools.map((t) => t.name).join(',') === 'subagent,workflow');
+  report('tool: workflow registered', tools.map((t) => t.name).join(',') === 'workflow');
 
-  const subDef = tools.find((t) => t.name === 'subagent');
   const wfDef = tools.find((t) => t.name === 'workflow');
-  report(
-    'subagent description states blocking semantics',
-    /synchronous and blocking/.test(subDef.description) && /never with you/.test(subDef.description),
-  );
-  report(
-    'subagent guidelines forbid working while the call runs',
-    subDef.promptGuidelines.some((g) => /blocks until every task settles/.test(g)) &&
-      subDef.promptGuidelines.some((g) => /Never plan to keep working while a subagent call runs/.test(g)),
-  );
-  report(
-    'subagent guidelines tell the model not to mirror its own thinking level',
-    subDef.promptGuidelines.some((g) => /Do not copy your own thinking level/.test(g)),
-  );
   report(
     'workflow guidelines tell the model not to mirror its own thinking level',
     wfDef.promptGuidelines.some((g) => /omitting model and thinking inherits/.test(g)),
@@ -491,16 +473,23 @@ async function managerTests() {
   );
 
   appendChildRule({ match: 'list the routes', reply: 'src/a.ts\nsrc/b.ts' });
-  const runs = await manager.runTasks(parentId, [
-    { prompt: 'list the routes' },
-    { prompt: 'audit the config file' },
-  ]);
+  const par = await manager.runWorkflow(parentId, {
+    name: 'parallel',
+    nodes: [
+      { id: 'routes', prompt: 'list the routes' },
+      { id: 'audit', prompt: 'audit the config file' },
+    ],
+  });
   report(
-    'both tasks completed',
-    runs.every((r) => r.status === 'completed'),
-    JSON.stringify(runs.map((r) => [r.label, r.status, r.error])),
+    'both nodes completed',
+    par.ok && par.nodes.every((l) => l.startsWith('completed')),
+    JSON.stringify(par.nodes),
   );
-  report('task result = stub reply', runs[1].result === 'stub sub-agent result: audit the config file');
+  report(
+    'node result = stub reply',
+    readChildResults('parent-1').find((r) => r.prompt === 'audit the config file')?.result ===
+      'stub sub-agent result: audit the config file',
+  );
   const dirs = subagentDirs('parent-1');
   report('result.json written per child', dirs.length === 2, String(dirs.length));
   const transcriptOk = dirs.every((d) =>
@@ -515,11 +504,14 @@ async function managerTests() {
   );
 
   appendChildRule({ match: 'repair me', behavior: 'tool-then-empty' });
-  const [repairRun] = await manager.runTasks(parentId, [{ prompt: 'repair me' }]);
+  const repairWf = await manager.runWorkflow(parentId, {
+    name: 'repair',
+    nodes: [{ id: 'a', prompt: 'repair me' }],
+  });
   report(
     'repair re-prompt recovers result',
-    repairRun.status === 'completed' && repairRun.result.startsWith('stub sub-agent result'),
-    `${repairRun.status}:${repairRun.error}`,
+    repairWf.ok && repairWf.output.startsWith('stub sub-agent result'),
+    `${repairWf.ok}:${repairWf.error}`,
   );
   const repairChildPrompts = childPrompts().filter(
     (p) => p.message.includes('repair me') || p.message.includes('final answer'),
@@ -531,13 +523,22 @@ async function managerTests() {
   );
 
   appendChildRule({ match: 'explode', behavior: 'fail' });
-  const [failRun] = await manager.runTasks(parentId, [{ prompt: 'explode now' }]);
+  const failWf = await manager.runWorkflow(parentId, {
+    name: 'failwf',
+    nodes: [{ id: 'a', prompt: 'explode now' }],
+  });
   report(
-    'failing child surfaces error',
-    failRun.status === 'failed' && failRun.error === 'stub child failure',
+    'failing workflow reports the node error',
+    !failWf.ok && failWf.error.includes('a: stub child failure'),
+    failWf.error,
+  );
+  report(
+    'failing child surfaces error on disk',
+    readChildResults('parent-1').some(
+      (r) => r.prompt === 'explode now' && r.status === 'failed' && r.error === 'stub child failure',
+    ),
   );
 
-  console.log('write mode (hands)');
   const childSessionRecords = () => {
     const file = path.join(STUB_STATE_DIR, 'subagent-sessions.jsonl');
     if (!fs.existsSync(file)) return [];
@@ -547,52 +548,6 @@ async function managerTests() {
       .filter(Boolean)
       .map((l) => JSON.parse(l));
   };
-  appendChildRule({ match: 'implement the widget', behavior: 'reply', reply: 'done: src/w.ts' });
-  const [writeRun] = await manager.runTasks(parentId, [
-    { prompt: 'implement the widget', mode: 'write', branch: 'feat-x/task-1' },
-  ]);
-  report('write task completes', writeRun.status === 'completed', `${writeRun.status}:${writeRun.error}`);
-  const writeRec = childSessionRecords().at(-1);
-  report(
-    'write child receives hands tools',
-    Array.isArray(writeRec?.tools) && writeRec.tools.join(',') === 'read,grep,find,ls,edit,write,bash',
-    JSON.stringify(writeRec?.tools),
-  );
-  report(
-    'write child gets hands-on contract (no commits)',
-    typeof writeRec?.contract === 'string' &&
-      writeRec.contract.includes('hands-on') &&
-      writeRec.contract.includes('Never git commit'),
-  );
-  report(
-    'read child contract stays read-only',
-    childSessionRecords().some(
-      (s) => typeof s.contract === 'string' && s.contract.includes('You are read-only'),
-    ),
-  );
-  const writeMeta = readChildResults('parent-1').find((r) => r.prompt === 'implement the widget');
-  report(
-    'result.json records mode + branch',
-    writeMeta?.mode === 'write' && writeMeta?.branch === 'feat-x/task-1',
-    JSON.stringify([writeMeta?.mode, writeMeta?.branch]),
-  );
-  const preBad = childSessionRecords().length;
-  const [badMode] = await manager.runTasks(parentId, [{ prompt: 'nope', mode: 'portal' }]);
-  report(
-    'invalid mode fails fast without child',
-    badMode.status === 'failed' &&
-      /invalid mode/.test(badMode.error) &&
-      childSessionRecords().length === preBad,
-    badMode.error,
-  );
-  report(
-    'subagent description offers write mode',
-    /mode "write" children get edit\/write\/bash/.test(subDef.description ?? ''),
-  );
-  report(
-    'subagent schema exposes mode + branch',
-    ['mode', 'branch'].every((k) => JSON.stringify(subDef.parameters).includes(k)),
-  );
 
   console.log('write lane (per-cwd serialization)');
   const { SlotGovernor } = await import(pathToFileURL(path.join(NEST, 'governor.mjs')).href);
@@ -608,27 +563,25 @@ async function managerTests() {
 
   appendChildRule({ match: 'slow write', behavior: 'slow', ms: 200, reply: 'slow done' });
   const slowStart = Date.now();
-  const sameCwd = await manager.runTasks(parentId, [
-    { prompt: 'slow write a', mode: 'write', cwd: TMP },
-    { prompt: 'slow write b', mode: 'write', cwd: TMP },
-  ]);
+  const sameCwd = await manager.runWorkflow(parentId, {
+    name: 'samewriter',
+    nodes: [
+      { id: 'wa', prompt: 'slow write a', mode: 'write', cwd: TMP },
+      { id: 'wb', prompt: 'slow write b', mode: 'write', cwd: TMP },
+    ],
+  });
   const sameCwdMs = Date.now() - slowStart;
-  report(
-    'same-cwd write tasks serialize',
-    sameCwd.every((r) => r.status === 'completed') && sameCwdMs >= 380,
-    `${sameCwdMs}ms`,
-  );
+  report('same-cwd write nodes serialize', sameCwd.ok && sameCwdMs >= 380, `${sameCwdMs}ms`);
   const parStart = Date.now();
-  const diffCwd = await manager.runTasks(parentId, [
-    { prompt: 'slow write c', mode: 'write', cwd: path.join(TMP, 'wt-a') },
-    { prompt: 'slow write d', mode: 'write', cwd: path.join(TMP, 'wt-b') },
-  ]);
+  const diffCwd = await manager.runWorkflow(parentId, {
+    name: 'diffwriter',
+    nodes: [
+      { id: 'wc', prompt: 'slow write c', mode: 'write', cwd: path.join(TMP, 'wt-a') },
+      { id: 'wd', prompt: 'slow write d', mode: 'write', cwd: path.join(TMP, 'wt-b') },
+    ],
+  });
   const diffCwdMs = Date.now() - parStart;
-  report(
-    'different-cwd write tasks run in parallel',
-    diffCwd.every((r) => r.status === 'completed') && diffCwdMs < 380,
-    `${diffCwdMs}ms`,
-  );
+  report('different-cwd write nodes run in parallel', diffCwd.ok && diffCwdMs < 380, `${diffCwdMs}ms`);
 
   let badSpecErr = '';
   try {
@@ -641,6 +594,7 @@ async function managerTests() {
   }
   report('workflow rejects invalid node mode', /mode must be/.test(badSpecErr), badSpecErr);
 
+  console.log('write mode (hands)');
   appendChildRule({ match: 'wf write task', behavior: 'reply', reply: 'wrote things' });
   const wfWrite = await manager.runWorkflow(parentId, {
     name: 'hands',
@@ -658,9 +612,21 @@ async function managerTests() {
   report('workflow write node runs', wfWrite.ok, wfWrite.error);
   const wfRec = childSessionRecords().at(-1);
   report(
-    'workflow write node gets hands tools',
-    Array.isArray(wfRec?.tools) && wfRec.tools.includes('write'),
+    'write child receives hands tools',
+    Array.isArray(wfRec?.tools) && wfRec.tools.join(',') === 'read,grep,find,ls,edit,write,bash',
     JSON.stringify(wfRec?.tools),
+  );
+  report(
+    'write child gets hands-on contract (no commits)',
+    typeof wfRec?.contract === 'string' &&
+      wfRec.contract.includes('hands-on') &&
+      wfRec.contract.includes('Never git commit'),
+  );
+  report(
+    'read child contract stays read-only',
+    childSessionRecords().some(
+      (s) => typeof s.contract === 'string' && s.contract.includes('You are read-only'),
+    ),
   );
   const wfMeta = readChildResults('parent-1').find((r) => r.prompt === 'wf write task');
   report(
@@ -669,75 +635,29 @@ async function managerTests() {
     JSON.stringify([wfMeta?.mode, wfMeta?.branch]),
   );
 
-  console.log('tool result disk paths');
-  const subTool = tools.find((t) => t.name === 'subagent');
-  const shortExec = await subTool.execute('exec-1', { tasks: [{ prompt: 'path probe short' }] });
-  const shortText = shortExec.content[0].text;
-  const shortMeta = readChildResults('parent-1').find((r) => r.prompt === 'path probe short');
-  const shortPath = path.join(SESSIONS_ROOT, '_subagents', 'parent-1', shortMeta.id, 'result.json');
-  report('tool result names absolute result path', shortText.includes(shortPath), shortPath);
-  report('named path exists on disk', fs.existsSync(shortPath));
-
-  appendChildRule({ match: 'path probe long', reply: 'x'.repeat(6000) });
-  const longExec = await subTool.execute('exec-2', { tasks: [{ prompt: 'path probe long' }] });
-  const longText = longExec.content[0].text;
-  const longMeta = readChildResults('parent-1').find((r) => r.prompt === 'path probe long');
-  const longPath = path.join(SESSIONS_ROOT, '_subagents', 'parent-1', longMeta.id, 'result.json');
-  report(
-    'truncation marker carries the path',
-    longText.includes(`[truncated - full result: ${longPath}]`),
-    `len=${longText.length}`,
-  );
-  report(
-    'full result persisted beyond cap',
-    fs.existsSync(longPath) && (JSON.parse(fs.readFileSync(longPath, 'utf8')).result ?? '').length > 4000,
-  );
-
-  const unknownExec = await subTool
-    .execute('exec-3', {
-      tasks: [{ prompt: 'path probe unknown-model', model: 'nope/missing' }],
-    })
-    .then(
-      (v) => v,
-      (e) => e,
-    );
-  const unknownText = String(unknownExec.message ?? unknownExec?.content?.[0]?.text ?? '');
-  report(
-    'total failure throws error result for red display',
-    unknownExec instanceof Error && unknownText.includes("[task-1] failed: unknown model 'nope/missing'"),
-    unknownText.slice(0, 80),
-  );
-  report(
-    'run without disk artifact omits phantom path',
-    !unknownText.includes('result.json'),
-    unknownText.slice(0, 80),
-  );
-  report(
-    'completed runs return a structured result',
-    typeof shortExec?.content?.[0]?.text === 'string' &&
-      shortExec.content[0].text.includes('sub-agents: 1 completed, 0 failed'),
-    shortExec?.content?.[0]?.text?.slice(0, 60),
-  );
-
   console.log('subagent live feed');
   const feedUpdates = [];
   appendChildRule({ match: 'feed probe stream', behavior: 'stream', reply: 'streamed final answer' });
-  const [feedRun] = await manager.runTasks(parentId, [{ prompt: 'feed probe stream' }], {
-    onUpdate: (u) => {
-      const t = u?.content?.[0]?.text;
-      if (t) feedUpdates.push(t);
+  const feedWf = await manager.runWorkflow(
+    parentId,
+    { name: 'feed', nodes: [{ id: 'a', prompt: 'feed probe stream' }] },
+    {
+      onUpdate: (u) => {
+        const t = u?.content?.[0]?.text;
+        if (t) feedUpdates.push(t);
+      },
     },
-  });
+  );
   report(
     'feed child completes without feed leaking into answer',
-    feedRun.status === 'completed' && feedRun.result === 'streamed final answer',
-    `${feedRun.status}:${feedRun.error}:${feedRun.result}`,
+    feedWf.ok && feedWf.output === 'streamed final answer',
+    `${feedWf.ok}:${feedWf.error}:${feedWf.output}`,
   );
   report(
     'feed carries status transitions',
-    feedUpdates.some((t) => t.startsWith('[task-1] queued')) &&
-      feedUpdates.some((t) => t.startsWith('[task-1] running')) &&
-      feedUpdates.some((t) => t.startsWith('[task-1] completed')),
+    feedUpdates.some((t) => t.startsWith('[feed:a] queued')) &&
+      feedUpdates.some((t) => t.startsWith('[feed:a] running')) &&
+      feedUpdates.some((t) => t.startsWith('[feed:a] completed')),
     JSON.stringify(feedUpdates.map((t) => t.split('\n')[0])),
   );
   report(
@@ -753,9 +673,8 @@ async function managerTests() {
     lastFeed.slice(-140),
   );
 
-  const wfTool = tools.find((t) => t.name === 'workflow');
   appendChildRule({ match: 'explode quietly', behavior: 'fail' });
-  const wfFail = await wfTool
+  const wfFail = await wfDef
     .execute('exec-4', {
       spec: {
         name: 'failspec',
@@ -834,12 +753,15 @@ async function managerTests() {
   report('invalid workflow spec rejected before spawn', threw.includes('cannot need itself'), threw);
 
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
-  const hangPromise = manager.runTasks(parentId, [{ prompt: 'hang tight forever' }]);
+  const hangPromise = manager.runWorkflow(parentId, {
+    name: 'hang',
+    nodes: [{ id: 'a', prompt: 'hang tight forever' }],
+  });
   await delay(300);
   const liveList = manager.list({});
   report(
     'running child visible in list',
-    liveList.some((r) => r.label === 'task-1' && r.status === 'running'),
+    liveList.some((r) => r.label === 'hang:a' && r.status === 'running'),
     JSON.stringify(liveList.map((r) => [r.label, r.status])),
   );
   const runningIds = liveList.filter((r) => r.status === 'running').map((r) => r.id);
@@ -851,8 +773,12 @@ async function managerTests() {
     JSON.stringify(gcRunning.removed.map((r) => r.id)),
   );
   manager.abortForParent(parentId);
-  const [hangRun] = await hangPromise;
-  report('abort marks child aborted', hangRun.status === 'aborted', `${hangRun.status}:${hangRun.error}`);
+  const hangResult = await hangPromise;
+  report(
+    'abort marks child aborted',
+    !hangResult.ok && hangResult.nodes.some((l) => l.startsWith('failed') && l.includes('parent aborted')),
+    JSON.stringify(hangResult.nodes),
+  );
 
   const dry = manager.gc({ session: parentId, dryRun: true });
   const totalDisk = subagentDirs('parent-1').length;
@@ -882,24 +808,34 @@ async function managerTests() {
     limits: { globalMax: 1, providerMax: 1, modelMax: 1 },
   });
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
-  const twoSlow = queuedManager.runTasks(parent2Id, [
-    { prompt: 'hang tight forever' },
-    { prompt: 'quick reply please' },
-  ]);
+  const twoSlow = queuedManager.runWorkflow(parent2Id, {
+    name: 'queued',
+    nodes: [
+      { id: 'slow', prompt: 'hang tight forever' },
+      { id: 'quick', prompt: 'quick reply please' },
+    ],
+  });
   await delay(300);
   const queuedList = queuedManager.list({});
   report(
     'second child queued behind governor cap',
-    queuedList.some((r) => r.label === 'task-2' && r.status === 'queued'),
+    queuedList.some((r) => r.label === 'queued:quick' && r.status === 'queued'),
     JSON.stringify(queuedList.map((r) => [r.label, r.status])),
   );
   queuedManager.abortForParent(parent2Id);
-  const [hangSlow, queuedRun] = await twoSlow;
-  report('running child aborted', hangSlow.status === 'aborted', hangSlow.status);
+  const queuedResult = await twoSlow;
+  const queuedDisk = readChildResults('parent-2');
+  report(
+    'running child aborted',
+    !queuedResult.ok &&
+      queuedResult.nodes.some((l) => l.includes('queued:slow') && l.includes('parent aborted')) &&
+      queuedDisk.find((r) => r.label === 'queued:slow')?.status === 'aborted',
+    JSON.stringify(queuedResult.nodes),
+  );
   report(
     'queued child aborted without spawning',
-    queuedRun.status === 'aborted' && !existsSyncSafe(parent2Id, queuedRun.id),
-    `${queuedRun.status} dir=${existsSyncSafe(parent2Id, queuedRun.id)}`,
+    queuedResult.nodes.some((l) => l.includes('queued:quick')) && queuedDisk.length === 1,
+    JSON.stringify(queuedDisk.map((r) => [r.label, r.status])),
   );
   const promptsForParent2 = childPrompts().filter((p) => p.file.includes('parent-2'));
   report(
@@ -909,13 +845,16 @@ async function managerTests() {
   );
 
   appendChildRule({ match: 'unknown model probe', behavior: 'reply' });
-  const [badModel] = await manager.runTasks(parentId, [
-    { prompt: 'unknown model probe', model: 'nope/missing' },
-  ]);
+  const unknownWf = await manager.runWorkflow(parentId, {
+    name: 'unknownmodel',
+    nodes: [{ id: 'a', prompt: 'unknown model probe', model: 'nope/missing', thinking: 'off' }],
+  });
   report(
     'unknown model fails fast without child',
-    badModel.status === 'failed' && badModel.error.includes('unknown model'),
-    badModel.error,
+    !unknownWf.ok &&
+      unknownWf.error.includes("unknown model 'nope/missing'") &&
+      readChildResults('parent-1').every((r) => r.prompt !== 'unknown model probe'),
+    unknownWf.error,
   );
 
   const wipe2 = queuedManager.gc({ session: parent2Id });
@@ -968,27 +907,22 @@ async function managerTests() {
     !childSessions().some((s) => s.thinkingLevel === 'xhigh'),
   );
 
-  const [miniLow] = await manager.runTasks(parentId, [
-    { prompt: 'mini low probe', model: 'stub/stub-mini', thinking: 'low' },
-  ]);
+  const miniLowWf = await manager.runWorkflow(parentId, {
+    name: 'minilow',
+    nodes: [{ id: 'a', prompt: 'mini low probe', model: 'stub/stub-mini', thinking: 'low' }],
+  });
   report(
     'non-reasoning model rejects low',
-    miniLow.status === 'failed' &&
-      miniLow.error === "unsupported thinking level 'low' for model stub-mini (supported: off)",
-    miniLow.error,
+    !miniLowWf.ok &&
+      miniLowWf.error.includes("unsupported thinking level 'low' for model stub-mini (supported: off)"),
+    miniLowWf.error,
   );
-  const [miniOff] = await manager.runTasks(parentId, [
-    { prompt: 'mini off probe', model: 'stub/stub-mini', thinking: 'off' },
-  ]);
-  report('explicit off accepted on non-reasoning model', miniOff.status === 'completed', miniOff.error);
+  const miniOffWf = await manager.runWorkflow(parentId, {
+    name: 'minioff',
+    nodes: [{ id: 'a', prompt: 'mini off probe', model: 'stub/stub-mini', thinking: 'off' }],
+  });
+  report('explicit off accepted on non-reasoning model', miniOffWf.ok, miniOffWf.error);
 
-  const [defaultTask] = await manager.runTasks(parentId, [{ prompt: 'default thinking probe' }]);
-  const defaultMeta = readChildResults('parent-1').find((r) => r.id === defaultTask.id);
-  report(
-    'thinking unset records null (requested) + inherited session level (applied)',
-    defaultMeta?.thinking === null && defaultMeta?.thinkingApplied === 'low',
-    JSON.stringify([defaultMeta?.thinking, defaultMeta?.thinkingApplied]),
-  );
   report(
     'no child ever created at unsupported level',
     childSessions().length > 0 && childSessions().every((s) => s.thinkingLevel !== 'xhigh'),
@@ -1004,19 +938,20 @@ async function managerTests() {
     reply: '401 authentication_error api_key_expired (provider opencode)',
   });
   const promptsBeforeErr = childPrompts().length;
-  const [errRun] = await manager.runTasks(parentId, [
-    { prompt: 'provider dies now', model: 'stub/stub-flash', thinking: 'low' },
-  ]);
+  const errWf = await manager.runWorkflow(parentId, {
+    name: 'providererr',
+    nodes: [{ id: 'a', prompt: 'provider dies now', model: 'stub/stub-flash', thinking: 'low' }],
+  });
   report(
     'provider error fails the run with the provider message',
-    errRun.status === 'failed' && errRun.error.includes('provider error:') && errRun.error.includes('401'),
-    errRun.error,
+    !errWf.ok && errWf.error.includes('provider error:') && errWf.error.includes('401'),
+    errWf.error,
   );
   const errPrompts = childPrompts()
     .slice(promptsBeforeErr)
     .map((p) => p.message);
   report('no repair nudge after provider error', errPrompts.length === 1, JSON.stringify(errPrompts));
-  const errMeta = readChildResults('parent-1').find((r) => r.id === errRun.id);
+  const errMeta = readChildResults('parent-1').find((r) => r.prompt === 'provider dies now');
   report(
     'result.json carries errorDetail + transcript path',
     String(errMeta?.errorDetail ?? '').includes('401') &&
@@ -1027,15 +962,12 @@ async function managerTests() {
 
   console.log('thinking floor mapping');
   appendChildRule({ match: 'flash probe', behavior: 'reply', reply: 'flash done' });
-  const [flashRun] = await manager.runTasks(parentId, [
-    { prompt: 'flash probe off', model: 'stub/stub-flash', thinking: 'off' },
-  ]);
-  report(
-    'off maps to model floor on ladder without off',
-    flashRun.status === 'completed',
-    `${flashRun.status}:${flashRun.error}`,
-  );
-  const flashMeta = readChildResults('parent-1').find((r) => r.id === flashRun.id);
+  const flashWf = await manager.runWorkflow(parentId, {
+    name: 'floormap',
+    nodes: [{ id: 'a', prompt: 'flash probe off', model: 'stub/stub-flash', thinking: 'off' }],
+  });
+  report('off maps to model floor on ladder without off', flashWf.ok, flashWf.error);
+  const flashMeta = readChildResults('parent-1').find((r) => r.label === 'floormap:a');
   report(
     'result.json records requested + applied thinking',
     flashMeta?.thinking === 'off' && flashMeta?.thinkingApplied === 'low',
@@ -1043,21 +975,22 @@ async function managerTests() {
   );
   report(
     'child session ran at the mapped floor',
-    childSessions().some((s) => s.file.includes(flashRun.id) && s.thinkingLevel === 'low'),
+    childSessions().some((s) => s.file.includes(flashMeta.id) && s.thinkingLevel === 'low'),
     JSON.stringify(childSessions().map((s) => [s.file.split('/').pop(), s.thinkingLevel])),
   );
-  const [flashMin] = await manager.runTasks(parentId, [
-    { prompt: 'flash probe minimal', model: 'stub/stub-flash', thinking: 'minimal' },
-  ]);
-  report('minimal maps to the floor too', flashMin.status === 'completed', flashMin.error);
-  const [flashBad] = await manager.runTasks(parentId, [
-    { prompt: 'flash probe unsupported', model: 'stub/stub-flash', thinking: 'medium' },
-  ]);
+  const flashMinWf = await manager.runWorkflow(parentId, {
+    name: 'floormin',
+    nodes: [{ id: 'a', prompt: 'flash probe minimal', model: 'stub/stub-flash', thinking: 'minimal' }],
+  });
+  report('minimal maps to the floor too', flashMinWf.ok, flashMinWf.error);
+  const flashBadWf = await manager.runWorkflow(parentId, {
+    name: 'floorbad',
+    nodes: [{ id: 'a', prompt: 'flash probe unsupported', model: 'stub/stub-flash', thinking: 'medium' }],
+  });
   report(
     'genuinely unsupported level still fails',
-    flashBad.status === 'failed' &&
-      flashBad.error.includes("unsupported thinking level 'medium' for model stub-flash"),
-    flashBad.error,
+    !flashBadWf.ok && flashBadWf.error.includes("unsupported thinking level 'medium' for model stub-flash"),
+    flashBadWf.error,
   );
   appendChildRule({ match: 'inherit probe', behavior: 'reply', reply: 'inherited config' });
   const wfInherit = await manager.runWorkflow(parentId, {
@@ -1067,50 +1000,34 @@ async function managerTests() {
   report('node without model/thinking runs on session config', wfInherit.ok, wfInherit.error);
   const inheritMeta = readChildResults('parent-1').find((r) => r.label === 'inherit:a');
   report(
-    'result.json records inherited model + applied session thinking',
+    'result.json records inherited model + session thinking (requested null, applied low)',
     inheritMeta?.model === null &&
       inheritMeta?.modelApplied === 'stub/stub-pro' &&
+      inheritMeta?.thinking === null &&
       inheritMeta?.thinkingApplied === 'low',
-    JSON.stringify([inheritMeta?.model, inheritMeta?.modelApplied, inheritMeta?.thinkingApplied]),
+    JSON.stringify([
+      inheritMeta?.model,
+      inheritMeta?.modelApplied,
+      inheritMeta?.thinking,
+      inheritMeta?.thinkingApplied,
+    ]),
   );
   report(
     'child session ran at the inherited session thinking level',
     childSessions().some((s) => s.file.includes(inheritMeta.id) && s.thinkingLevel === 'low'),
     JSON.stringify(childSessions().map((s) => [s.file.split('/').pop(), s.thinkingLevel])),
   );
-  const [inhTask] = await manager.runTasks(parentId, [{ prompt: 'inherit probe task path' }]);
-  report(
-    'subagent task inherits session model + thinking too',
-    inhTask.status === 'completed' &&
-      readChildResults('parent-1').find((r) => r.id === inhTask.id)?.modelApplied === 'stub/stub-pro',
-    inhTask.error,
-  );
-  const [bareTask] = await manager.runTasks(parentId, [{ prompt: 'bare id probe', model: 'stub-pro' }]);
-  report(
-    'bare model id rejected with qualified-form guidance',
-    bareTask.status === 'failed' &&
-      bareTask.error.includes("must be provider-qualified 'provider/model'") &&
-      bareTask.error.includes('stub-pro'),
-    bareTask.error,
-  );
-  const [noThinkTask] = await manager.runTasks(parentId, [
-    { prompt: 'override without thinking probe', model: 'stub/stub-flash' },
-  ]);
-  report(
-    'model override without thinking rejected',
-    noThinkTask.status === 'failed' &&
-      noThinkTask.error.includes('thinking is required when overriding the model'),
-    noThinkTask.error,
-  );
-  const [thinkOnly] = await manager.runTasks(parentId, [
-    { prompt: 'thinking alone probe', thinking: 'high' },
-  ]);
+  const thinkOnlyWf = await manager.runWorkflow(parentId, {
+    name: 'thinkonly',
+    nodes: [{ id: 'a', prompt: 'thinking alone probe', thinking: 'high' }],
+  });
+  const thinkOnlyMeta = readChildResults('parent-1').find((r) => r.label === 'thinkonly:a');
   report(
     'thinking alone keeps the session model at the explicit level',
-    thinkOnly.status === 'completed' &&
-      readChildResults('parent-1').find((r) => r.id === thinkOnly.id)?.modelApplied === 'stub/stub-pro' &&
-      readChildResults('parent-1').find((r) => r.id === thinkOnly.id)?.thinkingApplied === 'high',
-    thinkOnly.error,
+    thinkOnlyWf.ok &&
+      thinkOnlyMeta?.modelApplied === 'stub/stub-pro' &&
+      thinkOnlyMeta?.thinkingApplied === 'high',
+    thinkOnlyWf.error,
   );
   const wfBare = await manager
     .runWorkflow(parentId, {
@@ -1228,31 +1145,19 @@ async function managerTests() {
   console.log('abort signal wiring');
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
   {
-    const preSessions = childSessionRecords().length;
-    const preCtrl = new AbortController();
-    preCtrl.abort();
-    const preRuns = await manager.runTasks(
-      parentId,
-      [{ prompt: 'hang tight pre-aborted' }, { prompt: 'hang tight pre-aborted 2' }],
-      { signal: preCtrl.signal },
-    );
-    report(
-      'already-aborted signal aborts all runs without spawning',
-      preRuns.every((r) => r.status === 'aborted' && r.error === 'parent aborted') &&
-        childSessionRecords().length === preSessions,
-      JSON.stringify(preRuns.map((r) => [r.status, r.error])),
-    );
     const midCtrl = new AbortController();
-    const midPromise = manager.runTasks(parentId, [{ prompt: 'hang tight signal-mid' }], {
-      signal: midCtrl.signal,
-    });
+    const midPromise = manager.runWorkflow(
+      parentId,
+      { name: 'abortmid', nodes: [{ id: 'a', prompt: 'hang tight signal-mid' }] },
+      { signal: midCtrl.signal },
+    );
     await delay(300);
     midCtrl.abort();
-    const [midRun] = await midPromise;
+    const midResult = await midPromise;
     report(
       'mid-run signal abort cancels the running child',
-      midRun.status === 'aborted' && midRun.error === 'parent aborted',
-      `${midRun.status}:${midRun.error}`,
+      !midResult.ok && midResult.nodes.some((l) => l.includes('abortmid:a') && l.includes('parent aborted')),
+      JSON.stringify(midResult.nodes),
     );
     const wfPreSessions = childSessionRecords().length;
     const wfCtrl = new AbortController();
@@ -1292,12 +1197,15 @@ async function managerTests() {
       limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     });
     const capStart = Date.now();
-    const [cappedRun] = await cappedManager.runTasks(parentId, [{ prompt: 'hang tight under env cap' }]);
+    const cappedWf = await cappedManager.runWorkflow(parentId, {
+      name: 'envcap',
+      nodes: [{ id: 'a', prompt: 'hang tight under env cap' }],
+    });
     const capMs = Date.now() - capStart;
     report(
       'env cap bounds a run without explicit timeout',
-      cappedRun.status === 'failed' && cappedRun.error.startsWith('timed out') && capMs < 2000,
-      `${cappedRun.status}:${cappedRun.error} (${capMs}ms)`,
+      !cappedWf.ok && cappedWf.error.startsWith('a: envcap:a: timed out') && capMs < 2000,
+      `${cappedWf.error} (${capMs}ms)`,
     );
     delete process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS;
   }

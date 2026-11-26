@@ -7,10 +7,7 @@ import { sweepRunServices } from './teardown.mjs';
 import {
   applyItem,
   interpolatePrompt,
-  MAX_TASKS,
-  normalizeTimeoutSec,
   splitForEachEntries,
-  THINKING_LEVELS,
   validateSpec,
   wavesFor,
 } from './workflow-engine.mjs';
@@ -18,7 +15,6 @@ import {
 export const SUBAGENTS_DIRNAME = '_subagents';
 export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls'];
 export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
-const CHILD_MODES = ['read', 'write'];
 function capFromEnv(name) {
   const raw = process.env[name];
   if (raw === undefined || raw === '') return null;
@@ -456,79 +452,6 @@ export function createSubagentManager({
     }
   }
 
-  async function runTasks(parentAgentId, tasks, { onUpdate, signal } = {}) {
-    const parent = getSession(parentAgentId);
-    if (!parent) throw new Error('parent session is not live');
-    const built = tasks.map((t, i) => ({
-      id: `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
-      parent: parentAgentId,
-      kind: 'subagent',
-      label: t.label ?? `task-${i + 1}`,
-      role: t.role ?? null,
-      prompt: t.prompt,
-      model: t.model ?? null,
-      modelApplied: null,
-      thinking: t.thinking ?? null,
-      thinkingApplied: null,
-      cwd: t.cwd ?? null,
-      mode: t.mode ?? 'read',
-      branch: typeof t.branch === 'string' && t.branch.trim() ? t.branch : null,
-      timeoutSec: normalizeTimeoutSec(t.timeout),
-      timeoutMs: null,
-      timedOut: false,
-      errorDetail: null,
-      status: 'queued',
-      result: '',
-      error: '',
-      startedAt: null,
-      finishedAt: null,
-    }));
-    const onAbort = () => abortForParent(parentAgentId);
-    if (signal) {
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort);
-    }
-    try {
-      await Promise.all(
-        built.map((run) => {
-          if (signal?.aborted) {
-            run.status = 'aborted';
-            run.error = 'parent aborted';
-            return Promise.resolve();
-          }
-          if (!CHILD_MODES.includes(run.mode)) {
-            run.status = 'failed';
-            run.error = `invalid mode '${run.mode}' (use read|write)`;
-            return Promise.resolve();
-          }
-          if (Number.isNaN(run.timeoutSec)) {
-            run.status = 'failed';
-            run.error = 'timeout must be a positive number of seconds';
-            return Promise.resolve();
-          }
-          const resolved = resolveModelAndThinking(parent, run.model, run.thinking);
-          if (resolved.error) {
-            run.status = 'failed';
-            run.error = resolved.error;
-            return Promise.resolve();
-          }
-          run.modelApplied = resolved.model ? modelKeyOf(resolved.model).model : null;
-          run.thinkingApplied = resolved.thinking?.level ?? null;
-          return runOne(run, {
-            parentSession: parent,
-            modelRuntime: parent.modelRuntime,
-            model: resolved.model,
-            thinkingLevel: resolved.thinking?.level ?? undefined,
-            onUpdate,
-          });
-        }),
-      );
-    } finally {
-      if (signal) signal.removeEventListener('abort', onAbort);
-    }
-    return built;
-  }
-
   async function runWorkflow(parentAgentId, spec, { onUpdate, signal } = {}) {
     const parent = getSession(parentAgentId);
     if (!parent) throw new Error('parent session is not live');
@@ -673,101 +596,6 @@ export function createSubagentManager({
   }
 
   function toolsFor(agentId) {
-    const subagentTool = sdk.defineTool({
-      name: 'subagent',
-      label: 'Subagent',
-      description: [
-        'Spawn one or more sub-agents that work in isolated sessions and wait for their results.',
-        'Children are read-only researchers by default; mode "write" children get edit/write/bash for coding work.',
-        'Each task gets a fresh sub-agent with its own context; only its final message is returned.',
-        'Use read children for independent research, review, or exploration that would flood this conversation.',
-        'Tasks run in parallel with each other (bounded by the studio concurrency caps) - never with you.',
-        'This call is synchronous and blocking: you cannot think, act, or reply until every task completes or fails.',
-        'To overlap other work with sub-agents, emit those tool calls in the same assistant message.',
-        'Write children must each get their own task-worktree cwd (one writer per worktree, enforced by a per-cwd lane);',
-        'they never commit or merge - you own version control.',
-      ].join(' '),
-      promptSnippet:
-        'subagent: delegate tasks to isolated sub-agents and receive their final answers (blocking call; read-only unless mode write)',
-      promptGuidelines: [
-        'Delegate broad or multi-file exploration and independent reviews to read children instead of doing them inline.',
-        'The subagent call blocks until every task settles - your next thought happens only after all sub-agents finish.',
-        'Never plan to keep working while a subagent call runs; batch work you want overlapped into the same message.',
-        'For heavy coding work: create a dev branch plus task worktrees first (worktree add / worktree add-task), then run mode-write children, each pointed at its own task-worktree cwd.',
-        'After write children finish, merge their task branches back into your dev branch yourself - sequentially, verifying after each merge - then remove the task worktrees and branches.',
-        'Do not copy your own thinking level into tasks: omit model and thinking to inherit this session\'s model and thinking level; to use another model set model to "provider/model" and state thinking explicitly - bare model ids are rejected, and non-reasoning models accept only off.',
-        'Write self-contained task prompts: a sub-agent sees none of this conversation.',
-        'If this tool fails, confuses you, or forces a workaround, file grounded feedback with the forum skill (post to topic tool:subagent, quoting the failing call via --excerpt); check that topic for known issues and workarounds before heavy use.',
-      ],
-      parameters: typebox.Type.Object({
-        tasks: typebox.Type.Array(
-          typebox.Type.Object({
-            prompt: typebox.Type.String({ description: 'Self-contained task for the sub-agent' }),
-            role: typebox.Type.Optional(
-              typebox.Type.String({ description: 'Extra role hint appended to the sub-agent system prompt' }),
-            ),
-            model: typebox.Type.Optional(
-              typebox.Type.String({
-                description:
-                  "Model override, fully qualified as 'provider/model' (bare ids are rejected as ambiguous). Default: this session model",
-              }),
-            ),
-            thinking: typebox.Type.Optional(
-              typebox.Type.String({
-                description: `Thinking effort: ${THINKING_LEVELS.join('|')}. Required when model is overridden; default: this session's thinking level`,
-              }),
-            ),
-            cwd: typebox.Type.Optional(
-              typebox.Type.String({
-                description: 'Working directory for the sub-agent. Default: this session cwd',
-              }),
-            ),
-            mode: typebox.Type.Optional(
-              typebox.Type.String({
-                description:
-                  "Hands tier: 'read' (default; read/grep/find/ls) or 'write' (adds edit/write/bash for coding work in its own worktree)",
-              }),
-            ),
-            timeout: typebox.Type.Optional(
-              typebox.Type.Number({
-                description:
-                  'Timeout in seconds for this task; omit for no timeout (PI_STUDIO_SUBAGENT_TIMEOUT_MS / PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS set operator-level caps)',
-              }),
-            ),
-            branch: typebox.Type.Optional(
-              typebox.Type.String({
-                description:
-                  'Informational branch name for write tasks, recorded in results; you manage the branch yourself',
-              }),
-            ),
-          }),
-          { description: `Up to ${MAX_TASKS} tasks, run in parallel`, minItems: 1, maxItems: MAX_TASKS },
-        ),
-      }),
-      async execute(_id, params, signal, onUpdate) {
-        const runs = await runTasks(agentId, params.tasks ?? [], { onUpdate, signal });
-        const done = runs.filter((r) => r.status === 'completed').length;
-        const failed = runs.length - done;
-        const body = runs
-          .map((r) => {
-            const file = resultPathFor(r);
-            const onDisk = existsSync(file);
-            const transcript = transcriptPathFor(r);
-            const transcriptOnDisk = r.status !== 'completed' && existsSync(transcript);
-            const head = `[${r.label}] ${r.status}${r.error ? `: ${r.error}` : ''}${
-              onDisk ? ` - full result: ${file}` : ''
-            }${transcriptOnDisk ? ` - transcript: ${transcript}` : ''}`;
-            return r.result ? `${head}\n${truncate(r.result, TOOL_RESULT_CAP, onDisk ? file : '')}` : head;
-          })
-          .join('\n\n');
-        const text = `sub-agents: ${done} completed, ${failed} failed\n\n${body}`;
-        if (done === 0 && failed > 0) throw new Error(text);
-        return {
-          content: [{ type: 'text', text }],
-        };
-      },
-    });
-
     const workflowTool = sdk.defineTool({
       name: 'workflow',
       label: 'Workflow',
@@ -781,13 +609,13 @@ export function createSubagentManager({
         'Nodes run in dependency order (needs edges); nodes sharing a dependency wave run in parallel.',
         'A node prompt can reference upstream results with {{nodeId}}; a node with forEach splits an upstream result',
         'into entries and runs once per entry with {{item}}. Deterministic: the engine executes the plan, no runtime replanning.',
-        'Like subagent, this call is synchronous and blocking: you cannot think, act, or reply while nodes run.',
+        'This call is synchronous and blocking: you cannot think, act, or reply while nodes run.',
         'Write nodes must each get their own task-worktree cwd (one writer per worktree); they never commit or merge.',
       ].join(' '),
       promptSnippet:
         'workflow: run a JSON-defined DAG of sub-agents (parallel waves, result references, forEach fan-out)',
       promptGuidelines: [
-        'For multi-step plans with dependencies, prefer the workflow tool over ad-hoc subagent calls - it is deterministic and each node result is saved for review.',
+        'For multi-step plans with dependencies, prefer this tool - it is deterministic and each node result is saved for review.',
         'The workflow call blocks until the whole DAG finishes or fails - never plan to keep working while it runs.',
         'For build pipelines: plan (read) -> implement (write, one task-worktree cwd per node) -> verify (write, run checks) -> review (read); merge task branches into your dev branch yourself afterwards.',
         "Set thinking per node deliberately - omitting model and thinking inherits this session's model and thinking; override only with a provider-qualified model plus explicit thinking; non-reasoning models accept only off.",
@@ -825,7 +653,7 @@ export function createSubagentManager({
       },
     });
 
-    return [subagentTool, workflowTool];
+    return [workflowTool];
   }
 
   function readChildRow(parentId, childId) {
@@ -1006,7 +834,6 @@ export function createSubagentManager({
         if (!existsSync(resultPath)) continue;
         try {
           const meta = JSON.parse(readFileSync(resultPath, 'utf8'));
-          if (meta.kind === 'swarm') continue;
           if (meta.status !== 'running') continue;
           meta.status = 'interrupted';
           meta.error = 'backend restarted while the sub-agent was running';
@@ -1023,5 +850,5 @@ export function createSubagentManager({
     governor.setLimits(next ?? {});
   }
 
-  return { toolsFor, runTasks, runWorkflow, list, gc, abortForParent, sweepInterrupted, setLimits };
+  return { toolsFor, runWorkflow, list, gc, abortForParent, sweepInterrupted, setLimits };
 }

@@ -12,7 +12,7 @@ import { createLocalClient } from '../../pi-nest/src/local-client.mjs';
 import { applyImplicitNewChatDefault } from '../../pi-nest/src/models.mjs';
 import { AgentRegistry, WATCHDOG_INTERVAL_MS } from '../../pi-nest/src/registry.mjs';
 import { computeNextDue, Scheduler } from '../../pi-nest/src/scheduler.mjs';
-import { configureSessionPaths } from '../../pi-nest/src/sdk-bridge.mjs';
+import { compatToolCallView, compatToolName, configureSessionPaths } from '../../pi-nest/src/sdk-bridge.mjs';
 import { createSubagentManager, SUBAGENTS_DIRNAME } from '../../pi-nest/src/subagents.mjs';
 import { normalizeJobInput, payloadFromInput, validateJob } from './job-input.mjs';
 import { createMessageQueue, normalizeAttachments } from './message-queue.mjs';
@@ -390,10 +390,11 @@ function toDisplayMessage(message) {
         blocks.push({ t: 'think', i: thinkings.length - 1 });
       } else if (block.type === 'toolCall') {
         flushTextRun();
+        const view = compatToolCallView(block);
         toolCalls.push({
-          id: block.id,
-          name: block.name,
-          args: block.arguments === undefined ? '' : JSON.stringify(block.arguments, null, 1),
+          id: view.id,
+          name: view.name,
+          args: view.argsString,
           result: undefined,
           isError: undefined,
         });
@@ -414,7 +415,7 @@ function toDisplayMessage(message) {
   } else if (message.role === 'toolResult') {
     d.text = textOf(message.content);
     d.toolCallId = message.toolCallId ?? null;
-    d.toolName = message.toolName ?? null;
+    d.toolName = compatToolName(message.toolName) ?? null;
     d.isError = !!message.isError;
   } else if (message.role === 'bashExecution') {
     d.role = 'bash';

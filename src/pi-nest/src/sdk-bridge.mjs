@@ -113,6 +113,36 @@ function plainText(content) {
   return '';
 }
 
+export function compatToolName(name) {
+  return name === 'subagent' ? 'workflow' : name;
+}
+
+export function compatToolCallView(block) {
+  if (block.name !== 'subagent') {
+    return {
+      id: block.id,
+      name: block.name,
+      argsString: block.arguments === undefined ? '' : JSON.stringify(block.arguments, null, 1),
+    };
+  }
+  if (block.arguments === undefined) {
+    return { id: block.id, name: 'workflow', argsString: '' };
+  }
+  const tasks = Array.isArray(block.arguments.tasks) ? block.arguments.tasks : [];
+  const nodes = tasks.map((task, i) => {
+    const node = { id: typeof task?.label === 'string' && task.label ? task.label : `task-${i + 1}` };
+    for (const key of ['prompt', 'role', 'model', 'thinking', 'cwd', 'mode', 'timeout', 'branch']) {
+      if (task?.[key] !== undefined) node[key] = task[key];
+    }
+    return node;
+  });
+  return {
+    id: block.id,
+    name: 'workflow',
+    argsString: JSON.stringify({ spec: { name: 'subagent', nodes } }, null, 1),
+  };
+}
+
 export function toDisplayMessage(message) {
   const d = { role: message.role, text: '', ts: message.timestamp ?? Date.now() };
   if (message.role === 'system') {
@@ -143,10 +173,11 @@ export function toDisplayMessage(message) {
         blocks.push({ t: 'think', i: thinkings.length - 1 });
       } else if (block.type === 'toolCall') {
         flushTextRun();
+        const view = compatToolCallView(block);
         toolCalls.push({
-          id: block.id,
-          name: block.name,
-          args: block.arguments === undefined ? '' : JSON.stringify(block.arguments, null, 1),
+          id: view.id,
+          name: view.name,
+          args: view.argsString,
           result: undefined,
           isError: undefined,
         });
@@ -167,7 +198,7 @@ export function toDisplayMessage(message) {
   } else if (message.role === 'toolResult') {
     d.text = textOf(message.content);
     d.toolCallId = message.toolCallId ?? null;
-    d.toolName = message.toolName ?? null;
+    d.toolName = compatToolName(message.toolName) ?? null;
     d.isError = !!message.isError;
   } else if (message.role === 'bashExecution') {
     d.role = 'bash';

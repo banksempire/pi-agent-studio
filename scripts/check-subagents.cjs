@@ -430,6 +430,82 @@ async function engineTests() {
   );
 }
 
+async function compatTests() {
+  console.log('subagent-compat display mapping');
+  const { toDisplayMessage } = await import(pathToFileURL(path.join(NEST, 'sdk-bridge.mjs')).href);
+  const stable = (v) => {
+    if (Array.isArray(v)) return v.map(stable);
+    if (v && typeof v === 'object')
+      return Object.fromEntries(
+        Object.keys(v)
+          .sort()
+          .map((k) => [k, stable(v[k])]),
+      );
+    return v;
+  };
+  const rendered = toDisplayMessage({
+    role: 'assistant',
+    content: [
+      {
+        type: 'toolCall',
+        id: 'c1',
+        name: 'subagent',
+        arguments: {
+          tasks: [
+            { prompt: 'scan the routes', mode: 'read' },
+            { prompt: 'write the thing', mode: 'write', label: 'w1', branch: 'feat/x', cwd: '/tmp/x' },
+          ],
+        },
+      },
+    ],
+  });
+  const call = rendered.toolCalls[0];
+  report('subagent toolCall renders as workflow', call.name === 'workflow', call.name);
+  const spec = JSON.parse(call.args);
+  report(
+    'subagent tasks map to flat workflow spec nodes',
+    JSON.stringify(stable(spec)) ===
+      JSON.stringify(
+        stable({
+          spec: {
+            name: 'subagent',
+            nodes: [
+              { id: 'task-1', prompt: 'scan the routes', mode: 'read' },
+              { id: 'w1', prompt: 'write the thing', mode: 'write', branch: 'feat/x', cwd: '/tmp/x' },
+            ],
+          },
+        }),
+      ),
+    call.args,
+  );
+  const passthrough = toDisplayMessage({
+    role: 'assistant',
+    content: [{ type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'ls' } }],
+  }).toolCalls[0];
+  report(
+    'non-subagent toolCall passes through unchanged',
+    passthrough.name === 'bash' && passthrough.args === JSON.stringify({ command: 'ls' }, null, 1),
+    JSON.stringify([passthrough.name, passthrough.args]),
+  );
+  const noArgs = toDisplayMessage({
+    role: 'assistant',
+    content: [{ type: 'toolCall', id: 'c3', name: 'subagent' }],
+  }).toolCalls[0];
+  report(
+    'subagent toolCall without arguments renders empty args',
+    noArgs.name === 'workflow' && noArgs.args === '',
+    JSON.stringify([noArgs.name, noArgs.args]),
+  );
+  const toolResult = toDisplayMessage({
+    role: 'toolResult',
+    content: [{ type: 'text', text: 'done' }],
+    toolCallId: 'c1',
+    toolName: 'subagent',
+    isError: false,
+  });
+  report('subagent toolResult renders as workflow', toolResult.toolName === 'workflow', toolResult.toolName);
+}
+
 async function managerTests() {
   console.log('sub-agent manager (stub sdk)');
   const { createSubagentManager, SUBAGENTS_DIRNAME } = await import(
@@ -1411,6 +1487,7 @@ async function httpTests() {
 (async () => {
   console.log('check:subagents');
   await engineTests();
+  await compatTests();
   await managerTests();
   await httpTests();
   console.log(failed ? 'check:subagents FAILED' : 'check:subagents OK');

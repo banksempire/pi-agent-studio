@@ -41,30 +41,27 @@ async function main() {
 
   {
     const j = openJournal(dbPath);
-    j.recordToolCall('subagent');
-    j.recordToolCall('subagent');
-    j.recordToolCall('subagent');
-    j.recordToolError('subagent');
+    j.recordToolCall('grep');
+    j.recordToolCall('grep');
+    j.recordToolCall('grep');
+    j.recordToolError('grep');
     j.recordToolCall('read');
     j.recordToolCall('read');
     const summary = j.toolUsageSummary(7);
-    const sub = summary.find((s) => s.tool === 'subagent');
+    const grep = summary.find((s) => s.tool === 'grep');
     const read = summary.find((s) => s.tool === 'read');
     report(
       'journal aggregates calls and errors per tool',
-      sub?.calls === 3 && sub?.errors === 1 && read?.calls === 2 && read?.errors === 0,
+      grep?.calls === 3 && grep?.errors === 1 && read?.calls === 2 && read?.errors === 0,
       JSON.stringify(summary),
     );
-    report('summary ordered by calls desc', summary[0]?.tool === 'subagent');
+    report('summary ordered by calls desc', summary[0]?.tool === 'grep');
   }
 
   {
     const j2 = openJournal(dbPath);
     const summary = j2.toolUsageSummary(7);
-    report(
-      'schema reopen is idempotent, rows persist',
-      summary.find((s) => s.tool === 'subagent')?.calls === 3,
-    );
+    report('schema reopen is idempotent, rows persist', summary.find((s) => s.tool === 'grep')?.calls === 3);
   }
 
   {
@@ -75,10 +72,10 @@ async function main() {
     s.emit({ type: 'tool_execution_start', toolName: 'workflow', toolCallId: 'c1', args: {} });
     s.emit({ type: 'tool_execution_update', toolName: 'workflow', toolCallId: 'c1', partialResult: {} });
     s.emit({ type: 'tool_execution_end', toolName: 'workflow', toolCallId: 'c1', result: {}, isError: true });
-    s.emit({ type: 'tool_execution_start', toolName: 'subagent', toolCallId: 'c2', args: {} });
+    s.emit({ type: 'tool_execution_start', toolName: 'grep', toolCallId: 'c2', args: {} });
     s.emit({
       type: 'tool_execution_end',
-      toolName: 'subagent',
+      toolName: 'grep',
       toolCallId: 'c2',
       result: {},
       isError: false,
@@ -87,13 +84,13 @@ async function main() {
     s.emit({ type: 'message_end', message: {} });
     const summary = j3.toolUsageSummary(7);
     const wf = summary.find((x) => x.tool === 'workflow');
-    const sa = summary.find((x) => x.tool === 'subagent');
+    const grep = summary.find((x) => x.tool === 'grep');
     report(
       'registry telemetry: start counts call, failed end counts error',
       wf?.calls === 1 && wf?.errors === 1,
       JSON.stringify(summary),
     );
-    report('successful end adds no error', sa?.errors === 0 && sa?.calls === 1);
+    report('successful end adds no error', grep?.errors === 0 && grep?.calls === 1);
   }
 
   {
@@ -102,10 +99,10 @@ async function main() {
     r2.attach('agent-nojournal', s2);
     let threw = false;
     try {
-      s2.emit({ type: 'tool_execution_start', toolName: 'subagent', toolCallId: 'c3', args: {} });
+      s2.emit({ type: 'tool_execution_start', toolName: 'grep', toolCallId: 'c3', args: {} });
       s2.emit({
         type: 'tool_execution_end',
-        toolName: 'subagent',
+        toolName: 'grep',
         toolCallId: 'c3',
         result: {},
         isError: true,

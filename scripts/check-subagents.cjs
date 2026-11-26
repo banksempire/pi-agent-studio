@@ -575,6 +575,11 @@ async function managerTests() {
     childSessionRecords().some((s) => s.contract?.includes('you have only part of the file')) &&
       writeRec?.contract?.includes('you have only part of the file'),
   );
+  report(
+    'child contracts carry the grep glob-root warning',
+    childSessionRecords().some((s) => s.contract?.includes('grep resolves glob against the session root')) &&
+      writeRec?.contract?.includes('grep resolves glob against the session root'),
+  );
   const writeMeta = readChildResults('parent-1').find((r) => r.prompt === 'implement the widget');
   report(
     'result.json records mode + branch',

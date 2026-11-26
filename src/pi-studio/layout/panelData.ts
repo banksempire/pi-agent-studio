@@ -906,9 +906,10 @@ const tierDialog = reactive<{
   open: boolean;
   busy: boolean;
   error: string;
+  notice: string;
   models: ModelInfo[];
   values: PopupValues;
-}>({ open: false, busy: false, error: '', models: [], values: {} });
+}>({ open: false, busy: false, error: '', notice: '', models: [], values: {} });
 
 function tierStringValue(v: PopupValue): string {
   return typeof v === 'string' ? v : '';
@@ -916,6 +917,7 @@ function tierStringValue(v: PopupValue): string {
 
 async function openTierConfig() {
   tierDialog.error = '';
+  tierDialog.notice = '';
   let models: ModelInfo[] = [];
   try {
     models = (await loadModelCatalog()).models;
@@ -928,10 +930,29 @@ async function openTierConfig() {
   } catch (e) {
     if (!(e instanceof TypeError)) tierDialog.error = String((e as Error)?.message ?? e);
   }
+  const known = new Map(models.map((m) => [`${m.provider}/${m.id}`.toLowerCase(), m]));
+  const stale: string[] = [];
   const values: PopupValues = {};
   for (const t of TIER_KEYS) {
-    values[`${t}-model`] = tiers?.[t]?.model ?? '';
-    values[`${t}-thinking`] = tiers?.[t]?.thinking ?? '';
+    const tier = tiers?.[t];
+    const model = tier?.model ?? '';
+    let thinking = tier?.thinking ?? '';
+    const entry = model ? known.get(model.toLowerCase()) : undefined;
+    if (!model || !entry) {
+      if (model) stale.push(t);
+      values[`${t}-model`] = '';
+      values[`${t}-thinking`] = '';
+      continue;
+    }
+    if (!entry.thinkingLevels.includes(thinking)) {
+      stale.push(t);
+      thinking = '';
+    }
+    values[`${t}-model`] = model;
+    values[`${t}-thinking`] = thinking;
+  }
+  if (stale.length) {
+    tierDialog.notice = `saved ${stale.join('/')} tier no longer matches the catalog — re-pick or save to clear`;
   }
   tierDialog.models = models;
   tierDialog.values = values;
@@ -1069,7 +1090,7 @@ if (typeof window !== 'undefined') {
       wasMobile = isMobile;
       closePeakDialog();
       renameDialog.open = false;
-      tierDialog.open = false;
+      if (!tierDialog.busy) tierDialog.open = false;
     }
   });
 }

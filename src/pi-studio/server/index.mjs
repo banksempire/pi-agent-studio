@@ -1782,7 +1782,7 @@ const server = createServer(async (req, res) => {
         if (result.error) return sendJson(res, 400, { error: result.error });
         sendJson(res, 200, { tiers: result.tiers });
       } catch (e) {
-        sendJson(res, 400, { error: String(e?.message ?? e) });
+        sendJson(res, 500, { error: String(e?.message ?? e) });
       }
       return;
     }

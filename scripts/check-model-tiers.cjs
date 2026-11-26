@@ -31,6 +31,9 @@ const MID_TIER = { model: 'stub/stub-flash', thinking: 'low' };
 const FRESH_TIERS = { tiers: { high: null, mid: null, low: null } };
 const SAVED_TIERS = { tiers: { high: HIGH_TIER, mid: MID_TIER, low: null } };
 const CLEARED_TIERS = { tiers: { high: HIGH_TIER, mid: null, low: null } };
+const MOBILE_TIERS = {
+  tiers: { high: HIGH_TIER, mid: null, low: { model: 'stub/stub-flash', thinking: 'low' } },
+};
 
 fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
 
@@ -206,7 +209,7 @@ function deepEqual(a, b) {
         return { status: res.status, body: out };
       }, payload);
 
-    const popSelector = '.sf-root > .sf-select-pop';
+    const popSelector = '.sf-select-pop, .sf-select-sheet-body';
     const optionRx = (label) => new RegExp(`^${label.replace(/[.*+?${}()|[\]\\]/g, '\\$&')}$`);
 
     const triggerBtn = (tid) => page.locator(`button[role="combobox"]#tier-${tid}`);
@@ -374,7 +377,7 @@ function deepEqual(a, b) {
     const cancelCount = await page.locator('.sf-dialog-foot button', { hasText: 'Cancel' }).count();
     report(
       'dialog has Save and Cancel buttons',
-      saveCount >= 1 && cancelCount >= 1,
+      saveCount === 1 && cancelCount === 1,
       `save=${saveCount} cancel=${cancelCount}`,
     );
 
@@ -519,6 +522,15 @@ function deepEqual(a, b) {
       fs.readFileSync(TIERS_PATH, 'utf8') === rawBefore,
     );
 
+    const upperPut = await pagePut({
+      tiers: { high: { model: 'STUB/STUB-PRO', thinking: 'high' }, mid: null, low: null },
+    });
+    report(
+      'PUT with non-canonical model casing is accepted and stored canonical',
+      upperPut.status === 200 && deepEqual(upperPut.body, CLEARED_TIERS),
+      JSON.stringify(upperPut),
+    );
+
     await catalogBtn('Config').click();
     await page.waitForSelector('.sf-dialog', { timeout: 10000 });
     await pickOption('low-model', 'Stub Mini');
@@ -526,7 +538,8 @@ function deepEqual(a, b) {
     await dialogBtn('Save').click();
     const hintSeen = await waitFor(async () => {
       const hint = page.locator('.sf-dialog .sf-form-hint--error');
-      return (await hint.count()) > 0 && ((await hint.first().textContent()) || '').trim().length > 0;
+      if ((await hint.count()) === 0) return false;
+      return ((await hint.first().textContent()) || '').trim().includes('tiers.low');
     }, 5000);
     await delay(800);
     const dialogCount = await page.locator('.sf-dialog').count();
@@ -553,6 +566,63 @@ function deepEqual(a, b) {
       'Cancel closes the dialog without persisting changes',
       cancelClosed && deepEqual(readFileTiers(), CLEARED_TIERS.tiers),
       `closed=${cancelClosed}`,
+    );
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForSelector('.model-catalog', { timeout: 10000 });
+    const mobileToolbar = await page.evaluate(() => {
+      const bar = document.querySelector('.model-catalog-bar');
+      const btns = [...(bar?.querySelectorAll('button') ?? [])];
+      const config = btns.find((b) => (b.textContent ?? '').trim() === 'Config');
+      const refresh = btns.find((b) => (b.textContent ?? '').trim() === 'Refresh');
+      if (!config || !refresh) return { present: false };
+      const a = config.getBoundingClientRect();
+      const b = refresh.getBoundingClientRect();
+      return {
+        present: true,
+        visible: a.width > 0 && b.width > 0,
+        order: a.right <= b.left + 0.5 || a.top < b.top,
+      };
+    });
+    report(
+      'mobile: Config stays visible beside Refresh (same row or wrapped above)',
+      mobileToolbar.present && mobileToolbar.visible && mobileToolbar.order,
+      JSON.stringify(mobileToolbar),
+    );
+
+    await catalogBtn('Config').click();
+    await page.waitForSelector('.sf-dialog', { timeout: 10000 });
+    const mobileMissing = await page.evaluate(() =>
+      ['high', 'mid', 'low']
+        .flatMap((t) => [`${t}-model`, `${t}-thinking`])
+        .filter((k) => !document.querySelector(`button[role="combobox"]#tier-${k}`)),
+    );
+    report(
+      'mobile: dialog exposes all six tier comboboxes',
+      mobileMissing.length === 0,
+      JSON.stringify(mobileMissing),
+    );
+
+    await triggerBtn('low-model').click();
+    const sheetOpen = (await page.locator('.sf-select-sheet').count()) === 1;
+    const sheet = page.locator(popSelector).first();
+    await sheet
+      .locator('.sf-select-row', { hasText: optionRx('Stub Flash') })
+      .first()
+      .click();
+    await sheet.waitFor({ state: 'detached', timeout: 5000 });
+    report('mobile: model picker opens the bottom sheet', sheetOpen, `sheet=${sheetOpen}`);
+
+    const pickedMobileLevel = await pickOption('low-thinking', 'low');
+    const putsBeforeMobile = tierPuts.length;
+    await dialogBtn('Save').click();
+    const mobileSaved = await waitFor(
+      () => tierPuts.length > putsBeforeMobile && deepEqual(readFileTiers(), MOBILE_TIERS.tiers),
+    );
+    report(
+      'mobile: sheet-picked tiers persist through Save',
+      pickedMobileLevel && mobileSaved,
+      `picked=${pickedMobileLevel} file=${JSON.stringify(readFileTiers())}`,
     );
 
     report('no console/page errors', errors.length === 0, errors.join(' | ').slice(0, 300));

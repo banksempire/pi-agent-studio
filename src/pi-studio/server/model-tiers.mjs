@@ -68,7 +68,7 @@ export function createModelTiersStore({ persistPath } = {}) {
       return { error: `tiers.${key}.model must be provider-qualified 'provider/id'` };
     }
     const hit = models.find((m) => modelKeyOf(m) === model.toLowerCase());
-    if (!hit) return { error: `unknown model '${model}'` };
+    if (!hit) return { error: `tiers.${key} references unknown model '${model}'` };
     const thinking = value.thinking;
     const levels = Array.isArray(hit.thinkingLevels) ? hit.thinkingLevels : [];
     if (typeof thinking !== 'string' || !thinking) {
@@ -76,10 +76,10 @@ export function createModelTiersStore({ persistPath } = {}) {
     }
     if (!levels.includes(thinking)) {
       return {
-        error: `"${thinking}" is not a supported thinking level for ${hit.provider}/${hit.id} (offers: ${levels.join(', ')})`,
+        error: `tiers.${key}.thinking: "${thinking}" is not supported for ${hit.provider}/${hit.id} (offers: ${levels.join(', ')})`,
       };
     }
-    return { tier: { model, thinking } };
+    return { tier: { model: `${hit.provider}/${hit.id}`, thinking } };
   }
 
   return {
@@ -110,7 +110,7 @@ export function createModelTiersStore({ persistPath } = {}) {
         persist();
       } catch (e) {
         tiers = prev;
-        return { error: `failed to persist: ${e?.message ?? e}` };
+        throw new Error(`failed to persist: ${e?.message ?? e}`);
       }
       return { tiers: { high: tiers.high, mid: tiers.mid, low: tiers.low } };
     },

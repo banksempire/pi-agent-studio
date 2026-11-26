@@ -135,6 +135,7 @@ const tierDoc = computed((): PopupDocument => {
     { group: 'Inherit', options: [{ value: '', label: '(inherit session)' }] },
     ...groups,
   ];
+  const errorTier = /tiers\.(high|mid|low)/.exec(dialogs.tierDialog.error)?.[1];
   const fields: PopupField[] = [];
   for (const t of TIER_KEYS) {
     const model = String(dialogs.tierDialog.values[`${t}-model`] ?? '');
@@ -148,8 +149,18 @@ const tierDoc = computed((): PopupDocument => {
       id: `tier-${t}-model`,
       options: modelOptions,
       blankLabel: '(inherit session)',
-      hint: t === 'high' && dialogs.tierDialog.error ? dialogs.tierDialog.error : undefined,
-      hintTone: t === 'high' && dialogs.tierDialog.error ? 'error' : undefined,
+      hint:
+        (errorTier
+          ? errorTier === t
+            ? dialogs.tierDialog.error
+            : undefined
+          : t === 'high'
+            ? dialogs.tierDialog.error
+            : undefined) ??
+        (t === 'high' && !dialogs.tierDialog.error && dialogs.tierDialog.notice
+          ? dialogs.tierDialog.notice
+          : undefined),
+      hintTone: (errorTier ?? 'high') === t && dialogs.tierDialog.error ? 'error' : undefined,
     });
     fields.push({
       key: `${t}-thinking`,

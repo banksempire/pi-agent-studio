@@ -2,7 +2,7 @@
 import PopupDialog from '@sf/components/PopupDialog.vue';
 import Framework, { type FrameworkAction } from '@sf/Framework.vue';
 import { registerUtilityMenu } from '@sf/registry';
-import type { PopupDocument, PopupField, PopupOption, PopupOptionGroup, PopupValues } from '@sf/types/popup';
+import type { PopupDocument, PopupH3, PopupOption, PopupOptionGroup, PopupValues } from '@sf/types/popup';
 import { computed, nextTick, ref, watch } from 'vue';
 import PeakHoursDialog from '../components/PeakHoursDialog.vue';
 import '../workspaceStorage';
@@ -136,48 +136,54 @@ const tierDoc = computed((): PopupDocument => {
     ...groups,
   ];
   const errorTier = /tiers\.(high|mid|low)/.exec(dialogs.tierDialog.error)?.[1];
-  const fields: PopupField[] = [];
-  for (const t of TIER_KEYS) {
+  const h3: PopupH3[] = TIER_KEYS.map((t) => {
     const model = String(dialogs.tierDialog.values[`${t}-model`] ?? '');
     const entry = dialogs.tierDialog.models.find((m) => `${m.provider}/${m.id}` === model);
     const thinkingOptions: PopupOption[] = [{ value: '', label: '(inherit session)' }];
     for (const l of entry?.thinkingLevels ?? []) thinkingOptions.push({ value: l, label: l });
-    fields.push({
-      key: `${t}-model`,
-      type: 'select',
-      label: `${TIER_LABELS[t]} tier model`,
-      id: `tier-${t}-model`,
-      options: modelOptions,
-      blankLabel: '(inherit session)',
-      hint:
-        (errorTier
-          ? errorTier === t
-            ? dialogs.tierDialog.error
-            : undefined
-          : t === 'high'
-            ? dialogs.tierDialog.error
-            : undefined) ??
-        (t === 'high' && !dialogs.tierDialog.error && dialogs.tierDialog.notice
-          ? dialogs.tierDialog.notice
-          : undefined),
-      hintTone: (errorTier ?? 'high') === t && dialogs.tierDialog.error ? 'error' : undefined,
-    });
-    fields.push({
-      key: `${t}-thinking`,
-      type: 'select',
-      label: `${TIER_LABELS[t]} tier thinking`,
-      id: `tier-${t}-thinking`,
-      options: thinkingOptions,
-      blankLabel: '(inherit session)',
-    });
-  }
+    return {
+      title: TIER_LABELS[t],
+      fields: [
+        {
+          key: `${t}-model`,
+          type: 'select',
+          label: 'Model',
+          id: `tier-${t}-model`,
+          line: 1,
+          options: modelOptions,
+          blankLabel: '(inherit session)',
+          hint:
+            (errorTier
+              ? errorTier === t
+                ? dialogs.tierDialog.error
+                : undefined
+              : t === 'high'
+                ? dialogs.tierDialog.error
+                : undefined) ??
+            (t === 'high' && !dialogs.tierDialog.error && dialogs.tierDialog.notice
+              ? dialogs.tierDialog.notice
+              : undefined),
+          hintTone: (errorTier ?? 'high') === t && dialogs.tierDialog.error ? 'error' : undefined,
+        },
+        {
+          key: `${t}-thinking`,
+          type: 'select',
+          label: 'Thinking level',
+          id: `tier-${t}-thinking`,
+          line: 1,
+          options: thinkingOptions,
+          blankLabel: '(inherit session)',
+        },
+      ],
+    };
+  });
   return {
     title: 'Model Tiers',
     h1: [
       {
         id: 'model-tiers',
-        title: 'Model Tiers',
-        h2: [{ title: 'Tiers', fields }],
+        title: 'Model Tier for Sub-agents',
+        h2: [{ title: 'Model Tier for Sub-agents', fields: [], h3 }],
       },
     ],
     actions: [

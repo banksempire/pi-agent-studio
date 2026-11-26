@@ -360,6 +360,21 @@ function deepEqual(a, b) {
       `title="${dialogTitle}"`,
     );
 
+    const headings = await page.evaluate(() => {
+      const labels = [...document.querySelectorAll('.sf-dialog .sf-subsection-label')].map((el) =>
+        (el.textContent ?? '').trim(),
+      );
+      return {
+        section: labels.filter((t) => t === 'Model Tier for Sub-agents').length,
+        tiers: labels.filter((t) => t !== 'Model Tier for Sub-agents'),
+      };
+    });
+    report(
+      "heading 'Model Tier for Sub-agents' with High/Mid/Low subsections",
+      headings.section === 1 && headings.tiers.join(',') === 'High,Mid,Low',
+      JSON.stringify(headings),
+    );
+
     const fieldPresence = {};
     for (const key of FIELD_KEYS) {
       fieldPresence[key] = await page.evaluate(
@@ -371,6 +386,18 @@ function deepEqual(a, b) {
       'dialog exposes the six tier fields (high/mid/low × model/thinking comboboxes)',
       FIELD_KEYS.every((k) => fieldPresence[k]),
       JSON.stringify(fieldPresence),
+    );
+
+    const rowLayout = await page.evaluate(() => {
+      const a = document.querySelector('button[role="combobox"]#tier-high-model')?.getBoundingClientRect();
+      const b = document.querySelector('button[role="combobox"]#tier-high-thinking')?.getBoundingClientRect();
+      if (!a || !b) return null;
+      return { sameRow: Math.abs(a.top - b.top) < 2, sideBySide: a.right <= b.left + 0.5 };
+    });
+    report(
+      'high tier model and thinking sit on the same row (side by side)',
+      !!rowLayout && rowLayout.sameRow && rowLayout.sideBySide,
+      JSON.stringify(rowLayout),
     );
 
     const saveCount = await page.locator('.sf-dialog-foot button', { hasText: 'Save' }).count();

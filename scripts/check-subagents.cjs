@@ -583,6 +583,8 @@ async function managerTests() {
   const diffCwdMs = Date.now() - parStart;
   report('different-cwd write nodes run in parallel', diffCwd.ok && diffCwdMs < 380, `${diffCwdMs}ms`);
 
+  const badModeSessions = childSessionRecords().length;
+  const badModeDirs = subagentDirs('parent-1').length;
   let badSpecErr = '';
   try {
     await manager.runWorkflow(parentId, {
@@ -592,7 +594,13 @@ async function managerTests() {
   } catch (e) {
     badSpecErr = String(e?.message ?? e);
   }
-  report('workflow rejects invalid node mode', /mode must be/.test(badSpecErr), badSpecErr);
+  report(
+    'workflow rejects invalid node mode without spawning or writing',
+    /mode must be/.test(badSpecErr) &&
+      childSessionRecords().length === badModeSessions &&
+      subagentDirs('parent-1').length === badModeDirs,
+    badSpecErr,
+  );
 
   console.log('write mode (hands)');
   appendChildRule({ match: 'wf write task', behavior: 'reply', reply: 'wrote things' });
@@ -738,6 +746,38 @@ async function managerTests() {
     auditResults.some((r) => r.result.includes('src/a.ts')) &&
       auditResults.some((r) => r.result.includes('src/b.ts')),
     JSON.stringify(auditResults.map((r) => r.result)),
+  );
+
+  console.log('tool result disk paths');
+  appendChildRule({ match: 'truncate probe', behavior: 'reply', reply: 'x'.repeat(6000) });
+  const truncCall = await wfDef.execute('trunc-1', {
+    spec: { name: 'truncate', nodes: [{ id: 'a', prompt: 'truncate probe' }] },
+  });
+  const truncText = truncCall?.content?.[0]?.text ?? '';
+  const truncMetas = readChildResults('parent-1');
+  const truncDirs = subagentDirs('parent-1');
+  const truncIdx = truncMetas.findIndex((r) => r.prompt === 'truncate probe');
+  const truncMeta = truncIdx >= 0 ? truncMetas[truncIdx] : null;
+  const truncPath = truncDirs[truncIdx]
+    ? path.join(SESSIONS_ROOT, '_subagents', 'parent-1', truncDirs[truncIdx], 'result.json')
+    : '';
+  const truncMarker = truncText.match(/\[truncated - full result: ([^\]]+)\]/);
+  report(
+    'oversized tool result text carries truncation marker',
+    truncText.includes('\n… [truncated - full result: ') && truncMarker !== null,
+    truncText.slice(-90),
+  );
+  report(
+    'truncation marker names the absolute result.json path',
+    truncMarker !== null && path.isAbsolute(truncMarker[1]) && truncMarker[1] === truncPath,
+    JSON.stringify([truncMarker?.[1], truncPath]),
+  );
+  report(
+    'full result persists on disk while tool text truncates',
+    truncMeta?.result === 'x'.repeat(6000) &&
+      truncText.includes('x'.repeat(4000)) &&
+      !truncText.includes('x'.repeat(5000)),
+    String(truncMeta?.result?.length),
   );
 
   let threw = '';

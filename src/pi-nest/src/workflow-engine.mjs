@@ -3,6 +3,7 @@ export const MAX_NODES = 32;
 export const MAX_FANOUT = 16;
 export const MAX_TASKS = 16;
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+export const TIERS = ['high', 'mid', 'low'];
 
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const REF_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
@@ -31,6 +32,9 @@ export function validateSpec(spec) {
         'spec.defaults is not supported: nodes inherit the session model and thinking level; set timeout per node',
     };
   }
+  if (spec.tier !== undefined && (typeof spec.tier !== 'string' || !TIERS.includes(spec.tier))) {
+    return { ok: false, error: `spec.tier must be one of ${TIERS.join('|')}` };
+  }
   const byId = new Map();
   for (const raw of spec.nodes) {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -42,6 +46,15 @@ export function validateSpec(spec) {
     if (byId.has(raw.id)) return { ok: false, error: `duplicate node id '${raw.id}'` };
     if (typeof raw.prompt !== 'string' || !raw.prompt.trim()) {
       return { ok: false, error: `node '${raw.id}' needs a non-empty prompt` };
+    }
+    if (raw.tier !== undefined && (typeof raw.tier !== 'string' || !TIERS.includes(raw.tier))) {
+      return { ok: false, error: `node '${raw.id}': tier must be one of ${TIERS.join('|')}` };
+    }
+    if (raw.tier !== undefined && (raw.model !== undefined || raw.thinking !== undefined)) {
+      return {
+        ok: false,
+        error: `node '${raw.id}': set either tier or model/thinking, not both (tier supplies the configured level)`,
+      };
     }
     const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model : null;
     if (model !== null && !model.includes('/')) {
@@ -96,7 +109,7 @@ export function validateSpec(spec) {
     if (forEach === raw.id) {
       return { ok: false, error: `node '${raw.id}' cannot forEach itself` };
     }
-    byId.set(raw.id, { raw, needs, forEach, model, thinking, timeout });
+    byId.set(raw.id, { raw, needs, forEach, model, thinking, tier: raw.tier ?? null, timeout });
   }
   for (const [id, { needs, forEach }] of byId) {
     for (const need of needs) {
@@ -138,12 +151,14 @@ export function validateSpec(spec) {
     normalized: {
       name,
       output,
-      nodes: [...byId.values()].map(({ raw, needs, forEach, model, thinking, timeout }) => ({
+      tier: spec.tier ?? null,
+      nodes: [...byId.values()].map(({ raw, needs, forEach, model, thinking, tier, timeout }) => ({
         id: raw.id,
         prompt: raw.prompt,
         needs,
         forEach,
         model,
+        tier,
         cwd: raw.cwd ?? null,
         role: raw.role ?? null,
         thinking,
@@ -154,6 +169,15 @@ export function validateSpec(spec) {
       })),
     },
   };
+}
+
+export function resolveTier(specTier, nodeTier, tiersGet) {
+  const wanted = nodeTier ?? specTier ?? null;
+  if (!wanted) return { tier: null };
+  if (!TIERS.includes(wanted)) return { error: `tier must be one of ${TIERS.join('|')}` };
+  const configured = tiersGet?.()?.[wanted] ?? null;
+  if (!configured) return { error: `tier '${wanted}' is not configured (set it in Model Configs)` };
+  return { tier: wanted, model: configured.model, thinking: configured.thinking };
 }
 
 function refsOf(prompt) {

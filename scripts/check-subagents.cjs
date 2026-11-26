@@ -997,6 +997,171 @@ async function managerTests() {
   manager.gc({ session: parentId });
   report('thinking test runs cleaned up', !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1')));
 
+  console.log('model tiers');
+  const engine = await import(pathToFileURL(path.join(NEST, 'workflow-engine.mjs')).href);
+  const tierFixture = () => ({
+    high: { model: 'stub/stub-pro', thinking: 'high' },
+    mid: null,
+    low: { model: 'stub/stub-flash', thinking: 'low' },
+  });
+  const vSpecTier = engine.validateSpec({
+    name: 'tiers',
+    tier: 'high',
+    nodes: [
+      { id: 'a', prompt: 'x', tier: 'low' },
+      { id: 'b', prompt: 'y' },
+    ],
+  });
+  report(
+    'spec.tier + node tier normalize into the spec',
+    vSpecTier.ok &&
+      vSpecTier.normalized.tier === 'high' &&
+      vSpecTier.normalized.nodes[0].tier === 'low' &&
+      vSpecTier.normalized.nodes[1].tier === null,
+    JSON.stringify([
+      vSpecTier.ok,
+      vSpecTier.normalized?.tier,
+      vSpecTier.normalized?.nodes?.map((n) => n.tier),
+    ]),
+  );
+  const vBadTier = engine.validateSpec({ tier: 'ultra', nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'unknown spec tier rejected',
+    !vBadTier.ok && vBadTier.error.includes('spec.tier must be one of'),
+    vBadTier.error,
+  );
+  const vBadNodeTier = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', tier: 'ultra' }] });
+  report(
+    'unknown node tier rejected',
+    !vBadNodeTier.ok && vBadNodeTier.error.includes("node 'a': tier must be one of"),
+    vBadNodeTier.error,
+  );
+  const vTierModel = engine.validateSpec({
+    nodes: [{ id: 'a', prompt: 'x', tier: 'high', model: 'stub/stub-pro' }],
+  });
+  report(
+    'node tier + model rejected',
+    !vTierModel.ok && vTierModel.error.includes('set either tier or model/thinking'),
+    vTierModel.error,
+  );
+  const vTierThink = engine.validateSpec({
+    nodes: [{ id: 'a', prompt: 'x', tier: 'high', thinking: 'low' }],
+  });
+  report(
+    'node tier + thinking rejected',
+    !vTierThink.ok && vTierThink.error.includes('set either tier or model/thinking'),
+    vTierThink.error,
+  );
+  report(
+    'resolveTier with no tier request inherits',
+    engine.resolveTier(null, null, tierFixture).tier === null,
+  );
+  report(
+    'resolveTier maps a configured tier to model+thinking',
+    engine.resolveTier('high', null, tierFixture).model === 'stub/stub-pro' &&
+      engine.resolveTier('high', null, tierFixture).thinking === 'high',
+  );
+  report(
+    'resolveTier node tier wins over spec tier',
+    engine.resolveTier('high', 'low', tierFixture).model === 'stub/stub-flash',
+  );
+  report(
+    'resolveTier rejects an unconfigured slot',
+    engine.resolveTier('mid', null, tierFixture).error ===
+      "tier 'mid' is not configured (set it in Model Configs)",
+    engine.resolveTier('mid', null, tierFixture).error,
+  );
+  report(
+    'resolveTier without a config source reports unconfigured',
+    engine.resolveTier(null, 'high', null).error ===
+      "tier 'high' is not configured (set it in Model Configs)",
+    engine.resolveTier(null, 'high', null).error,
+  );
+  report(
+    'resolveTier rejects unknown tier names',
+    engine.resolveTier('ultra', null, tierFixture).error.includes('tier must be one of'),
+    engine.resolveTier('ultra', null, tierFixture).error,
+  );
+  report(
+    'workflow description documents tier routing',
+    /spec\.tier or per-node tier/.test(wfDef.description) && wfDef.description.includes('Model Configs'),
+  );
+  report(
+    'workflow guidelines document tier routing',
+    wfDef.promptGuidelines.some((g) => /Quick model routing: spec\.tier or per-node tier/.test(g)),
+  );
+
+  const tierManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === parentId ? parentSession : null),
+    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
+    resolveTierConfig: tierFixture,
+  });
+  appendChildRule({ match: 'tier probe', behavior: 'reply', reply: 'tiered' });
+  const rTierSpec = await tierManager.runWorkflow(parentId, {
+    name: 'tier-spec',
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'tier probe' }],
+  });
+  report('workflow spec.tier runs the node', rTierSpec.ok, rTierSpec.error);
+  const tierSpecMeta = readChildResults('parent-1').find((r) => r.label === 'tier-spec:a');
+  report(
+    'spec.tier child runs the configured model+thinking and records tier',
+    tierSpecMeta?.modelApplied === 'stub/stub-pro' &&
+      tierSpecMeta?.thinkingApplied === 'high' &&
+      tierSpecMeta?.tier === 'high',
+    JSON.stringify([tierSpecMeta?.modelApplied, tierSpecMeta?.thinkingApplied, tierSpecMeta?.tier]),
+  );
+  const rTierNode = await tierManager.runWorkflow(parentId, {
+    name: 'tier-node',
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'tier probe', tier: 'low' }],
+  });
+  const tierNodeMeta = readChildResults('parent-1').find((r) => r.label === 'tier-node:a');
+  report(
+    'node tier overrides the workflow tier',
+    rTierNode.ok &&
+      tierNodeMeta?.modelApplied === 'stub/stub-flash' &&
+      tierNodeMeta?.thinkingApplied === 'low',
+    JSON.stringify([rTierNode.error, tierNodeMeta?.modelApplied, tierNodeMeta?.thinkingApplied]),
+  );
+  const rExplicit = await tierManager.runWorkflow(parentId, {
+    name: 'tier-explicit',
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'tier probe', model: 'stub/stub-mini', thinking: 'off' }],
+  });
+  const explicitMeta = readChildResults('parent-1').find((r) => r.label === 'tier-explicit:a');
+  report(
+    'explicit node model wins over the workflow tier',
+    rExplicit.ok &&
+      explicitMeta?.modelApplied === 'stub/stub-mini' &&
+      explicitMeta?.thinkingApplied === 'off' &&
+      explicitMeta?.tier === null,
+    JSON.stringify([rExplicit.error, explicitMeta?.modelApplied, explicitMeta?.tier]),
+  );
+  const rUnset = await tierManager.runWorkflow(parentId, {
+    name: 'tier-unset',
+    tier: 'mid',
+    nodes: [{ id: 'a', prompt: 'never runs' }],
+  });
+  report(
+    'unconfigured tier fails the workflow loudly',
+    !rUnset.ok && rUnset.error.includes("tier 'mid' is not configured"),
+    rUnset.error,
+  );
+  const rNoConfig = await manager.runWorkflow(parentId, {
+    name: 'tier-noconfig',
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'never runs' }],
+  });
+  report(
+    'workflow tier without a config source fails loudly',
+    !rNoConfig.ok && rNoConfig.error.includes("tier 'high' is not configured"),
+    rNoConfig.error,
+  );
+  tierManager.gc({ session: parentId });
+  report('tier test runs cleaned up', !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1')));
+
   console.log('provider error surfacing');
   appendChildRule({
     match: 'provider dies',

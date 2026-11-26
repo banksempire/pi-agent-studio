@@ -74,6 +74,7 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
     getSession: (id) => registry.liveSession(id),
     limits: schedulerLimits,
     governor,
+    resolveTierConfig: () => modelTiers.get(),
   });
   swarm = createSwarmManager({
     sessionsRoot: SESSIONS_ROOT,

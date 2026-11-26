@@ -355,8 +355,8 @@ function deepEqual(a, b) {
       return (t?.textContent ?? '').trim();
     });
     report(
-      "Config opens a 'Model Tiers' dialog",
-      dialogTitle.includes('Model Tiers'),
+      "Config opens a 'Model Configs' dialog",
+      dialogTitle.includes('Model Configs'),
       `title="${dialogTitle}"`,
     );
 

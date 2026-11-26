@@ -178,7 +178,7 @@ const tierDoc = computed((): PopupDocument => {
     };
   });
   return {
-    title: 'Model Tiers',
+    title: 'Model Configs',
     h1: [
       {
         id: 'model-tiers',

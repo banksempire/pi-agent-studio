@@ -135,6 +135,30 @@ export async function setSessionModel(file: string, model: string, thinkLevel: s
   return j.notice ?? '';
 }
 
+export interface ModelTier {
+  model: string;
+  thinking: string;
+}
+
+export interface ModelTierMap {
+  high: ModelTier | null;
+  mid: ModelTier | null;
+  low: ModelTier | null;
+}
+
+export async function loadModelTiers(): Promise<ModelTierMap> {
+  const j = await api<{ tiers: ModelTierMap }>('/api/model-tiers');
+  return j.tiers;
+}
+
+export async function saveModelTiers(tiers: ModelTierMap): Promise<void> {
+  await api<{ tiers: ModelTierMap }>('/api/model-tiers', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tiers }),
+  });
+}
+
 export function setCachedModel(file: string, model: ModelInfo, thinkLevel: string): void {
   const hit = sessionCache.get(file);
   if (hit) {

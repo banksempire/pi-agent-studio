@@ -16,6 +16,7 @@ import { compatToolCallView, compatToolName, configureSessionPaths } from '../..
 import { createSubagentManager, SUBAGENTS_DIRNAME } from '../../pi-nest/src/subagents.mjs';
 import { normalizeJobInput, payloadFromInput, validateJob } from './job-input.mjs';
 import { createMessageQueue, normalizeAttachments } from './message-queue.mjs';
+import { createModelTiersStore } from './model-tiers.mjs';
 import { createPeakHoursStore } from './peak-hours.mjs';
 import { flagOrEnv } from './service-args.mjs';
 import { createSessionStates } from './session-states.mjs';
@@ -44,6 +45,8 @@ const PEAK_HOURS_PATH =
   process.env.PI_STUDIO_PEAK_HOURS_PATH ?? path.join(path.dirname(DB_PATH), 'peak-hours.json');
 const WORKSPACES_PATH =
   process.env.PI_STUDIO_WORKSPACES_PATH ?? path.join(path.dirname(DB_PATH), 'workspaces.json');
+const MODEL_TIERS_PATH =
+  process.env.PI_STUDIO_MODEL_TIERS_PATH ?? path.join(path.dirname(DB_PATH), 'model-tiers.json');
 const RESUME_MODE =
   (process.env.PI_STUDIO_RESUME ?? 'on') === 'off' ? 'skip' : (process.env.PI_STUDIO_RESUME_MODE ?? 'nudge');
 
@@ -962,6 +965,7 @@ sessionStates.load();
 
 const peakHours = createPeakHoursStore({ persistPath: PEAK_HOURS_PATH });
 const workspaces = createWorkspaceStore({ persistPath: WORKSPACES_PATH });
+const modelTiers = createModelTiersStore({ persistPath: MODEL_TIERS_PATH });
 
 async function lastUserTurn(file) {
   const content = await readFile(file, 'utf8').catch(() => null);
@@ -1741,6 +1745,29 @@ const server = createServer(async (req, res) => {
         sendJson(res, r.ok ? 200 : 400, r);
       } catch (e) {
         sendJson(res, 400, { ok: false, error: String(e?.message ?? e) });
+      }
+      return;
+    }
+
+    if (p === '/api/model-tiers' && req.method === 'GET') {
+      try {
+        sendJson(res, 200, { tiers: modelTiers.get() });
+      } catch (e) {
+        sendJson(res, 500, { error: String(e?.message ?? e) });
+      }
+      return;
+    }
+
+    if (p === '/api/model-tiers' && req.method === 'PUT') {
+      const body = await readBody(req);
+      try {
+        const r = await client.getModels({ file: '' });
+        if (!r.ok) return sendJson(res, 400, { error: r.error || 'Model catalog unavailable' });
+        const result = modelTiers.set(body, r.models ?? []);
+        if (result.error) return sendJson(res, 400, { error: result.error });
+        sendJson(res, 200, { tiers: result.tiers });
+      } catch (e) {
+        sendJson(res, 500, { error: String(e?.message ?? e) });
       }
       return;
     }

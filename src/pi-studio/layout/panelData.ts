@@ -8,17 +8,19 @@ import type {
   PanelTableRow,
   TreeNode,
 } from '@sf/types/panel';
-import type { PopupField, PopupValues } from '@sf/types/popup';
+import type { PopupField, PopupValue, PopupValues } from '@sf/types/popup';
 import { computed, reactive, ref, watch } from 'vue';
 import { requestConfirm } from '../confirm';
 import { cronToPattern, describeCron } from '../cronInfo';
 import { fmtTime as fmtJobTime, fmtRelative } from '../jobText';
-import type { ModelCatalogView, ModelInfo } from '../modelInfo';
+import type { ModelCatalogView, ModelInfo, ModelTierMap } from '../modelInfo';
 import {
   cachedModelMatches,
   loadModelCatalog,
+  loadModelTiers,
   loadSessionModels,
   modelMenuItems,
+  saveModelTiers,
   setCachedModel,
   setDefaultModel,
   setSessionModel,
@@ -898,6 +900,74 @@ async function confirmRename() {
   if (s && name && name !== s.title) await store.renameSession(id, name);
 }
 
+const TIER_KEYS = ['high', 'mid', 'low'] as const;
+
+const tierDialog = reactive<{
+  open: boolean;
+  busy: boolean;
+  error: string;
+  models: ModelInfo[];
+  values: PopupValues;
+}>({ open: false, busy: false, error: '', models: [], values: {} });
+
+function tierStringValue(v: PopupValue): string {
+  return typeof v === 'string' ? v : '';
+}
+
+async function openTierConfig() {
+  tierDialog.error = '';
+  let models: ModelInfo[] = [];
+  try {
+    models = (await loadModelCatalog()).models;
+  } catch (e) {
+    if (!(e instanceof TypeError)) tierDialog.error = String((e as Error)?.message ?? e);
+  }
+  let tiers: ModelTierMap | null = null;
+  try {
+    tiers = await loadModelTiers();
+  } catch (e) {
+    if (!(e instanceof TypeError)) tierDialog.error = String((e as Error)?.message ?? e);
+  }
+  const values: PopupValues = {};
+  for (const t of TIER_KEYS) {
+    values[`${t}-model`] = tiers?.[t]?.model ?? '';
+    values[`${t}-thinking`] = tiers?.[t]?.thinking ?? '';
+  }
+  tierDialog.models = models;
+  tierDialog.values = values;
+  tierDialog.open = true;
+}
+
+function setTierValues(next: PopupValues) {
+  const values: PopupValues = { ...next };
+  for (const t of TIER_KEYS) {
+    const modelKey = `${t}-model`;
+    if (tierStringValue(values[modelKey]) !== tierStringValue(tierDialog.values[modelKey])) {
+      values[`${t}-thinking`] = '';
+    }
+  }
+  tierDialog.values = values;
+}
+
+async function saveTiers() {
+  if (tierDialog.busy) return;
+  const tiers: ModelTierMap = { high: null, mid: null, low: null };
+  for (const t of TIER_KEYS) {
+    const model = tierStringValue(tierDialog.values[`${t}-model`]).trim();
+    if (model) tiers[t] = { model, thinking: tierStringValue(tierDialog.values[`${t}-thinking`]) };
+  }
+  tierDialog.busy = true;
+  tierDialog.error = '';
+  try {
+    await saveModelTiers(tiers);
+    tierDialog.open = false;
+  } catch (e) {
+    if (!(e instanceof TypeError)) tierDialog.error = String((e as Error)?.message ?? e);
+  } finally {
+    tierDialog.busy = false;
+  }
+}
+
 export function handlePanelAction(action: string | undefined, payload: unknown): void {
   const p = (payload ?? {}) as {
     gesture?: string;
@@ -976,6 +1046,9 @@ export function handlePanelAction(action: string | undefined, payload: unknown):
     case 'peak-add':
       openPeakAdd();
       break;
+    case 'open-tier-config':
+      void openTierConfig();
+      break;
     case 'peak-row':
       if (p.gesture === 'switch') void togglePeakEntry(p.id ?? '');
       else if (p.gesture === 'button' && p.button === 'edit') openPeakEdit(p.id ?? '');
@@ -996,6 +1069,7 @@ if (typeof window !== 'undefined') {
       wasMobile = isMobile;
       closePeakDialog();
       renameDialog.open = false;
+      tierDialog.open = false;
     }
   });
 }
@@ -1008,6 +1082,9 @@ export function usePanelDialogs() {
     onPeakSaved,
     confirmRename,
     peakModelKey,
+    tierDialog,
+    setTierValues,
+    saveTiers,
   };
 }
 

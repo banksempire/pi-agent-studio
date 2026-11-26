@@ -2,7 +2,7 @@
 import PopupDialog from '@sf/components/PopupDialog.vue';
 import Framework, { type FrameworkAction } from '@sf/Framework.vue';
 import { registerUtilityMenu } from '@sf/registry';
-import type { PopupDocument, PopupValues } from '@sf/types/popup';
+import type { PopupDocument, PopupField, PopupOption, PopupOptionGroup, PopupValues } from '@sf/types/popup';
 import { computed, nextTick, ref, watch } from 'vue';
 import PeakHoursDialog from '../components/PeakHoursDialog.vue';
 import '../workspaceStorage';
@@ -108,6 +108,80 @@ const renameDoc = computed(
 
 const confirmDoc = computed(() => confirmDocument());
 
+const TIER_KEYS = ['high', 'mid', 'low'] as const;
+
+const TIER_LABELS: Record<(typeof TIER_KEYS)[number], string> = {
+  high: 'High',
+  mid: 'Mid',
+  low: 'Low',
+};
+
+const tierValues = computed({
+  get: (): PopupValues => dialogs.tierDialog.values,
+  set: (next) => dialogs.setTierValues(next),
+});
+
+const tierDoc = computed((): PopupDocument => {
+  const groups: PopupOptionGroup[] = [];
+  for (const m of dialogs.tierDialog.models) {
+    let g = groups.find((x) => x.group === m.provider);
+    if (!g) {
+      g = { group: m.provider, options: [] };
+      groups.push(g);
+    }
+    g.options.push({ value: `${m.provider}/${m.id}`, label: m.name || m.id });
+  }
+  const modelOptions: PopupOptionGroup[] = [
+    { group: 'Inherit', options: [{ value: '', label: '(inherit session)' }] },
+    ...groups,
+  ];
+  const fields: PopupField[] = [];
+  for (const t of TIER_KEYS) {
+    const model = String(dialogs.tierDialog.values[`${t}-model`] ?? '');
+    const entry = dialogs.tierDialog.models.find((m) => `${m.provider}/${m.id}` === model);
+    const thinkingOptions: PopupOption[] = [{ value: '', label: '(inherit session)' }];
+    for (const l of entry?.thinkingLevels ?? []) thinkingOptions.push({ value: l, label: l });
+    fields.push({
+      key: `${t}-model`,
+      type: 'select',
+      label: `${TIER_LABELS[t]} tier model`,
+      id: `tier-${t}-model`,
+      options: modelOptions,
+      blankLabel: '(inherit session)',
+      hint: t === 'high' && dialogs.tierDialog.error ? dialogs.tierDialog.error : undefined,
+      hintTone: t === 'high' && dialogs.tierDialog.error ? 'error' : undefined,
+    });
+    fields.push({
+      key: `${t}-thinking`,
+      type: 'select',
+      label: `${TIER_LABELS[t]} tier thinking`,
+      id: `tier-${t}-thinking`,
+      options: thinkingOptions,
+      blankLabel: '(inherit session)',
+    });
+  }
+  return {
+    title: 'Model Tiers',
+    h1: [
+      {
+        id: 'model-tiers',
+        title: 'Model Tiers',
+        h2: [{ title: 'Tiers', fields }],
+      },
+    ],
+    actions: [
+      { id: 'cancel', label: 'Cancel', close: true, disabled: dialogs.tierDialog.busy },
+      {
+        id: 'save',
+        label: dialogs.tierDialog.busy ? 'Saving…' : 'Save',
+        tone: 'accent',
+        disabled: dialogs.tierDialog.busy,
+        close: false,
+      },
+    ],
+  };
+});
+
 const aboutOpen = ref(false);
 const aboutDoc = computed<PopupDocument>(() => ({
   title: 'About pi-agent-studio',
@@ -158,6 +232,16 @@ watch(
         v-model:values="renameValues"
         :doc="renameDoc"
         @action="(id) => (id === 'save' ? dialogs.confirmRename() : undefined)"
+      />
+
+      <PopupDialog
+        v-model:open="dialogs.tierDialog.open"
+        v-model:values="tierValues"
+        :doc="tierDoc"
+        wide
+        :busy="dialogs.tierDialog.busy"
+        :disable-close="dialogs.tierDialog.busy"
+        @action="(id) => (id === 'save' ? dialogs.saveTiers() : undefined)"
       />
 
       <PopupDialog

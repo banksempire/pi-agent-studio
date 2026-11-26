@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import SvgIcon from '@sf/components/SvgIcon.vue';
 import { useTabResources } from '@sf/composables/tabResources';
-import { kIsMobile } from '@sf/composables/useWorkspace';
+import { kIsMobile, kWorkspace, type WorkspaceContext } from '@sf/composables/useWorkspace';
 import type { Ref } from 'vue';
 import { computed, inject, onMounted, ref, watch } from 'vue';
 import type { ModelCatalogView, ModelInfo } from '../modelInfo';
@@ -12,6 +12,11 @@ const store = useChatStore();
 
 const injectedMobile = inject<Ref<boolean> | null>(kIsMobile, null);
 const isMobile = computed(() => injectedMobile?.value ?? false);
+const ws = inject<WorkspaceContext | null>(kWorkspace, null);
+
+function openTierConfig() {
+  ws?.emitAppAction({ source: 'panel', action: 'open-tier-config' });
+}
 
 const catalog = ref<ModelCatalogView | null>(null);
 const busy = ref(false);
@@ -141,6 +146,13 @@ const totalCount = computed(() => {
         placeholder="Filter models…"
       >
       <span class="model-catalog-count">{{ totalCount }} models</span>
+      <button
+        class="model-catalog-config"
+        data-testid="model-catalog-config"
+        @click="openTierConfig"
+      >
+        Config
+      </button>
       <button class="model-catalog-refresh" :disabled="busy" @click="refresh">
         {{ busy ? 'Refreshing…' : 'Refresh' }}
       </button>
@@ -199,6 +211,7 @@ const totalCount = computed(() => {
 
 .model-catalog-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
@@ -230,6 +243,16 @@ const totalCount = computed(() => {
   margin-right: auto;
 }
 
+.model-catalog-config {
+  background: transparent;
+  border: 1px solid var(--sf-border);
+  border-radius: 4px;
+  color: var(--sf-text);
+  font-size: 16px;
+  padding: 5px 14px;
+  cursor: pointer;
+}
+
 .model-catalog-refresh {
   background: var(--sf-accent);
   border: 1px solid var(--sf-accent);
@@ -246,6 +269,10 @@ const totalCount = computed(() => {
 }
 
 @media (hover: hover) {
+  .model-catalog-config:hover {
+    box-shadow: inset 0 0 0 999px var(--sf-hover-overlay);
+  }
+
   .model-catalog-refresh:not(:disabled):hover {
     box-shadow: inset 0 0 0 999px var(--sf-hover-overlay);
     color: var(--sf-text-on-accent);

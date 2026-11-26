@@ -40,12 +40,14 @@ export const SUBAGENT_CONTRACT = [
   'You are a focused sub-agent spawned by a coordinator.',
   'Your final message is the only thing the coordinator receives - end with a concise, self-contained answer.',
   'You are read-only: gather and report; do not attempt changes.',
+  'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
   'Do not spawn further agents. Do not prefix shell paths with cd - work from your current directory.',
 ].join(' ');
 
 export const SUBAGENT_CONTRACT_WRITE = [
   'You are a hands-on sub-agent spawned by a coordinator to do coding work.',
   'Work only inside your current directory.',
+  'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
   'Never git commit, git push, or create branches or worktrees - the coordinator owns version control.',
   'Run the checks relevant to your change before finishing.',
   'Your final message is the only thing the coordinator receives - end with a structured summary:',

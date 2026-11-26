@@ -570,6 +570,11 @@ async function managerTests() {
       (s) => typeof s.contract === 'string' && s.contract.includes('You are read-only'),
     ),
   );
+  report(
+    'child contracts carry the read-cap partial-read warning',
+    childSessionRecords().some((s) => s.contract?.includes('you have only part of the file')) &&
+      writeRec?.contract?.includes('you have only part of the file'),
+  );
   const writeMeta = readChildResults('parent-1').find((r) => r.prompt === 'implement the widget');
   report(
     'result.json records mode + branch',

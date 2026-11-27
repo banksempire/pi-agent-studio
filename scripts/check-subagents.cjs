@@ -267,6 +267,58 @@ async function engineTests() {
     engine.interpolatePrompt('{{zz}}', results) === '[no result from zz]',
   );
   report('applyItem', engine.applyItem('audit {{item}} now', 'f.ts') === 'audit f.ts now');
+  const refBlockText = engine.interpolatePrompt(
+    'see {{a}}',
+    new Map([['a', { status: 'completed', text: 'RESULT-A' }]]),
+    new Map([['a', 41]]),
+  );
+  report(
+    'interpolation with post ids inlines the compact reference block',
+    refBlockText === "see [forum post #41 — node 'a' completed — preview: RESULT-A]",
+    refBlockText,
+  );
+  const previewBlockText = engine.interpolatePrompt(
+    '{{a}}',
+    new Map([['a', { status: 'failed', text: 'x'.repeat(600) }]]),
+    new Map([['a', 42]]),
+  );
+  report(
+    'reference block previews truncate near 500 chars with ellipsis',
+    previewBlockText.startsWith("[forum post #42 — node 'a' failed — preview: ") &&
+      previewBlockText.endsWith('…]') &&
+      previewBlockText.length < 560,
+    String(previewBlockText.length),
+  );
+  const vThread = engine.validateSpec({ thread: 41, nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'spec.thread positive integer normalizes',
+    vThread.ok && vThread.normalized.thread === 41,
+    vThread.error ?? JSON.stringify(vThread.normalized?.thread),
+  );
+  const vThreadStr = engine.validateSpec({ thread: '41', nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'spec.thread numeric string accepted',
+    vThreadStr.ok && vThreadStr.normalized.thread === 41,
+    vThreadStr.error ?? '',
+  );
+  const vThreadBad = engine.validateSpec({ thread: 'abc', nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'spec.thread non-integer rejected',
+    !vThreadBad.ok && vThreadBad.error.includes('positive integer'),
+    vThreadBad.error ?? 'accepted',
+  );
+  const vThreadZero = engine.validateSpec({ thread: 0, nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'spec.thread zero rejected',
+    !vThreadZero.ok && vThreadZero.error.includes('positive integer'),
+    vThreadZero.error ?? 'accepted',
+  );
+  const vThreadAbsent = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'spec.thread absent normalizes to null',
+    vThreadAbsent.ok && vThreadAbsent.normalized.thread === null,
+    JSON.stringify(vThreadAbsent.normalized?.thread),
+  );
 
   const { finalAnswerFromTurns } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
   const fa = finalAnswerFromTurns([
@@ -1570,6 +1622,123 @@ async function managerTests() {
     'sweep on a root without pidfiles is a no-op',
     (await sweepRunServices(path.join(TMP, 'nothing-here'))).killed.length === 0,
   );
+
+  console.log('run threads (forum store)');
+  const { createForumStore } = await import(pathToFileURL(path.join(NEST, 'forum-store.mjs')).href);
+  const forumDir = path.join(TMP, 'forum');
+  const prevGitFlag = process.env.FORUM_GIT;
+  process.env.FORUM_GIT = '0';
+  let threadManager = null;
+  let noTierManager = null;
+  try {
+    const forumStore = createForumStore({ dir: forumDir });
+    threadManager = createSubagentManager({
+      sessionsRoot: SESSIONS_ROOT,
+      getSession: (id) => (id === parentId ? parentSession : null),
+      limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
+      resolveTierConfig: tierFixture,
+      forumStore,
+    });
+    appendChildRule({ match: 'thread probe', behavior: 'reply', reply: 'thread node done' });
+    appendChildRule({
+      match: 'run summarizer',
+      behavior: 'reply',
+      reply: 'run summary: all nodes completed, zero open questions, zero blockers',
+    });
+    const threaded = await threadManager.runWorkflow(parentId, {
+      name: 'threaded',
+      tier: 'high',
+      nodes: [
+        { id: 'scan', prompt: 'thread probe scan' },
+        { id: 'audit', needs: ['scan'], prompt: 'audit {{scan}} now' },
+      ],
+    });
+    report(
+      'threaded workflow returns thread + post map + summary',
+      threaded.ok &&
+        Number.isInteger(threaded.thread) &&
+        Number.isInteger(threaded.posts.scan) &&
+        Number.isInteger(threaded.posts.audit) &&
+        threaded.summary.includes('run summary'),
+      JSON.stringify([threaded.ok, threaded.error, threaded.thread, threaded.posts]),
+    );
+    const threadRead = await forumStore.runThread(threaded.thread);
+    const kinds = threadRead.entries.map((e) => e.kind);
+    report(
+      'run thread holds plan root + roster/prompt per child + per-node results + summary',
+      threadRead.root.kind === 'plan' &&
+        kinds.filter((k) => k === 'roster').length === 3 &&
+        kinds.filter((k) => k === 'prompt').length === 3 &&
+        kinds.filter((k) => k === 'result').length === 2 &&
+        kinds.filter((k) => k === 'summary').length === 1,
+      JSON.stringify(kinds),
+    );
+    report(
+      'run thread archived after the summary post',
+      threadRead.archived === true &&
+        fs.existsSync(path.join(forumDir, 'runs', 'archive', `run-${threaded.thread}.jsonl`)),
+      threadRead.slug,
+    );
+    report(
+      'summarizer child spawned under the tier fixture and completed',
+      readChildResults('parent-1').some((r) => r.label === 'threaded:summarizer' && r.status === 'completed'),
+      JSON.stringify(readChildResults('parent-1').map((r) => [r.label, r.status])),
+    );
+    const summaryEntry = threadRead.entries.find((e) => e.kind === 'summary');
+    report(
+      'summarizer output posted as the summary entry',
+      typeof summaryEntry?.body === 'string' &&
+        summaryEntry.body.includes('all nodes completed') &&
+        summaryEntry.body.includes('zero blockers'),
+      String(summaryEntry?.body ?? '').slice(0, 80),
+    );
+    const auditPrompt = childPrompts().find(
+      (p) => p.message.includes("node 'scan' completed — preview:") && p.message.includes('Upstream posts'),
+    );
+    report(
+      'child prompt carries reference block + upstream manifest with post ids',
+      Boolean(auditPrompt) &&
+        auditPrompt.message.includes('forum post #') &&
+        auditPrompt.message.includes('forum-read'),
+      (auditPrompt?.message ?? '').slice(0, 120),
+    );
+    noTierManager = createSubagentManager({
+      sessionsRoot: SESSIONS_ROOT,
+      getSession: (id) => (id === parentId ? parentSession : null),
+      limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
+      forumStore,
+    });
+    appendChildRule({ match: 'thread probe plain', behavior: 'reply', reply: 'plain node done' });
+    const skipped = await noTierManager.runWorkflow(parentId, {
+      name: 'plainthread',
+      nodes: [{ id: 'a', prompt: 'thread probe plain' }],
+    });
+    report(
+      'summarizer skipped gracefully without a tier fixture',
+      skipped.ok &&
+        skipped.summary === '' &&
+        !readChildResults('parent-1').some((r) => r.label === 'plainthread:summarizer'),
+      JSON.stringify([skipped.ok, skipped.error]),
+    );
+    const skippedThread = await forumStore.runThread(skipped.thread);
+    report(
+      'skipped-summarizer run still journals results and archives without a summary entry',
+      skippedThread.archived === true &&
+        skippedThread.entries.some((e) => e.kind === 'result') &&
+        !skippedThread.entries.some((e) => e.kind === 'summary'),
+      JSON.stringify(skippedThread.entries.map((e) => e.kind)),
+    );
+    report(
+      'degraded manager returns null thread with empty posts/summary',
+      par.thread === null && Object.keys(par.posts ?? {}).length === 0 && par.summary === '',
+      JSON.stringify([par.thread, par.posts, par.summary]),
+    );
+  } finally {
+    if (prevGitFlag === undefined) delete process.env.FORUM_GIT;
+    else process.env.FORUM_GIT = prevGitFlag;
+    threadManager?.gc({ session: parentId });
+    noTierManager?.gc({ session: parentId });
+  }
 
   return { manager, parentId };
 }

@@ -7,6 +7,7 @@ import { sweepRunServices } from './teardown.mjs';
 import {
   applyItem,
   interpolatePrompt,
+  previewOf,
   resolveTier,
   splitForEachEntries,
   validateSpec,
@@ -171,6 +172,7 @@ export function createSubagentManager({
   limits = {},
   governor: sharedGovernor = null,
   resolveTierConfig = null,
+  forumStore = null,
 } = {}) {
   const governor = sharedGovernor ?? new SlotGovernor(limits);
   const runs = new Map();
@@ -264,6 +266,153 @@ export function createSubagentManager({
 
   function transcriptPathFor(run) {
     return path.join(baseDir(run.parent), run.id, 'transcript.jsonl');
+  }
+
+  async function forumOp(op, what) {
+    try {
+      return await op();
+    } catch (e) {
+      console.error(`[subagents] forum ${what} failed:`, e?.message ?? e);
+      return null;
+    }
+  }
+
+  function rosterBodyOf(run) {
+    const lines = [`handle: ${run.forumHandle}`, `node: ${run.nodeId}`];
+    if (run.item != null) lines.push(`item: ${run.item}`);
+    if (run.modelApplied) lines.push(`model: ${run.modelApplied}`);
+    if (run.thinkingApplied) lines.push(`thinking: ${run.thinkingApplied}`);
+    lines.push(`mode: ${run.mode}`);
+    if (run.cwd) lines.push(`cwd: ${run.cwd}`);
+    return lines.join('\n');
+  }
+
+  function promptBodyOf(run) {
+    const contract = run.mode === 'write' ? SUBAGENT_CONTRACT_WRITE : SUBAGENT_CONTRACT;
+    return [`role: ${run.role ?? '-'}`, `contract: ${contract}`, '', run.prompt].join('\n');
+  }
+
+  async function journalChildPosts(run, itemIndex) {
+    if (run.forumThread == null) return;
+    const roster = await forumOp(
+      () =>
+        forumStore.runPost({
+          run: run.forumThread,
+          kind: 'roster',
+          title: run.forumHandle,
+          body: rosterBodyOf(run),
+          authorInfo: {
+            role: 'engine',
+            node: run.nodeId,
+            ...(itemIndex != null ? { item: String(itemIndex) } : {}),
+            ...(run.modelApplied ? { model: run.modelApplied } : {}),
+          },
+        }),
+      'roster post',
+    );
+    const promptEntry = await forumOp(
+      () =>
+        forumStore.runPost({
+          run: run.forumThread,
+          kind: 'prompt',
+          title: run.forumHandle,
+          body: promptBodyOf(run),
+          authorInfo: { role: 'engine', node: run.nodeId, session: run.id },
+        }),
+      'prompt post',
+    );
+    if (roster) run.forumPosts.roster = roster.id;
+    if (promptEntry) run.forumPosts.prompt = promptEntry.id;
+  }
+
+  async function resolveThreadRoot(parentAgentId, norm, spec) {
+    if (norm.thread != null) {
+      const t = await forumStore.runThread(norm.thread);
+      return t.root.id;
+    }
+    const root = await forumStore.startRun({
+      title: norm.name,
+      body: `${norm.name}\n${JSON.stringify(spec, null, 2)}`,
+      authorInfo: { role: 'engine', session: parentAgentId },
+    });
+    return root.id;
+  }
+
+  function resultPostBodyOf(node, list, r) {
+    if (!r) return 'skipped: node never launched';
+    if (list.length > 1) {
+      return list
+        .map((run, i) => {
+          const body = run.status === 'completed' ? (run.result ?? '') : `${run.status}: ${run.error ?? ''}`;
+          return `## item ${i + 1}: ${run.item ?? ''}\n${body}`;
+        })
+        .join('\n\n');
+    }
+    if (r.status === 'completed') return r.text || `(node ${node.id} completed with empty output)`;
+    return `${r.status}: ${r.error ?? ''}`;
+  }
+
+  async function runSummarizer(parentAgentId, parent, norm, threadId, onUpdate) {
+    const tiered = resolveTier(null, 'low', resolveTierConfig);
+    if (tiered.error) return '';
+    const resolved = resolveModelAndThinking(parent, tiered.model, tiered.thinking);
+    if (resolved.error) return '';
+    const run = {
+      id: `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
+      parent: parentAgentId,
+      kind: 'workflow',
+      label: `${norm.name}:summarizer`,
+      role: null,
+      prompt: [
+        `You are the run summarizer for workflow '${norm.name}'.`,
+        `Read the run thread with the forum-read tool (show post id ${threadId}) - it holds the plan root, roster, prompt, result, and note entries.`,
+        'Produce the run summary: per-node status, failures, counts of open question/blocker/friction notes posted in the thread, key outcomes.',
+        'Your final message is posted verbatim as the summary entry of the thread - end with the summary text itself.',
+      ].join(' '),
+      model: tiered.model ?? null,
+      tier: 'low',
+      modelApplied: resolved.model ? modelKeyOf(resolved.model).model : null,
+      thinking: tiered.thinking ?? null,
+      thinkingApplied: resolved.thinking?.level ?? null,
+      cwd: null,
+      mode: 'read',
+      branch: null,
+      timeoutSec: 300,
+      timeoutMs: null,
+      timedOut: false,
+      errorDetail: null,
+      nodeId: 'summarizer',
+      forumThread: threadId,
+      forumHandle: 'summarizer',
+      forumPosts: {},
+      item: null,
+      status: 'queued',
+      result: '',
+      error: '',
+      startedAt: null,
+      finishedAt: null,
+    };
+    await journalChildPosts(run, null);
+    await runOne(run, {
+      parentSession: parent,
+      modelRuntime: parent.modelRuntime,
+      model: resolved.model,
+      thinkingLevel: resolved.thinking?.level ?? undefined,
+      onUpdate,
+    });
+    if (run.status !== 'completed' || !run.result) return '';
+    await forumOp(
+      () =>
+        forumStore.runPost({
+          run: threadId,
+          kind: 'summary',
+          title: `${norm.name}: summary`,
+          body: run.result,
+          authorInfo: { role: 'engine', node: 'summarizer' },
+        }),
+      'summary post',
+    );
+    return run.result;
   }
 
   function childSession(run, parentSession, modelRuntime, model, thinkingLevel) {
@@ -439,6 +588,9 @@ export function createSubagentManager({
             cwd: run.cwd ?? null,
             mode: run.mode ?? 'read',
             branch: run.branch ?? null,
+            forumThread: run.forumThread ?? null,
+            forumHandle: run.forumHandle ?? null,
+            forumPosts: run.forumPosts ?? null,
             timeoutSec: run.timeoutSec ?? null,
             timeoutMs: run.timeoutMs ?? null,
             timedOut: !!run.timedOut,
@@ -475,6 +627,41 @@ export function createSubagentManager({
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort);
     }
+    let threadId = null;
+    if (forumStore) threadId = await resolveThreadRoot(parentAgentId, norm, spec);
+    const postIds = new Map();
+    const postedNodes = new Set();
+    const postResultEntry = async (nodeId) => {
+      postedNodes.add(nodeId);
+      const r = results.get(nodeId);
+      const created = await forumOp(
+        () =>
+          forumStore.runPost({
+            run: threadId,
+            kind: 'result',
+            title: `${nodeId}: ${r?.status ?? 'skipped'}`,
+            body: resultPostBodyOf(byId.get(nodeId), instances.get(nodeId) ?? [], r),
+            authorInfo: { role: 'engine', node: nodeId },
+          }),
+        'result post',
+      );
+      if (created) postIds.set(nodeId, created.id);
+    };
+    const upstreamSection = (node) => {
+      if (node.needs.length === 0) return '';
+      const lines = ['Upstream posts (fetch full text with the forum-read tool, show post id):'];
+      for (const need of node.needs) {
+        const postId = postIds.get(need);
+        const r = results.get(need);
+        if (postId == null || !r) continue;
+        lines.push(
+          `- post #${postId} — node '${need}' (node:${need}) ${r.status} — preview: ${previewOf(r.text)}`,
+        );
+      }
+      if (lines.length === 1) return '';
+      lines.push('Previews truncate: fetch a post full text with forum-read before relying on it.');
+      return lines.join('\n');
+    };
     try {
       for (const wave of waves) {
         const jobs = [];
@@ -498,15 +685,16 @@ export function createSubagentManager({
           }
           const model = resolved.model;
           const thinking = resolved.thinking;
-          const launch = (suffix, item) => {
-            const prompt = applyItem(interpolatePrompt(node.prompt, results), item ?? '');
+          const launch = async (suffix, item, itemIndex) => {
+            const prompt = applyItem(interpolatePrompt(node.prompt, results, postIds), item ?? '');
+            const manifest = threadId != null ? upstreamSection(node) : '';
             const run = {
               id: `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
               parent: parentAgentId,
               kind: 'workflow',
               label: `${norm.name}:${nodeId}${suffix}`,
               role: node.role ?? null,
-              prompt,
+              prompt: manifest ? `${prompt}\n\n${manifest}` : prompt,
               model: wantedModel ?? null,
               tier: tiered.tier ?? null,
               modelApplied: model ? modelKeyOf(model).model : null,
@@ -520,12 +708,17 @@ export function createSubagentManager({
               timedOut: false,
               errorDetail: null,
               nodeId,
+              forumThread: threadId,
+              forumHandle: `node:${nodeId}${suffix}`,
+              forumPosts: threadId != null ? {} : null,
+              item: item ?? null,
               status: 'queued',
               result: '',
               error: '',
               startedAt: null,
               finishedAt: null,
             };
+            await journalChildPosts(run, itemIndex);
             const done = runOne(run, {
               parentSession: parent,
               modelRuntime: parent.modelRuntime,
@@ -550,9 +743,9 @@ export function createSubagentManager({
               });
               continue;
             }
-            for (const [i, item] of items.entries()) launch(`#${i + 1}`, item);
+            for (const [i, item] of items.entries()) await launch(`#${i + 1}`, item, i + 1);
           } else {
-            launch('', null);
+            await launch('', null, null);
           }
         }
         await Promise.all(jobs);
@@ -580,6 +773,9 @@ export function createSubagentManager({
             });
           }
         }
+        if (threadId != null) {
+          for (const nodeId of wave) await postResultEntry(nodeId);
+        }
         for (const nodeId of wave) {
           const r = results.get(nodeId);
           if (r && r.status !== 'completed' && byId.get(nodeId).onFailure === 'fail') {
@@ -592,7 +788,18 @@ export function createSubagentManager({
     } finally {
       if (signal) signal.removeEventListener('abort', onAbort);
     }
-
+    if (threadId != null) {
+      for (const n of norm.nodes) {
+        if (!postedNodes.has(n.id)) await postResultEntry(n.id);
+      }
+    }
+    let summary = '';
+    if (forumStore && threadId != null && !signal?.aborted) {
+      summary = await runSummarizer(parentAgentId, parent, norm, threadId, onUpdate);
+    }
+    if (forumStore && threadId != null) {
+      await forumOp(() => forumStore.archiveRun(threadId), 'run archive');
+    }
     const output = results.get(norm.output);
     const nodeLines = norm.nodes.map((n) => {
       const r = results.get(n.id);
@@ -607,6 +814,9 @@ export function createSubagentManager({
       output: output?.text ?? '',
       nodes: nodeLines,
       outputFiles: (instances.get(norm.output) ?? []).map((r) => resultPathFor(r)),
+      thread: threadId,
+      posts: Object.fromEntries(postIds),
+      summary,
     };
   }
 
@@ -626,6 +836,9 @@ export function createSubagentManager({
         'Nodes run in dependency order (needs edges); nodes sharing a dependency wave run in parallel.',
         'A node prompt can reference upstream results with {{nodeId}}; a node with forEach splits an upstream result',
         'into entries and runs once per entry with {{item}}. Deterministic: the engine executes the plan, no runtime replanning.',
+        'Set spec.thread to a forum run-root post id (created via forum-write start-run) to attach the run to that thread -',
+        'the engine journals roster/prompt/result/summary posts there, returns thread/posts/summary, and archives the run;',
+        'without a configured forum store the run proceeds without a thread.',
         'This call is synchronous and blocking: you cannot think, act, or reply while nodes run.',
         'Write nodes must each get their own task-worktree cwd (one writer per worktree); they never commit or merge.',
       ].join(' '),
@@ -646,7 +859,7 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), nodes: [{ id, prompt, model? ("provider/model"; omit to inherit the session model - bare ids rejected), thinking? (required when model is set; inherits session thinking otherwise), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), thread? (positive integer post id of an existing run root from forum-write start-run - the run records itself into that thread), nodes: [{ id, prompt, model? ("provider/model"; omit to inherit the session model - bare ids rejected), thinking? (required when model is set; inherits session thinking otherwise), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),
@@ -657,13 +870,19 @@ export function createSubagentManager({
           ? `workflow '${r.name}' completed`
           : `workflow '${r.name}' did not complete: ${r.error}`;
         const outputFiles = (r.outputFiles ?? []).filter((f) => existsSync(f));
-        const body = [
-          `nodes:`,
-          ...r.nodes.map((l) => `  ${l}`),
+        const body = [];
+        if (r.summary) body.push(`summary: ${r.summary}`);
+        body.push(`nodes:`, ...r.nodes.map((l) => `  ${l}`));
+        if (r.thread != null) body.push(`run thread: forum post #${r.thread}`);
+        const posts = Object.entries(r.posts ?? {});
+        if (posts.length > 0) {
+          body.push(`posts: ${posts.map(([node, post]) => `${node}=#${post}`).join(' ')}`);
+        }
+        body.push(
           '',
           `output (${r.name}/${r.ok ? 'ok' : 'incomplete'}):`,
           truncate(r.output, TOOL_RESULT_CAP, outputFiles[0] ?? ''),
-        ];
+        );
         if (outputFiles.length > 0) body.push('', `full results on disk: ${outputFiles.join(' ')}`);
         const text = `${head}\n${body.join('\n')}`;
         if (!r.ok) throw new Error(text);

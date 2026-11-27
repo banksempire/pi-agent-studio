@@ -35,6 +35,15 @@ export function validateSpec(spec) {
   if (spec.tier !== undefined && (typeof spec.tier !== 'string' || !TIERS.includes(spec.tier))) {
     return { ok: false, error: `spec.tier must be one of ${TIERS.join('|')}` };
   }
+  let thread = null;
+  if (spec.thread !== undefined) {
+    const raw = typeof spec.thread === 'string' ? spec.thread.trim() : spec.thread;
+    const id = typeof raw === 'string' ? Number.parseInt(raw, 10) : raw;
+    if ((typeof raw === 'string' && !/^\d+$/.test(raw)) || !Number.isInteger(id) || id <= 0) {
+      return { ok: false, error: 'spec.thread must be a positive integer forum post id' };
+    }
+    thread = id;
+  }
   const byId = new Map();
   for (const raw of spec.nodes) {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -152,6 +161,7 @@ export function validateSpec(spec) {
       name,
       output,
       tier: spec.tier ?? null,
+      thread,
       nodes: [...byId.values()].map(({ raw, needs, forEach, model, thinking, tier, timeout }) => ({
         id: raw.id,
         prompt: raw.prompt,
@@ -241,12 +251,25 @@ export function splitForEachEntries(text) {
   return unique;
 }
 
-export function interpolatePrompt(template, results) {
+export const REF_PREVIEW_CHARS = 500;
+
+export function previewOf(text, cap = REF_PREVIEW_CHARS) {
+  const t = String(text ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return t.length <= cap ? t : `${t.slice(0, cap)}…`;
+}
+
+export function interpolatePrompt(template, results, postIds = null) {
   return String(template).replace(REF_RE, (_, refRaw) => {
     const ref = refRaw.trim();
     if (ref === 'item') return '{{item}}';
     const r = results.get(ref);
     if (!r) return `[no result from ${ref}]`;
+    const postId = postIds?.get(ref);
+    if (postId != null) {
+      return `[forum post #${postId} — node '${ref}' ${r.status} — preview: ${previewOf(r.text)}]`;
+    }
     return r.text ?? '';
   });
 }

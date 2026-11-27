@@ -108,7 +108,6 @@ function ensureGitRepo(dir) {
     if (!fs.existsSync(ignoreFile)) fs.writeFileSync(ignoreFile, GITIGNORE);
     runGit(dir, ['config', 'user.name', GIT_IDENTITY.name]);
     runGit(dir, ['config', 'user.email', GIT_IDENTITY.email]);
-    commitAll(dir, 'init forum store');
   }
   return firstRun;
 }
@@ -721,7 +720,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     },
 
     async runThread(rootId) {
-      if (needsInit()) await enqueueMutation(() => ensure());
+      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
       const id = integerId(rootId, 'runThread');
       const found = findEverywhere(id);
       if (!found?.run) throw new ForumError(`no run thread #${id}`);
@@ -732,7 +731,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     },
 
     async getEntry(id) {
-      if (needsInit()) await enqueueMutation(() => ensure());
+      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
       const found = findEverywhere(integerId(id, 'getEntry'));
       if (!found) throw new ForumError(`no entry #${id}`);
       return { entry: found.entry, slug: found.slug, archived: found.archived, run: found.run };
@@ -791,7 +790,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     },
 
     async show(opts = {}) {
-      if (needsInit()) await enqueueMutation(() => ensure());
+      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
       if (opts.id !== undefined) {
         const id = integerId(opts.id, 'show');
         const found = findEverywhere(id);
@@ -807,7 +806,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     },
 
     async list(opts = {}) {
-      if (needsInit()) await enqueueMutation(() => ensure());
+      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
       const entries = loadAll(false);
       const status = opts.status !== undefined ? checkStatus(opts.status) : null;
       const kind = opts.kind !== undefined ? checkKind(opts.kind) : null;
@@ -831,12 +830,12 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     },
 
     async topics() {
-      if (needsInit()) await enqueueMutation(() => ensure());
+      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
       return `${topicsOverview()}\n`;
     },
 
     async digest(opts = {}) {
-      if (needsInit()) await enqueueMutation(() => ensure());
+      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
       const since = opts.since !== undefined ? parseSince(String(opts.since)) : 0;
       const statusFilter = opts.status !== undefined ? checkStatus(opts.status) : null;
       const onlyTopic = opts.topic !== undefined ? normalizeTopic(String(opts.topic)) : null;
@@ -894,7 +893,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
 
     async search(opts = {}) {
       const q = requireString(opts.query, 'search: pass a query').toLowerCase();
-      if (needsInit()) await enqueueMutation(() => ensure());
+      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
       const entries = loadAll(opts.all === true);
       const hits = entries.filter((e) =>
         [e.title, e.body, e.topic, e.grounding?.excerpt].filter(Boolean).join(' ').toLowerCase().includes(q),
@@ -908,7 +907,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
 
     async exportTopic(opts = {}) {
       const slug = normalizeTopic(requireString(opts.topic, 'export: pass a topic slug'));
-      if (needsInit()) await enqueueMutation(() => ensure());
+      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
       const includeArchived = opts.all === true;
       const hasActive = fs.existsSync(topicFile(slug));
       const hasArchived = fs.existsSync(topicFile(slug, true));
@@ -940,7 +939,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
         return `telemetry unavailable (no readable studio.db at ${telemetryDb ?? 'telemetry db not configured'})\n`;
       }
       if (rows.length === 0) return `no tool usage in the last ${days} day(s)\n`;
-      if (needsInit()) await enqueueMutation(() => ensure());
+      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
       const slugs = new Set(activeSlugs());
       const lines = [telemetryHeader(days)];
       for (const r of rows) {

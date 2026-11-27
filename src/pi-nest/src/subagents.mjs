@@ -734,7 +734,7 @@ export function createSubagentManager({
             kind: 'result',
             title: `${nodeId}: ${r?.status ?? 'skipped'}`,
             body: resultPostBodyOf(node, list, r, node?.forEach != null),
-            truncatePointer: list.length > 0 ? resultPathFor(list[0]) : null,
+            truncatePointer: list.length > 0 ? list.map(resultPathFor).join(', ') : null,
             authorInfo: { role: 'engine', node: nodeId },
           }),
         'result post',

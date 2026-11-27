@@ -2002,6 +2002,48 @@ async function managerTests() {
         promotedEntry?.body.includes('forum-read before auditing'),
       promotedText,
     );
+    let promoteErr = '';
+    try {
+      await plainWrite.execute('pr-2', { command: 'promote', id: boardId, topic: 'probe-topic-3' });
+    } catch (e) {
+      promoteErr = String(e?.message ?? e);
+    }
+    report(
+      'promote refuses a board post id',
+      promoteErr.includes('is a board post, not a run-thread post'),
+      promoteErr,
+    );
+    appendChildRule({
+      match: 'unlisted tool probe',
+      behavior: 'call-tool',
+      tool: 'edit',
+      args: { path: 'x.txt', oldText: 'a', newText: 'b' },
+      reply: 'should not get here',
+    });
+    const unlisted = await threadManager.runWorkflow(parentId, {
+      name: 'unlisted-tool',
+      nodes: [{ id: 'solo', prompt: 'unlisted tool probe' }],
+    });
+    report(
+      'unlisted custom tool is unavailable to a read child (allowlist filter)',
+      !unlisted.ok && String(unlisted.error).includes("no custom tool 'edit'"),
+      JSON.stringify([unlisted.ok, unlisted.error]),
+    );
+    const bigReply = 'x'.repeat(300 * 1024);
+    appendChildRule({ match: 'big result probe', behavior: 'reply', reply: bigReply });
+    const bigWf = await threadManager.runWorkflow(parentId, {
+      name: 'bigpost',
+      nodes: [{ id: 'big', prompt: 'big result probe' }],
+    });
+    const bigRead = await forumStore.runThread(bigWf.thread);
+    const bigEntry = bigRead.entries.find((e) => e.kind === 'result' && e.title.startsWith('big:'));
+    report(
+      'oversized node result truncates with a pointer to the result file',
+      !!bigEntry &&
+        bigEntry.body.includes('[truncated — full text:') &&
+        bigEntry.body.includes('result.json'),
+      JSON.stringify([bigWf.ok, bigEntry?.body.length]),
+    );
     const started = await plainWrite.execute('sr-1', {
       command: 'start-run',
       title: 'manual thread',

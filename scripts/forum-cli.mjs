@@ -178,7 +178,7 @@ function usage() {
     '  archive <topic> --maintainer',
     '  selftest runs against a throwaway temp dir, never the real store',
     `kinds: ${KINDS.join('|')}`,
-    'store: PI_STUDIO_FORUM_DIR (falls back to FORUM_ROOT); gated ops need --maintainer; FORUM_GIT=0 disables commits',
+    'store: PI_STUDIO_FORUM_DIR (falls back to FORUM_ROOT); gated ops need --maintainer; FORUM_GIT=0 disables commits; FORUM_TELEMETRY_DB joins telemetry into digest/stats',
   ];
   process.stdout.write(`${lines.join('\n')}\n`);
 }

@@ -2039,7 +2039,7 @@ const server = createServer(async (req, res) => {
       const mergedPayload = payloadFromInput(input);
       const payload = { ...existing.payload };
       if (mergedPayload.target) payload.target = { ...existing.payload?.target, ...mergedPayload.target };
-      for (const key of ['message', 'model', 'thinkLevel']) {
+      for (const key of ['message', 'model', 'thinkLevel', 'maintainer']) {
         if (mergedPayload[key] !== undefined) payload[key] = mergedPayload[key];
       }
       const job = {

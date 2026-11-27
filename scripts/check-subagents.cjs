@@ -2739,6 +2739,34 @@ async function managerTests() {
   return { manager, parentId };
 }
 
+function patchJson(port, p, body) {
+  return new Promise((resolve, reject) => {
+    const payload = JSON.stringify(body ?? {});
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: p,
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) },
+      },
+      (res) => {
+        let out = '';
+        res.on('data', (c) => (out += c));
+        res.on('end', () => {
+          try {
+            resolve({ status: res.statusCode, body: JSON.parse(out) });
+          } catch {
+            resolve({ status: res.statusCode, body: out });
+          }
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
 async function httpTests() {
   console.log('backend http surface');
   const port = await freePort();
@@ -2820,6 +2848,23 @@ async function httpTests() {
     report(
       'subagents dir empty after gc',
       !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1')),
+    );
+    const created = await postJson(port, '/api/jobs', {
+      name: 'probe-job',
+      scheduleType: 'once',
+      runAt: Date.now() + 3600_000,
+      message: 'probe',
+      targetMode: 'new',
+      cwd: TMP,
+    });
+    const jobId = created?.json?.job?.id;
+    const patched = await patchJson(port, `/api/jobs/${jobId}`, { maintainer: true });
+    const listed = await getJson(port, '/api/jobs');
+    const probeJob = (listed?.jobs ?? []).find((j) => j.id === jobId);
+    report(
+      'jobs PATCH carries maintainer into the payload',
+      patched?.status === 200 && probeJob?.payload?.maintainer === true,
+      JSON.stringify([created?.status, patched?.status, probeJob?.payload]),
     );
   } finally {
     child.kill('SIGTERM');

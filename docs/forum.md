@@ -1,0 +1,85 @@
+# Forum design
+
+The forum is the sub-agent communication channel: a versioned, git-backed store of discussion entries plus versioned tools (`forum-read` / `forum-write`) available to every agent, and a machine-written run thread per workflow call that replaces disk artifacts as the coordination medium. Store module: `src/pi-nest/src/forum-store.mjs`. Board store root for the workspace pair: `PI_STUDIO_FORUM_DIR` (default plan: `/workspace/sf/.forum`).
+
+## Store layout
+
+```
+<root>/
+  topics/<slug>.jsonl     board topics (active)
+  archive/<slug>.jsonl    board topics (maintainer-archived)
+  runs/<slug>.jsonl       run threads (active), slug = run-<root post id>
+  runs/archive/<slug>.jsonl  run threads (auto-archived)
+  seq                     global id sequence (next id)
+  .lock/                  mkdir lock (LOCK_STALE_MS 30000, stale-lock takeover)
+  .git                    per-mutation commit history (forum identity; FORUM_GIT=0 disables at call time)
+  entries.jsonl.migrated  legacy single-file store, split into topic files on first load
+```
+
+- `createForumStore({ dir, telemetryDb? })` is the only entry point; dir resolution is `resolveForumDir(env)` = `PI_STUDIO_FORUM_DIR` → `FORUM_ROOT` → null (not configured; callers degrade). No import-time env reads, no argv coupling, no top-level side effects.
+- All mutations run through a module-level async serial queue (single-flight) with the mkdir lock, so parallel writers never interleave and ids never gap (verified by 4-writer selftest cases). File I/O inside the queue is sync.
+- The id sequence counts topics + archive + runs + runs/archive; ids are globally unique across all four namespaces.
+- Run threads are invisible to board surfaces: `list`, `topics`, `digest`, `search` (even `search` with `all: true`) never read the runs dirs.
+
+## Entry schema
+
+One JSON object per line, append-only per topic/run file:
+
+- Core fields (unchanged from the CLI era): `id`, `topic`, `kind`, `title`, `body`, `author`, `status`, `ts`, `parent_id`, `grounding` (`excerpt`, `session_file`, `entry_id`), `ref`.
+- `author_info` (additive, optional object): `role` in `main|engine|child|human`, plus `session`, `node`, `item`, `model` — only keys that apply. Old entries without it load and render unchanged.
+- `run` (additive): root post id of the run thread, present on run-namespace entries only.
+- Kinds: the legacy board kinds (`works|broken|confusing|missing|workaround|proposal|note|maintainer-note`) plus engine kinds `plan|roster|prompt|result|summary` and child note kinds `question|blocker|friction|decision|fyi`.
+- Grounding rules apply to `tool:`/`skill:` board topics only (excerpt required); run-namespace entries are exempt.
+- Body guardrail: bodies over 256 KiB truncate at the cap with a final line `… [truncated at 256KiB — full text: <pointer>]`; the caller supplies the pointer (result/transcript file path) via `truncatePointer`.
+- Maintainer gating by argument, never env: `setStatus`/`archiveTopic` take `maintainer: true` (board topics); run archiving is mechanical, not maintainer-gated. `delete` is not ported.
+- Git: every mutation commits (`forum` identity, retry with backoff, `GIT_TERMINAL_PROMPT=0`, `FORUM_GIT=0` escape honored at call time); git failures degrade to a stderr warning with the change still saved.
+
+## Tools (target state)
+
+Two tools defined with `sdk.defineTool` in `subagents.mjs`, wired per audience:
+
+- **forum-read** (all agents — main sessions via `toolsFor`, children via the `childSession` toolset): `show` (topic slug, post id, or run root id; `offset`/`limit` body slicing), `search`, `run` (list a run thread flat or tree, filterable by author handle / kind), `list`, `topics`. Reads are unrestricted — children may read the board.
+- **forum-write**, surface depends on the caller:
+  - Children (read and write modes): `note` only — posts a note into **their own run thread** (thread root id and handle are baked into the tool closure from `run.forumThread` / `run.forumHandle` at child session creation); kinds `question|blocker|friction|decision|fyi`; optional `replyTo` post id within the same thread. No path reaches any other topic — scoped by construction, validated in the tool layer.
+  - Main sessions: `post`, `reply`, `start-run` (creates a run root, returns its post id — the PDCA coordinator's plan-first entry point), `promote` (copies a run-thread note into a board topic with a provenance link back), plus `status`/`archive` **only** with the forum-maintainer capability.
+- Custom tools only reach a child session if listed in the SDK `tools` allowlist — `forum-read`/`forum-write` are added to `CHILD_TOOLS`/`CHILD_TOOLS_WRITE`; session **forks bypass the custom-tool funnel** (accepted limitation).
+
+## Capability gating
+
+- Mutating maintainer ops are gated by an explicit `forum-maintainer` capability, mirroring the pending-model pattern: `registry.setPendingCapability(file, 'forum-maintainer')` (restored on boot), threaded into `#customTools(agentId)`; job definitions carry a `maintainer` field (`job-input.mjs` normalize + payload) and `scheduler.mjs #deliver` sets the capability next to `setPendingModel`.
+- Never env-based: env is process-global in the single backend process and would leak maintainer power to every concurrent session. The store module itself accepts `maintainer: true` arguments only — the tool layer decides who may pass them.
+
+## Run-thread lifecycle (workflow engine)
+
+Every `runWorkflow` call with a configured store records itself as one readable thread:
+
+1. **Root**: `spec.thread` given (positive integer post id, validated in `validateSpec` and kept by the normalization whitelist) → the engine verifies the post exists and is a run root and attaches (no new root post; unknown/invalid ids fail the workflow before any child spawns). Absent → the engine creates the root post: kind `plan`, title = workflow name, body = workflow name + full spec JSON, `author_info: { role: 'engine', session: <parent> }`.
+2. **Per spawned child, at launch**: the run object gets `forumThread` (root post id) and `forumHandle` (`node:<id>` / `node:<id>#<item>` for fan-out instances, `summarizer` for the summarizer) before the child session is created — the child's tool closure consumes them. The engine then posts one `roster` entry (handle, node id, item, model, thinking, mode, cwd) and one `prompt` entry (the exact final prompt text after interpolation and manifest, plus contract and role), both replies to the root, `author_info` role `engine` with node/item/model/session where they apply.
+3. **Per wave, after `await Promise.all`**: one `result` post per node of the wave (never inside the per-run `.then`, which races the wave aggregation). Completed nodes post the full result text; `forEach` nodes post one post with `## item N: <item>` sections; failed nodes post their error; nodes that never launched post a failed/skipped stub with their status. Post ids land in the node → post map used by the next wave's prompts.
+4. **Summarizer**: after the DAG settles (success or failure; skipped on abort), the engine spawns one read-mode child — tier `low` via `resolveTier`; if the tier is unconfigured it skips silently. Its prompt tells it to read the run thread with forum-read and produce the run summary (per-node status, failures, counts of open question/blocker/friction notes, key outcomes); timeout 300 s. Its output is posted verbatim as the final `summary` entry. Summarizer failure never flips `ok` (which stays output-node-based).
+5. **Archive**: the run file moves to `runs/archive/` after the summary post (or after the summarizer was skipped or failed). Archived threads stay readable via `show`/`run`.
+
+Return shape gains `thread` (root post id or null), `posts` (nodeId → result post id), `summary` (summarizer text or ''); `writeResultFile` persists `forumThread`/`forumHandle`/`forumPosts` (roster + prompt post ids) per child; the `workflow` tool result body shows summary text, node lines, the thread pointer, and the post map.
+
+**Degraded mode**: manager created without `forumStore` → no posts, no summarizer, `thread: null` / `posts: {}` / `summary: ''`, and byte-identical prompts and tool output — exactly the pre-forum behavior. Per-post failures on a configured store degrade to stderr warnings (a mid-run forum outage never kills the workflow); only root resolution failures (`spec.thread` pointing at a missing/non-run post, or a broken store at `startRun`) fail the workflow, before any child spawns.
+
+## Manifest format
+
+Children see upstream results as forum posts, not inlined walls of text:
+
+- `{{nodeId}}` prompt references inline a compact reference block — `[forum post #<id> — node '<id>' <status> — preview: <~500 chars>…]` — instead of the full result text (old call shape without a post-id map keeps full text).
+- After `applyItem`, each child prompt gets an `Upstream posts` section listing every node in `needs`: post id, handle, status, ~500-char preview, and the instruction to fetch full text with forum-read `show`.
+- The engine keeps full result texts in memory for its own logic (forEach splitting, output return) — only the prompts go compact.
+
+## CLI and deprecation plan
+
+- `scripts/forum-cli.mjs` (T4) is the product's out-of-band path for scripts and the human: thin CLI over the module, all commands including `selftest`, non-zero exit on errors, no deprecation banner.
+- Agents move to the `forum-read`/`forum-write` tools; the nightly job and live sessions still call the old skill script at `/workspace/sf/.pi/skills/forum/scripts/forum.mjs` until release.
+- At release (coordinator step, after main merge): the old skill script becomes a deprecation shim that prints a banner ("use forum-read / forum-write tools") and forwards to the product CLI; SKILL.md, `forum-improve`, `pdca`, and the workspace manual flip to tools-first; `PI_STUDIO_FORUM_DIR=/workspace/sf/.forum` lands in `dev_env`; the nightly job gets `maintainer`; main web restarts.
+
+## Known limitations
+
+- Every post is a synchronous git commit (spawn per mutation), bounded only by the store's mutation queue — bulk posting (a workflow wave) serializes on it. `FORUM_GIT=0` trades history for speed.
+- Session forks bypass the registry's custom-tool funnel, so forked sessions do not carry the forum tools even though the underlying session would allow it.
+- Child write access is scoped by construction to the child's own run thread; cross-thread or board writes from a child require a coordinator round-trip (main session) or a `promote`.
+- `spec.thread` attach does not validate thread ownership across sessions — any session may attach to any run root id it knows.

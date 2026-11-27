@@ -4,6 +4,7 @@ export const MAX_FANOUT = 16;
 export const MAX_TASKS = 16;
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 export const TIERS = ['high', 'mid', 'low'];
+const FAILURE_MODES = ['isolate', 'abort-all'];
 
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const REF_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
@@ -43,6 +44,12 @@ export function validateSpec(spec) {
       return { ok: false, error: 'spec.thread must be a positive integer forum post id' };
     }
     thread = id;
+  }
+  if (
+    spec.failure !== undefined &&
+    (typeof spec.failure !== 'string' || !FAILURE_MODES.includes(spec.failure))
+  ) {
+    return { ok: false, error: `spec.failure must be one of ${FAILURE_MODES.join('|')}` };
   }
   const byId = new Map();
   for (const raw of spec.nodes) {
@@ -162,6 +169,7 @@ export function validateSpec(spec) {
       output,
       tier: spec.tier ?? null,
       thread,
+      failure: spec.failure ?? 'isolate',
       nodes: [...byId.values()].map(({ raw, needs, forEach, model, thinking, tier, timeout }) => ({
         id: raw.id,
         prompt: raw.prompt,

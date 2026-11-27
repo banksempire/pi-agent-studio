@@ -12,7 +12,6 @@ import {
   resolveTier,
   splitForEachEntries,
   validateSpec,
-  wavesFor,
 } from './workflow-engine.mjs';
 
 export const SUBAGENTS_DIRNAME = '_subagents';
@@ -62,6 +61,14 @@ export const SUBAGENT_CONTRACT_WRITE = [
 
 function nowLabel() {
   return new Date().toISOString();
+}
+
+function deferred() {
+  let resolve = null;
+  const promise = new Promise((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
 }
 
 export function parentFolderId(agentId) {
@@ -431,6 +438,7 @@ export function createSubagentManager({
 
   function resultPostBodyOf(node, list, r, isForEach = false) {
     if (!r) return 'skipped: node never launched';
+    if (r.status === 'skipped') return r.error || 'skipped';
     if (list.length > 0 && (isForEach || list.length > 1)) {
       return list
         .map((run, i) => {
@@ -711,8 +719,8 @@ export function createSubagentManager({
     const byId = new Map(norm.nodes.map((n) => [n.id, n]));
     const results = new Map();
     const instances = new Map();
-    const waves = wavesFor(norm);
-    let abortedByFailure = null;
+    let countedFailure = null;
+    let abortAll = false;
     const onAbort = () => abortForParent(parentAgentId);
     if (signal) {
       if (signal.aborted) onAbort();
@@ -756,96 +764,78 @@ export function createSubagentManager({
       lines.push('Previews truncate: fetch a post full text with forum-read before relying on it.');
       return lines.join('\n');
     };
-    try {
-      for (const wave of waves) {
-        const jobs = [];
-        for (const nodeId of wave) {
-          const node = byId.get(nodeId);
-          if (signal?.aborted) {
-            results.set(nodeId, { status: 'failed', text: '', error: 'parent aborted' });
-            continue;
-          }
-          const tiered = node.model ? { tier: null } : resolveTier(norm.tier, node.tier, resolveTierConfig);
-          if (tiered.error) {
-            results.set(nodeId, { status: 'failed', text: '', error: tiered.error });
-            continue;
-          }
-          const wantedModel = tiered.tier ? tiered.model : node.model;
-          const wantedThinking = tiered.tier ? (node.thinking ?? tiered.thinking) : node.thinking;
-          const resolved = resolveModelAndThinking(parent, wantedModel, wantedThinking);
-          if (resolved.error) {
-            results.set(nodeId, { status: 'failed', text: '', error: resolved.error });
-            continue;
-          }
-          const model = resolved.model;
-          const thinking = resolved.thinking;
-          const launch = async (suffix, item, itemIndex) => {
-            const prompt = applyItem(interpolatePrompt(node.prompt, results, postIds), item ?? '');
-            const manifest = threadId != null ? upstreamSection(node) : '';
-            const run = {
-              id: `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
-              parent: parentAgentId,
-              kind: 'workflow',
-              label: `${norm.name}:${nodeId}${suffix}`,
-              role: node.role ?? null,
-              prompt: manifest ? `${prompt}\n\n${manifest}` : prompt,
-              model: wantedModel ?? null,
-              tier: tiered.tier ?? null,
-              modelApplied: model ? modelKeyOf(model).model : null,
-              thinking: wantedThinking ?? null,
-              thinkingApplied: thinking?.level ?? null,
-              cwd: node.cwd ?? null,
-              mode: node.mode ?? 'read',
-              branch: node.branch ?? null,
-              timeoutSec: node.timeout,
-              timeoutMs: null,
-              timedOut: false,
-              errorDetail: null,
-              nodeId,
-              forumThread: threadId,
-              forumHandle: `node:${nodeId}${suffix}`,
-              forumPosts: threadId != null ? {} : null,
-              item: item ?? null,
-              status: 'queued',
-              result: '',
-              error: '',
-              startedAt: null,
-              finishedAt: null,
-            };
-            await journalChildPosts(run, itemIndex);
-            const done = runOne(run, {
-              parentSession: parent,
-              modelRuntime: parent.modelRuntime,
-              model,
-              thinkingLevel: thinking?.level ?? undefined,
-              onUpdate,
-            }).then(() => {
-              if (!instances.has(nodeId)) instances.set(nodeId, []);
-              instances.get(nodeId).push(run);
-            });
-            jobs.push(done);
-          };
-          if (node.forEach) {
-            const upstream = results.get(node.forEach);
-            const items =
-              upstream && upstream.status === 'completed' ? splitForEachEntries(upstream.text) : [];
-            if (items.length === 0) {
-              results.set(nodeId, {
-                status: 'failed',
-                text: '',
-                error: `forEach node '${node.forEach}' produced no entries`,
-              });
-              continue;
-            }
-            for (const [i, item] of items.entries()) await launch(`#${i + 1}`, item, i + 1);
-          } else {
-            await launch('', null, null);
-          }
-        }
-        await Promise.all(jobs);
-        for (const nodeId of wave) {
-          const list = instances.get(nodeId) ?? [];
-          if (list.length === 0) continue;
+    const dependents = new Map();
+    for (const n of norm.nodes) {
+      for (const need of n.needs) {
+        if (!dependents.has(need)) dependents.set(need, []);
+        dependents.get(need).push(n.id);
+      }
+    }
+    const pendingNeeds = new Map(norm.nodes.map((n) => [n.id, n.needs.length]));
+    const terminal = new Set();
+    const settleGates = new Map(norm.nodes.map((n) => [n.id, deferred()]));
+    const jobs = new Set();
+    const skipCauseOf = (node) => {
+      for (const need of node.needs) {
+        const r = results.get(need);
+        if (!r || r.status === 'completed') continue;
+        return r.cause ?? need;
+      }
+      return null;
+    };
+    const markTerminal = (nodeId) => {
+      if (terminal.has(nodeId)) return;
+      terminal.add(nodeId);
+      for (const depId of dependents.get(nodeId) ?? []) {
+        const left = pendingNeeds.get(depId) - 1;
+        pendingNeeds.set(depId, left);
+        if (left === 0) onNodeReady(depId);
+      }
+      settleGates.get(nodeId)?.resolve();
+    };
+    const markSkipped = (nodeId, cause) => {
+      results.set(nodeId, {
+        status: 'skipped',
+        text: '',
+        error: `skipped: upstream '${cause}' failed`,
+        cause,
+      });
+      markTerminal(nodeId);
+    };
+    function onNodeReady(nodeId) {
+      const node = byId.get(nodeId);
+      if (signal?.aborted) {
+        results.set(nodeId, { status: 'failed', text: '', error: 'parent aborted' });
+        markTerminal(nodeId);
+        return;
+      }
+      if (abortAll) {
+        markTerminal(nodeId);
+        return;
+      }
+      const upstream = node.forEach != null ? results.get(node.forEach) : null;
+      if (upstream && upstream.status === 'failed') {
+        results.set(nodeId, {
+          status: 'failed',
+          text: '',
+          error: `forEach upstream '${node.forEach}' failed`,
+        });
+        markTerminal(nodeId);
+        return;
+      }
+      const cause = skipCauseOf(node);
+      if (cause != null) {
+        markSkipped(nodeId, cause);
+        return;
+      }
+      const job = runNode(nodeId).finally(() => jobs.delete(job));
+      jobs.add(job);
+    }
+    async function settleNode(nodeId) {
+      const node = byId.get(nodeId);
+      try {
+        const list = instances.get(nodeId) ?? [];
+        if (list.length > 0 && !results.has(nodeId)) {
           const failedRuns = list.filter((r) => r.status !== 'completed');
           results.set(nodeId, {
             status: failedRuns.length === 0 ? 'completed' : 'failed',
@@ -856,29 +846,115 @@ export function createSubagentManager({
             error: failedRuns.map((r) => `${r.label}: ${r.error}`).join('; '),
           });
         }
-        for (const nodeId of wave) {
-          const r = results.get(nodeId);
-          if (!r) {
-            const node = byId.get(nodeId);
+        if (threadId != null) await postResultEntry(nodeId);
+        const r = results.get(nodeId);
+        if (r && r.status === 'failed' && node.onFailure !== 'continue' && countedFailure === null) {
+          countedFailure = `${nodeId}: ${r.error ?? r.status}`;
+          if (norm.failure === 'abort-all') {
+            abortAll = true;
+            abortForParent(parentAgentId);
+          }
+        }
+      } finally {
+        markTerminal(nodeId);
+      }
+    }
+    async function runNode(nodeId) {
+      const node = byId.get(nodeId);
+      try {
+        const tiered = node.model ? { tier: null } : resolveTier(norm.tier, node.tier, resolveTierConfig);
+        if (tiered.error) {
+          results.set(nodeId, { status: 'failed', text: '', error: tiered.error });
+          return;
+        }
+        const wantedModel = tiered.tier ? tiered.model : node.model;
+        const wantedThinking = tiered.tier ? (node.thinking ?? tiered.thinking) : node.thinking;
+        const resolved = resolveModelAndThinking(parent, wantedModel, wantedThinking);
+        if (resolved.error) {
+          results.set(nodeId, { status: 'failed', text: '', error: resolved.error });
+          return;
+        }
+        const model = resolved.model;
+        const thinking = resolved.thinking;
+        const instanceJobs = [];
+        const launch = async (suffix, item, itemIndex) => {
+          const prompt = applyItem(interpolatePrompt(node.prompt, results, postIds), item ?? '');
+          const manifest = threadId != null ? upstreamSection(node) : '';
+          const run = {
+            id: `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
+            parent: parentAgentId,
+            kind: 'workflow',
+            label: `${norm.name}:${nodeId}${suffix}`,
+            role: node.role ?? null,
+            prompt: manifest ? `${prompt}\n\n${manifest}` : prompt,
+            model: wantedModel ?? null,
+            tier: tiered.tier ?? null,
+            modelApplied: model ? modelKeyOf(model).model : null,
+            thinking: wantedThinking ?? null,
+            thinkingApplied: thinking?.level ?? null,
+            cwd: node.cwd ?? null,
+            mode: node.mode ?? 'read',
+            branch: node.branch ?? null,
+            timeoutSec: node.timeout,
+            timeoutMs: null,
+            timedOut: false,
+            errorDetail: null,
+            nodeId,
+            forumThread: threadId,
+            forumHandle: `node:${nodeId}${suffix}`,
+            forumPosts: threadId != null ? {} : null,
+            item: item ?? null,
+            status: 'queued',
+            result: '',
+            error: '',
+            startedAt: null,
+            finishedAt: null,
+          };
+          await journalChildPosts(run, itemIndex);
+          const done = runOne(run, {
+            parentSession: parent,
+            modelRuntime: parent.modelRuntime,
+            model,
+            thinkingLevel: thinking?.level ?? undefined,
+            onUpdate,
+          }).then(() => {
+            if (!instances.has(nodeId)) instances.set(nodeId, []);
+            instances.get(nodeId).push(run);
+          });
+          instanceJobs.push(done);
+        };
+        if (node.forEach) {
+          const upstream = results.get(node.forEach);
+          const items = upstream && upstream.status === 'completed' ? splitForEachEntries(upstream.text) : [];
+          if (items.length === 0) {
             results.set(nodeId, {
               status: 'failed',
               text: '',
-              error: node.forEach ? `forEach node '${node.forEach}' produced no entries` : 'unknown model',
+              error:
+                upstream && upstream.status !== 'completed'
+                  ? `forEach upstream '${node.forEach}' failed`
+                  : `forEach node '${node.forEach}' produced no entries`,
             });
+            return;
           }
+          for (const [i, item] of items.entries()) await launch(`#${i + 1}`, item, i + 1);
+        } else {
+          await launch('', null, null);
         }
-        if (threadId != null) {
-          for (const nodeId of wave) await postResultEntry(nodeId);
+        await Promise.all(instanceJobs);
+      } catch (e) {
+        if (!results.has(nodeId)) {
+          results.set(nodeId, { status: 'failed', text: '', error: String(e?.message ?? e) });
         }
-        for (const nodeId of wave) {
-          const r = results.get(nodeId);
-          if (r && r.status !== 'completed' && byId.get(nodeId).onFailure === 'fail') {
-            abortedByFailure = `${nodeId}: ${r.error ?? r.status}`;
-            break;
-          }
-        }
-        if (abortedByFailure) break;
+      } finally {
+        await settleNode(nodeId);
       }
+    }
+    try {
+      for (const n of norm.nodes) {
+        if (n.needs.length === 0) onNodeReady(n.id);
+      }
+      await Promise.all([...settleGates.values()].map((g) => g.promise));
     } finally {
       if (signal) signal.removeEventListener('abort', onAbort);
     }
@@ -901,10 +977,11 @@ export function createSubagentManager({
     });
     return {
       name: norm.name,
-      ok: !abortedByFailure && output?.status === 'completed',
-      error:
-        abortedByFailure ??
-        (output?.status !== 'completed' ? `output node '${norm.output}' did not complete` : ''),
+      ok: !countedFailure && !signal?.aborted && output?.status === 'completed',
+      error: signal?.aborted
+        ? 'parent aborted'
+        : (countedFailure ??
+          (output?.status !== 'completed' ? `output node '${norm.output}' did not complete` : '')),
       output: output?.text ?? '',
       nodes: nodeLines,
       outputFiles: (instances.get(norm.output) ?? []).map((r) => resultPathFor(r)),
@@ -1264,7 +1341,10 @@ export function createSubagentManager({
         'Nodes accept timeout in seconds; omitted timeout means unbounded (PI_STUDIO_SUBAGENT_TIMEOUT_MS /',
         'PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS set operator-level caps).',
         'On models whose thinking ladder lacks off (e.g. flash tiers), off/minimal map to the model floor instead of failing.',
-        'Nodes run in dependency order (needs edges); nodes sharing a dependency wave run in parallel.',
+        'Nodes run in dependency order: a node launches the moment all of its needs are terminal, so nodes with no',
+        'shared needs never wait on each other. A failed node skips its transitive dependents (they never launch)',
+        'while unrelated nodes continue; node onFailure "continue" keeps a failure from counting against the run,',
+        'spec.failure "abort-all" aborts the whole run on the first failure, and the default (isolate) keeps the run going.',
         'A node prompt can reference upstream results with {{nodeId}}; a node with forEach splits an upstream result',
         'into entries and runs once per entry with {{item}}. Deterministic: the engine executes the plan, no runtime replanning.',
         'Set spec.thread to a forum run-root post id (created via forum-write start-run) to attach the run to that thread -',
@@ -1274,10 +1354,11 @@ export function createSubagentManager({
         'Write nodes must each get their own task-worktree cwd (one writer per worktree); they never commit or merge.',
       ].join(' '),
       promptSnippet:
-        'workflow: run a JSON-defined DAG of sub-agents (parallel waves, result references, forEach fan-out)',
+        'workflow: run a JSON-defined DAG of sub-agents (dependency-ordered nodes, result references, forEach fan-out)',
       promptGuidelines: [
         'For multi-step plans with dependencies, prefer this tool - it is deterministic and each node result is saved for review.',
-        'The workflow call blocks until the whole DAG finishes or fails - never plan to keep working while it runs.',
+        'The workflow call runs to natural completion: a failed node skips its transitive dependents while unrelated',
+        'nodes continue (spec.failure "abort-all" aborts the whole run instead) - never plan to keep working while it runs.',
         'For build pipelines: plan (read) -> implement (write, one task-worktree cwd per node) -> verify (write, run checks) -> review (read); merge task branches into your dev branch yourself afterwards.',
         "Set thinking per node deliberately - omitting model and thinking inherits this session's model and thinking; override only with a provider-qualified model plus explicit thinking; non-reasoning models accept only off.",
         'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier - the tier supplies model and thinking, explicit node model+thinking overrides it, unconfigured tiers fail the node.',
@@ -1290,7 +1371,7 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), thread? (positive integer post id of an existing run root from forum-write start-run - the run records itself into that thread), nodes: [{ id, prompt, model? ("provider/model"; omit to inherit the session model - bare ids rejected), thinking? (required when model is set; inherits session thinking otherwise), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), thread? (positive integer post id of an existing run root from forum-write start-run - the run records itself into that thread), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first failure), nodes: [{ id, prompt, model? ("provider/model"; omit to inherit the session model - bare ids rejected), thinking? (required when model is set; inherits session thinking otherwise), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),

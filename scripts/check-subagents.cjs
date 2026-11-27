@@ -319,6 +319,24 @@ async function engineTests() {
     vThreadAbsent.ok && vThreadAbsent.normalized.thread === null,
     JSON.stringify(vThreadAbsent.normalized?.thread),
   );
+  const vFailBad = engine.validateSpec({ failure: 'boom', nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'spec.failure invalid mode rejected',
+    !vFailBad.ok && vFailBad.error.includes('spec.failure must be one of isolate|abort-all'),
+    vFailBad.error ?? 'accepted',
+  );
+  const vFailDefault = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'spec.failure defaults to isolate',
+    vFailDefault.ok && vFailDefault.normalized.failure === 'isolate',
+    JSON.stringify(vFailDefault.normalized?.failure),
+  );
+  const vFailAbort = engine.validateSpec({ failure: 'abort-all', nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'spec.failure abort-all normalizes',
+    vFailAbort.ok && vFailAbort.normalized.failure === 'abort-all',
+    vFailAbort.error ?? '',
+  );
 
   const { finalAnswerFromTurns } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
   const fa = finalAnswerFromTurns([
@@ -648,8 +666,20 @@ async function managerTests() {
     /synchronous and blocking/.test(wfDef.description),
   );
   report(
-    'workflow guidelines forbid working while the call runs',
-    wfDef.promptGuidelines.some((g) => /blocks until the whole DAG finishes/.test(g)),
+    'workflow description documents readiness scheduling',
+    /launches the moment all of its needs are terminal/.test(wfDef.description),
+  );
+  report(
+    'workflow description documents failure isolation and abort-all',
+    wfDef.description.includes('skips its transitive dependents') && wfDef.description.includes('abort-all'),
+  );
+  report(
+    'workflow schema documents spec.failure',
+    wfDef.parameters.properties.spec.description.includes('failure?'),
+  );
+  report(
+    'workflow guidelines describe natural-completion blocking semantics',
+    wfDef.promptGuidelines.some((g) => /runs to natural completion/.test(g)),
   );
 
   appendChildRule({ match: 'list the routes', reply: 'src/a.ts\nsrc/b.ts' });
@@ -1731,6 +1761,11 @@ async function managerTests() {
       !midResult.ok && midResult.nodes.some((l) => l.includes('abortmid:a') && l.includes('parent aborted')),
       JSON.stringify(midResult.nodes),
     );
+    report(
+      'mid-run abort error names the abort instead of the output node',
+      midResult.error === 'parent aborted',
+      JSON.stringify(midResult.error),
+    );
     const wfPreSessions = childSessionRecords().length;
     const wfCtrl = new AbortController();
     wfCtrl.abort();
@@ -1754,6 +1789,156 @@ async function managerTests() {
     );
   }
   manager.gc({ session: parentId });
+
+  console.log('dynamic readiness (event-driven scheduling)');
+  const promptTsOf = (prefix) =>
+    childPrompts().find((p) => p.file.includes('parent-1') && p.message.startsWith(prefix))?.ts ?? 0;
+  appendChildRule({ match: 'dyn slow a1', behavior: 'slow', ms: 2000, reply: 'slow a1 settled' });
+  const dynStart = Date.now();
+  const dyn = await manager.runWorkflow(parentId, {
+    name: 'dyn',
+    nodes: [
+      { id: 'a1', prompt: 'dyn slow a1' },
+      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 waits a1' },
+      { id: 'b1', prompt: 'dyn b1 quick' },
+      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 follows b1' },
+    ],
+  });
+  const dynMs = Date.now() - dynStart;
+  const a1Row = readChildResults('parent-1').find((r) => r.label === 'dyn:a1');
+  const b2StartedAt = promptTsOf('dyn b2 follows b1');
+  const a2StartedAt = promptTsOf('dyn a2 waits a1');
+  report(
+    'both dyn chains complete',
+    dyn.ok &&
+      dyn.nodes.some((l) => l.startsWith('completed\ta2')) &&
+      dyn.nodes.some((l) => l.startsWith('completed\tb2')),
+    JSON.stringify([dyn.ok, dyn.error, dyn.nodes]),
+  );
+  report(
+    'no cross-branch wait: b2 starts long before the slow a1 branch finishes',
+    b2StartedAt > 0 && a1Row?.finishedAt != null && b2StartedAt + 1500 < a1Row.finishedAt,
+    JSON.stringify([b2StartedAt, a1Row?.finishedAt]),
+  );
+  report(
+    'a2 still waits for its own slow upstream',
+    a2StartedAt > 0 && a2StartedAt >= (a1Row?.finishedAt ?? Infinity),
+    JSON.stringify([a2StartedAt, a1Row?.finishedAt]),
+  );
+  report(
+    'dyn run bounded by the slow chain, not the sum of branches',
+    dyn.ok && dynMs >= 1900 && dynMs < 4000,
+    `${dynMs}ms`,
+  );
+
+  console.log('failure isolation (default spec.failure isolate)');
+  appendChildRule({ match: 'dyn fail a1', behavior: 'fail' });
+  const iso = await manager.runWorkflow(parentId, {
+    name: 'isolate',
+    nodes: [
+      { id: 'a1', prompt: 'dyn fail a1' },
+      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs' },
+      { id: 'b1', prompt: 'dyn b1 quick' },
+      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 follows b1' },
+    ],
+  });
+  report(
+    'isolated failure fails the run naming the first counted failure',
+    !iso.ok && iso.error.includes('a1:') && iso.error.includes('stub child failure'),
+    JSON.stringify([iso.ok, iso.error]),
+  );
+  report(
+    'node lines stay in spec order with the skipped rendering',
+    JSON.stringify(iso.nodes) ===
+      JSON.stringify([
+        'failed\ta1 (isolate:a1: stub child failure)',
+        "skipped\ta2 (skipped: upstream 'a1' failed)",
+        'completed\tb1',
+        'completed\tb2',
+      ]),
+    JSON.stringify(iso.nodes),
+  );
+  report(
+    'skipped dependent never launched and never interpolated',
+    !childPrompts().some((p) => p.message.startsWith('dyn a2 never runs')) &&
+      !readChildResults('parent-1').some((r) => r.label === 'isolate:a2'),
+    JSON.stringify(readChildResults('parent-1').map((r) => r.label)),
+  );
+
+  console.log('spec.failure abort-all');
+  appendChildRule({ match: 'dyn slow b1', behavior: 'slow', ms: 2000, reply: 'slow b1 settled' });
+  const abortAllWf = await manager.runWorkflow(parentId, {
+    name: 'abortall',
+    failure: 'abort-all',
+    nodes: [
+      { id: 'a1', prompt: 'dyn fail a1' },
+      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs' },
+      { id: 'b1', prompt: 'dyn slow b1' },
+      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 never runs' },
+    ],
+  });
+  report(
+    'abort-all fails the run naming the first failure',
+    !abortAllWf.ok && abortAllWf.error.includes('a1:') && abortAllWf.error.includes('stub child failure'),
+    JSON.stringify([abortAllWf.ok, abortAllWf.error]),
+  );
+  report(
+    'abort-all aborts the running unrelated branch',
+    abortAllWf.nodes.some((l) => l.startsWith('failed\tb1') && l.includes('parent aborted')),
+    JSON.stringify(abortAllWf.nodes),
+  );
+  report(
+    'abort-all never launches the remaining nodes (rendered bare skipped)',
+    abortAllWf.nodes.filter((l) => l.startsWith('skipped')).length === 2 &&
+      abortAllWf.nodes.some((l) => l === 'skipped\tb2') &&
+      !childPrompts().some((p) => p.message.startsWith('dyn b2 never runs')) &&
+      !readChildResults('parent-1').some((r) => r.label === 'abortall:b2'),
+    JSON.stringify(abortAllWf.nodes),
+  );
+
+  console.log('onFailure continue');
+  const cont = await manager.runWorkflow(parentId, {
+    name: 'cont',
+    output: 'out',
+    nodes: [
+      { id: 'a1', prompt: 'dyn fail a1', onFailure: 'continue' },
+      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs' },
+      { id: 'out', prompt: 'dyn out node ok' },
+    ],
+  });
+  report(
+    'onFailure continue: independent output completes and ok stays true',
+    cont.ok && cont.error === '' && cont.output.includes('dyn out node ok'),
+    JSON.stringify([cont.ok, cont.error, cont.output.slice(0, 60)]),
+  );
+  report(
+    'onFailure continue still skips the dependents of the failed node',
+    cont.nodes.some((l) => l.startsWith('skipped\ta2') && l.includes("upstream 'a1' failed")) &&
+      cont.nodes.some((l) => l.startsWith('failed\ta1')),
+    JSON.stringify(cont.nodes),
+  );
+
+  console.log('forEach over a failed upstream');
+  const fan = await manager.runWorkflow(parentId, {
+    name: 'fanfail',
+    nodes: [
+      { id: 'up', prompt: 'dyn fail a1' },
+      { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'dyn fan item {{item}}' },
+    ],
+  });
+  report(
+    'forEach over a failed upstream names the upstream failure',
+    !fan.ok &&
+      fan.error.includes('stub child failure') &&
+      fan.nodes.some((l) => l.startsWith('failed\tfan') && l.includes("forEach upstream 'up' failed")),
+    JSON.stringify([fan.ok, fan.error, fan.nodes]),
+  );
+  report(
+    'forEach never launches over a failed upstream',
+    !childPrompts().some((p) => p.message.startsWith('dyn fan item')) &&
+      !readChildResults('parent-1').some((r) => r.label === 'fanfail:fan'),
+    JSON.stringify(fan.nodes),
+  );
 
   {
     process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS = '250';
@@ -2053,6 +2238,18 @@ async function managerTests() {
         manifestEntry?.entry?.author_info?.node === 'scan' &&
         manifestEntry?.entry?.body.includes('thread node done'),
       JSON.stringify([manifestRef, threaded.posts.scan, manifestEntry?.entry?.kind]),
+    );
+    const scanResultEntry = threadRead.entries.find(
+      (e) => e.kind === 'result' && e.author_info?.node === 'scan',
+    );
+    const auditRosterEntry = threadRead.entries.find(
+      (e) => e.kind === 'roster' && e.author_info?.node === 'audit',
+    );
+    report(
+      'dependent launches only after its upstream result post exists',
+      Number(scanResultEntry?.id ?? 0) > 0 &&
+        Number(auditRosterEntry?.id ?? 0) > Number(scanResultEntry?.id ?? 0),
+      JSON.stringify([scanResultEntry?.id, auditRosterEntry?.id]),
     );
     report(
       'run root plan post carries the spec and engine author_info',

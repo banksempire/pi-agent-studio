@@ -53,7 +53,8 @@
     "check:subagent-card": "node scripts/check-subagent-card.cjs",
     "check:transcript": "node scripts/check-transcript.cjs",
     "check:sessions-read-all": "node scripts/check-sessions-read-all.cjs",
-    "check:transcript-race": "node scripts/check-transcript-race.cjs"
+    "check:transcript-race": "node scripts/check-transcript-race.cjs",
+    "check:forum": "node scripts/check-forum.cjs"
   },
   "dependencies": {
     "dompurify": "^3.4.17",

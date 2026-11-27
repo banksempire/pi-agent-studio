@@ -774,7 +774,6 @@ export function createSubagentManager({
     const pendingNeeds = new Map(norm.nodes.map((n) => [n.id, n.needs.length]));
     const terminal = new Set();
     const settleGates = new Map(norm.nodes.map((n) => [n.id, deferred()]));
-    const jobs = new Set();
     const skipCauseOf = (node) => {
       for (const need of node.needs) {
         const r = results.get(need);
@@ -802,11 +801,23 @@ export function createSubagentManager({
       });
       markTerminal(nodeId);
     };
+    async function launchNode(nodeId) {
+      try {
+        await runNode(nodeId);
+      } catch (e) {
+        if (!terminal.has(nodeId)) {
+          if (!results.has(nodeId)) {
+            results.set(nodeId, { status: 'failed', text: '', error: String(e?.message ?? e) });
+          }
+          await settleNode(nodeId);
+        }
+      }
+    }
     function onNodeReady(nodeId) {
       const node = byId.get(nodeId);
       if (signal?.aborted) {
         results.set(nodeId, { status: 'failed', text: '', error: 'parent aborted' });
-        markTerminal(nodeId);
+        void settleNode(nodeId);
         return;
       }
       if (abortAll) {
@@ -820,7 +831,7 @@ export function createSubagentManager({
           text: '',
           error: `forEach upstream '${node.forEach}' failed`,
         });
-        markTerminal(nodeId);
+        void settleNode(nodeId);
         return;
       }
       const cause = skipCauseOf(node);
@@ -828,8 +839,7 @@ export function createSubagentManager({
         markSkipped(nodeId, cause);
         return;
       }
-      const job = runNode(nodeId).finally(() => jobs.delete(job));
-      jobs.add(job);
+      void launchNode(nodeId);
     }
     async function settleNode(nodeId) {
       const node = byId.get(nodeId);
@@ -930,10 +940,7 @@ export function createSubagentManager({
             results.set(nodeId, {
               status: 'failed',
               text: '',
-              error:
-                upstream && upstream.status !== 'completed'
-                  ? `forEach upstream '${node.forEach}' failed`
-                  : `forEach node '${node.forEach}' produced no entries`,
+              error: `forEach node '${node.forEach}' produced no entries`,
             });
             return;
           }
@@ -1341,10 +1348,11 @@ export function createSubagentManager({
         'Nodes accept timeout in seconds; omitted timeout means unbounded (PI_STUDIO_SUBAGENT_TIMEOUT_MS /',
         'PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS set operator-level caps).',
         'On models whose thinking ladder lacks off (e.g. flash tiers), off/minimal map to the model floor instead of failing.',
-        'Nodes run in dependency order: a node launches the moment all of its needs are terminal, so nodes with no',
-        'shared needs never wait on each other. A failed node skips its transitive dependents (they never launch)',
-        'while unrelated nodes continue; node onFailure "continue" keeps a failure from counting against the run,',
-        'spec.failure "abort-all" aborts the whole run on the first failure, and the default (isolate) keeps the run going.',
+        'Nodes run in dependency order: a node launches the moment all of its needs are terminal, so nodes',
+        "with no shared needs never wait on each other's completion. A failed node skips its transitive",
+        'dependents (they never launch) while unrelated nodes continue; node onFailure "continue" keeps a',
+        'failure from counting against the run, spec.failure "abort-all" aborts the whole run on the first',
+        'counted failure, and the default (isolate) keeps the run going.',
         'A node prompt can reference upstream results with {{nodeId}}; a node with forEach splits an upstream result',
         'into entries and runs once per entry with {{item}}. Deterministic: the engine executes the plan, no runtime replanning.',
         'Set spec.thread to a forum run-root post id (created via forum-write start-run) to attach the run to that thread -',
@@ -1371,7 +1379,7 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), thread? (positive integer post id of an existing run root from forum-write start-run - the run records itself into that thread), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first failure), nodes: [{ id, prompt, model? ("provider/model"; omit to inherit the session model - bare ids rejected), thinking? (required when model is set; inherits session thinking otherwise), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), thread? (positive integer post id of an existing run root from forum-write start-run - the run records itself into that thread), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; omit to inherit the session model - bare ids rejected), thinking? (required when model is set; inherits session thinking otherwise), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),

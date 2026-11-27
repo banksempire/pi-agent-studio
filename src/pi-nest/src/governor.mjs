@@ -90,7 +90,6 @@ export class SlotGovernor {
         writeLane: writeLane ?? null,
         callerId: callerId ?? null,
         resolve,
-        admitted: false,
       });
       this.#walk();
     });
@@ -132,7 +131,6 @@ export class SlotGovernor {
         i++;
         continue;
       }
-      waiter.admitted = true;
       this.#queue.splice(i, 1);
       waiter.resolve(slot);
     }

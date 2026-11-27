@@ -675,7 +675,9 @@ async function managerTests() {
   );
   report(
     'workflow schema documents spec.failure',
-    wfDef.parameters.properties.spec.description.includes('failure?'),
+    wfDef.parameters.properties.spec.description.includes('failure?') &&
+      wfDef.parameters.properties.spec.description.includes('isolate') &&
+      wfDef.parameters.properties.spec.description.includes('abort-all'),
   );
   report(
     'workflow guidelines describe natural-completion blocking semantics',
@@ -934,6 +936,82 @@ async function managerTests() {
     fair.release(big2);
     fair.release(bigThirdSlot);
     report('fairness block drains to empty', fair.size === 0, String(fair.size));
+  }
+
+  console.log('cross-caller fairness (two live callers share one pool)');
+  {
+    const fair1Id = parentId.replace('parent-1', 'parent-fair-1');
+    const fair2Id = parentId.replace('parent-1', 'parent-fair-2');
+    const fairManager = createSubagentManager({
+      sessionsRoot: SESSIONS_ROOT,
+      getSession: (id) => (id === fair1Id || id === fair2Id ? parentSession : null),
+      limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
+    });
+    appendChildRule({ match: 'fair slow one', behavior: 'slow', ms: 300, reply: 'fair one settled' });
+    appendChildRule({ match: 'fair slow two', behavior: 'slow', ms: 300, reply: 'fair two settled' });
+    const peakConcurrent = (rows) => {
+      const events = rows.flatMap((r) => [
+        [r.startedAt, 1],
+        [r.finishedAt, -1],
+      ]);
+      events.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+      let cur = 0;
+      let peak = 0;
+      for (const [, d] of events) {
+        cur += d;
+        peak = Math.max(peak, cur);
+      }
+      return peak;
+    };
+    const fairStart = Date.now();
+    const fair1Promise = fairManager.runWorkflow(fair1Id, {
+      name: 'fair1',
+      nodes: [
+        { id: 'a', prompt: 'fair slow one' },
+        { id: 'b', prompt: 'fair slow one' },
+        { id: 'c', needs: ['a'], prompt: 'fair slow one' },
+      ],
+    });
+    await delay(80);
+    const fair2Promise = fairManager.runWorkflow(fair2Id, {
+      name: 'fair2',
+      nodes: [
+        { id: 'a', prompt: 'fair slow two' },
+        { id: 'b', prompt: 'fair slow two' },
+        { id: 'c', prompt: 'fair slow two' },
+      ],
+    });
+    const [fair1, fair2] = await Promise.all([fair1Promise, fair2Promise]);
+    const fairMs = Date.now() - fairStart;
+    const fairRowsOf = (dir, prefix) =>
+      readChildResults(dir).filter(
+        (r) => r.label?.startsWith(prefix) && r.startedAt != null && r.finishedAt != null,
+      );
+    const rows1 = fairRowsOf('parent-fair-1', 'fair1:');
+    const rows2 = fairRowsOf('parent-fair-2', 'fair2:');
+    report(
+      'both fair workflows completed with three children each',
+      fair1.ok && fair2.ok && rows1.length === 3 && rows2.length === 3,
+      JSON.stringify([fair1.ok, fair2.ok, fair1.error, fair2.error, rows1.length, rows2.length]),
+    );
+    report(
+      'perCallerMax holds each caller to 2 concurrent children while the other caller is live',
+      peakConcurrent(rows1) <= 2 && peakConcurrent(rows2) <= 2,
+      JSON.stringify([peakConcurrent(rows1), peakConcurrent(rows2)]),
+    );
+    const spanOf = (rows) => [
+      Math.min(...rows.map((r) => r.startedAt)),
+      Math.max(...rows.map((r) => r.finishedAt)),
+    ];
+    const span1 = spanOf(rows1);
+    const span2 = spanOf(rows2);
+    report(
+      'the two callers run concurrently, not as sequential drains',
+      span1[0] < span2[1] && span2[0] < span1[1] && fairMs < 1600,
+      JSON.stringify([span1, span2, fairMs]),
+    );
+    fairManager.gc({ session: fair1Id });
+    fairManager.gc({ session: fair2Id });
   }
 
   appendChildRule({ match: 'slow write', behavior: 'slow', ms: 200, reply: 'slow done' });
@@ -1763,7 +1841,7 @@ async function managerTests() {
     );
     report(
       'mid-run abort error names the abort instead of the output node',
-      midResult.error === 'parent aborted',
+      midResult.error.includes('parent aborted'),
       JSON.stringify(midResult.error),
     );
     const wfPreSessions = childSessionRecords().length;
@@ -1825,11 +1903,7 @@ async function managerTests() {
     a2StartedAt > 0 && a2StartedAt >= (a1Row?.finishedAt ?? Infinity),
     JSON.stringify([a2StartedAt, a1Row?.finishedAt]),
   );
-  report(
-    'dyn run bounded by the slow chain, not the sum of branches',
-    dyn.ok && dynMs >= 1900 && dynMs < 4000,
-    `${dynMs}ms`,
-  );
+  report('dynamic run finishes in gross time', dyn.ok && dynMs >= 1900 && dynMs < 4000, `${dynMs}ms`);
 
   console.log('failure isolation (default spec.failure isolate)');
   appendChildRule({ match: 'dyn fail a1', behavior: 'fail' });
@@ -1938,6 +2012,47 @@ async function managerTests() {
     !childPrompts().some((p) => p.message.startsWith('dyn fan item')) &&
       !readChildResults('parent-1').some((r) => r.label === 'fanfail:fan'),
     JSON.stringify(fan.nodes),
+  );
+
+  console.log('forEach early-exit failure accounting');
+  appendChildRule({ match: 'acct slow side', behavior: 'slow', ms: 800, reply: 'acct side settled' });
+  const fanCounted = await manager.runWorkflow(parentId, {
+    name: 'fancount',
+    failure: 'abort-all',
+    nodes: [
+      { id: 'up', prompt: 'dyn fail a1', onFailure: 'continue' },
+      { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'dyn fan item {{item}}' },
+      { id: 'side', prompt: 'acct slow side' },
+    ],
+  });
+  report(
+    'forEach early-exit failure counts and triggers abort-all',
+    !fanCounted.ok &&
+      fanCounted.error.includes("fan: forEach upstream 'up' failed") &&
+      fanCounted.nodes.some(
+        (l) => l.startsWith('failed\tfan') && l.includes("forEach upstream 'up' failed"),
+      ) &&
+      fanCounted.nodes.some((l) => l.startsWith('failed\tside') && l.includes('parent aborted')),
+    JSON.stringify([fanCounted.ok, fanCounted.error, fanCounted.nodes]),
+  );
+  const fanSpared = await manager.runWorkflow(parentId, {
+    name: 'fanspare',
+    output: 'out',
+    nodes: [
+      { id: 'up', prompt: 'dyn fail a1', onFailure: 'continue' },
+      { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'dyn fan item {{item}}', onFailure: 'continue' },
+      { id: 'out', prompt: 'dyn out node ok' },
+    ],
+  });
+  report(
+    'forEach early-exit failure with onFailure continue does not count',
+    fanSpared.ok &&
+      fanSpared.error === '' &&
+      fanSpared.nodes.some(
+        (l) => l.startsWith('failed\tfan') && l.includes("forEach upstream 'up' failed"),
+      ) &&
+      fanSpared.nodes.some((l) => l.startsWith('completed\tout')),
+    JSON.stringify([fanSpared.ok, fanSpared.error, fanSpared.nodes]),
   );
 
   {
@@ -2152,6 +2267,44 @@ async function managerTests() {
         skippedThread.entries.some((e) => e.kind === 'result') &&
         !skippedThread.entries.some((e) => e.kind === 'summary'),
       JSON.stringify(skippedThread.entries.map((e) => e.kind)),
+    );
+    console.log('run thread isolation (store-backed)');
+    appendChildRule({ match: 'iso fail a', behavior: 'fail' });
+    appendChildRule({ match: 'iso c ok', behavior: 'reply', reply: 'iso c completed' });
+    appendChildRule({
+      match: "run summarizer for workflow 'iso'",
+      behavior: 'call-tool',
+      tool: 'forum-read',
+      args: { command: 'run' },
+      reply: 'iso summary: a failed, b skipped, c completed',
+    });
+    const isoStore = await threadManager.runWorkflow(parentId, {
+      name: 'iso',
+      nodes: [
+        { id: 'a', prompt: 'iso fail a' },
+        { id: 'b', needs: ['a'], prompt: 'iso b never runs' },
+        { id: 'c', prompt: 'iso c ok' },
+      ],
+    });
+    const isoRead = await forumStore.runThread(isoStore.thread);
+    const isoResultOf = (nodeId) =>
+      isoRead.entries.find((e) => e.kind === 'result' && e.title.startsWith(`${nodeId}:`));
+    report(
+      'store-backed isolation posts each node result with its reason',
+      isoResultOf('a')?.body.includes('stub child failure') &&
+        isoResultOf('b')?.body.includes("skipped: upstream 'a' failed") &&
+        isoResultOf('c')?.body.includes('iso c completed'),
+      JSON.stringify(
+        isoRead.entries.filter((e) => e.kind === 'result').map((e) => [e.title, e.body.slice(0, 60)]),
+      ),
+    );
+    const isoSummary = isoRead.entries.find((e) => e.kind === 'summary');
+    report(
+      'summarizer still runs after a counted isolate failure (parity)',
+      !isoStore.ok &&
+        isoStore.error.includes('stub child failure') &&
+        isoSummary?.body.includes('iso summary'),
+      JSON.stringify([isoStore.ok, isoStore.error, isoSummary?.body?.slice(0, 40)]),
     );
     report(
       'degraded manager returns null thread with empty posts/summary',

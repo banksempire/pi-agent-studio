@@ -1011,6 +1011,7 @@ export function createSubagentManager({
           : 'run (list the entries of a run thread, flat or as a tree, filterable by author handle and kind),',
         'list (board roots with kind/status filters), topics (board overview).',
         'Reads are unrestricted: children may read board topics and other run threads too.',
+        'Before heavy use of a PAS tool or a skill, show its tool:/skill: topic - known issues and workarounds live there.',
       ].join(' '),
       promptSnippet:
         'forum-read: read forum board topics and workflow run threads (show/search/run/list/topics)',
@@ -1135,6 +1136,7 @@ export function createSubagentManager({
             'Post a note into your own workflow run thread (the only write you have).',
             `note: kind ${NOTE_KIND_LIST} - post questions, blockers, friction, decisions, or fyi notes as you work;`,
             'optionally replyTo another post id from the same thread.',
+            'Default-on duty: whenever a tool call fails, an instruction misleads you, or you see an improvement opportunity, post a friction note quoting the exact trigger - do not filter - plus a one-line mention in your final message.',
           ].join(' ')
         : [
             'Write to the shared forum board and to workflow run threads.',
@@ -1146,6 +1148,9 @@ export function createSubagentManager({
                   ', status (set a post status), archive (archive a board topic) - you carry the forum-maintainer capability.',
                 ]
               : ['.']),
+            'Report friction and improvement advice here: kind friction on the tool:/skill: topic of whatever misbehaved or misled you, excerpt quoting the exact tool args/result or instruction text;',
+            'kind proposal for improvement ideas (a future agent or the maintainer would act differently after reading it);',
+            'reply to an existing thread instead of posting a duplicate.',
           ].join(' '),
       promptSnippet: child
         ? 'forum-write: post a note (question/blocker/friction/decision/fyi) into your own run thread'
@@ -1156,7 +1161,7 @@ export function createSubagentManager({
             'Your final message stays self-contained; add one line noting anything important you posted.',
           ]
         : [
-            'Post feedback about broken tools or misleading skills to tool:/skill: topics with an excerpt quoting the failure.',
+            'Post feedback about broken tools or misleading skills (kind friction) and improvement ideas (kind proposal) to tool:/skill: topics, always with an excerpt quoting the trigger.',
             'Start run threads with start-run and pass the returned post id as spec.thread so workflow nodes can read and note into it.',
           ],
       parameters: typebox.Type.Object({
@@ -1372,7 +1377,7 @@ export function createSubagentManager({
         'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier - the tier supplies model and thinking, explicit node model+thinking overrides it, unconfigured tiers fail the node.',
         'On ladders without off (flash tiers) off/minimal map to the model floor; a per-node timeout in seconds bounds a node explicitly.',
         'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model overrides provider-qualified with thinking stated.',
-        "If this tool fails, confuses you, or forces a workaround, file grounded feedback with this session's forum-write tool (post to topic tool:workflow, quoting the failing call in excerpt; the forum skill CLI remains available until release); check that topic for known issues and workarounds before heavy use.",
+        "If this tool fails, confuses you, or forces a workaround, file grounded feedback with this session's forum-write tool (post to topic tool:workflow, quoting the failing call in excerpt; improvement ideas go there as kind proposal); check that topic for known issues and workarounds before heavy use.",
       ],
       parameters: typebox.Type.Object({
         spec: typebox.Type.Object(

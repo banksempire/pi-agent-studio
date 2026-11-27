@@ -79,10 +79,12 @@ export class Scheduler {
     this.#onEvent = onEvent;
     this.#tickMs = tickMs;
     this.#peak = peak ?? ALWAYS_OPEN_PEAK;
+    const globalMax = normLimit(limits.globalMax, DEFAULT_SCHED_LIMITS.globalMax);
     this.#governor = new SlotGovernor({
-      globalMax: normLimit(limits.globalMax, DEFAULT_SCHED_LIMITS.globalMax),
+      globalMax,
       providerMax: normLimit(limits.providerMax, DEFAULT_SCHED_LIMITS.providerMax),
       modelMax: normLimit(limits.modelMax, DEFAULT_SCHED_LIMITS.modelMax),
+      perCallerMax: limits.perCallerMax,
     });
   }
 
@@ -270,7 +272,7 @@ export class Scheduler {
   async runNow(jobId) {
     const job = this.#journal.getJob(jobId);
     if (!job) return { ok: false, error: 'job not found' };
-    const slot = await this.#governor.waitForSlot(jobModelKey(job));
+    const slot = await this.#waitForSlot(job);
     try {
       return await this.fire(job, Date.now(), { manual: true });
     } finally {

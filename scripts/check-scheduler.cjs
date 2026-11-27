@@ -777,12 +777,19 @@ async function concurrencyTests() {
           JSON.stringify({ globalMax: 5, providerMax: 3, modelMax: 2 }),
       JSON.stringify(jr.loadSchedulerConfig()),
     );
+    report(
+      'scheduler config round-trips perCallerMax while absent keys stay absent',
+      jr.saveSchedulerConfig({ perCallerMax: 1 }) === true &&
+        JSON.stringify(jr.loadSchedulerConfig()) ===
+          JSON.stringify({ globalMax: 5, providerMax: 3, modelMax: 2, perCallerMax: 1 }),
+      JSON.stringify(jr.loadSchedulerConfig()),
+    );
     const reg = fakeRegistry();
     const s = new Scheduler({ journal: jr, registry: reg, limits: jr.loadSchedulerConfig() });
     const st = s.stats().limits;
     report(
       'boot builds the scheduler limits from the persisted config',
-      st.globalMax === 5 && st.providerMax === 3 && st.modelMax === 2,
+      st.globalMax === 5 && st.providerMax === 3 && st.modelMax === 2 && st.perCallerMax === 1,
       JSON.stringify(st),
     );
     s.setLimits({ globalMax: 7 });
@@ -793,6 +800,15 @@ async function concurrencyTests() {
       'setLimits applies runtime patches and rejects invalid values',
       st2.globalMax === 7 && st2.providerMax === 3 && st2.modelMax === 2 && st3.globalMax === 7,
       JSON.stringify(st3),
+    );
+    s.setLimits({ perCallerMax: 2 });
+    const st4 = s.stats().limits;
+    s.setLimits({ perCallerMax: 0 });
+    const st5 = s.stats().limits;
+    report(
+      'setLimits patches perCallerMax and rejects invalid values',
+      st4.perCallerMax === 2 && st5.perCallerMax === 2 && st5.globalMax === 7,
+      JSON.stringify(st5),
     );
     s.stop();
   }

@@ -1961,7 +1961,7 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 503, { error: 'scheduler unavailable (stub client mode)' });
       const body = await readBody(req);
       const patch = {};
-      for (const key of ['globalMax', 'providerMax', 'modelMax']) {
+      for (const key of ['globalMax', 'providerMax', 'modelMax', 'perCallerMax']) {
         const n = Number(body?.[key]);
         if (Number.isInteger(n) && n >= 1) patch[key] = n;
       }

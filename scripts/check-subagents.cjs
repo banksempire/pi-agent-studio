@@ -741,6 +741,171 @@ async function managerTests() {
   report('governor frees lane on release', gov.tryAcquire(govKey, '/wt-a') !== null);
   report('limits expose writePerCwd', gov.limits.writePerCwd === 1, JSON.stringify(gov.limits));
 
+  console.log('governor fifo pool (skip-when-blocked, per-caller share)');
+  report(
+    'perCallerMax defaults to half the global cap',
+    new SlotGovernor({ globalMax: 4 }).limits.perCallerMax === 2,
+  );
+  report(
+    'perCallerMax floors at 1 for tiny global caps',
+    new SlotGovernor({ globalMax: 1 }).limits.perCallerMax === 1,
+  );
+  report(
+    'perCallerMax override is kept',
+    new SlotGovernor({ globalMax: 4, perCallerMax: 3 }).limits.perCallerMax === 3,
+  );
+  report(
+    'invalid perCallerMax falls back to the derived default',
+    new SlotGovernor({ globalMax: 4, perCallerMax: 0 }).limits.perCallerMax === 2,
+  );
+  {
+    const fifo = new SlotGovernor({ globalMax: 1, providerMax: 9, modelMax: 9 });
+    const fifoKey = { provider: 'fifo', model: 'fifo/one' };
+    const heldSlot = await fifo.waitForSlot(fifoKey);
+    const admissionOrder = [];
+    let firstSlot = null;
+    let secondSlot = null;
+    const first = fifo.waitForSlot(fifoKey, null, 'caller-1').then((s) => {
+      firstSlot = s;
+      admissionOrder.push('first');
+    });
+    const second = fifo.waitForSlot(fifoKey, null, 'caller-2').then((s) => {
+      secondSlot = s;
+      admissionOrder.push('second');
+    });
+    await delay(40);
+    report(
+      'fifo pool parks both waiters while the global cap holds',
+      admissionOrder.length === 0 && fifo.size === 1,
+      JSON.stringify([admissionOrder, fifo.size]),
+    );
+    fifo.release(heldSlot);
+    await first;
+    report(
+      'fifo pool admits the first-arrival waiter first',
+      admissionOrder.join(',') === 'first',
+      JSON.stringify(admissionOrder),
+    );
+    report(
+      'fifo pool keeps the later waiter parked until the next release',
+      fifo.size === 1 && admissionOrder.length === 1,
+      JSON.stringify([fifo.size, admissionOrder]),
+    );
+    fifo.release(firstSlot);
+    await second;
+    report(
+      'fifo pool admits the second waiter after the first releases',
+      admissionOrder.join(',') === 'first,second',
+      JSON.stringify(admissionOrder),
+    );
+    fifo.release(secondSlot);
+    report('fifo pool drains to empty', fifo.size === 0, String(fifo.size));
+  }
+  {
+    const skip = new SlotGovernor({ globalMax: 2, providerMax: 9, modelMax: 9, writePerCwd: 1 });
+    const skipKey = { provider: 'skip', model: 'skip/one' };
+    const laneHolder = await skip.waitForSlot(skipKey, '/lane');
+    const poolHolder = await skip.waitForSlot(skipKey);
+    let writerSlot = null;
+    let readerSlot = null;
+    const writer = skip.waitForSlot(skipKey, '/lane').then((s) => {
+      writerSlot = s;
+    });
+    const reader = skip.waitForSlot(skipKey, null).then((s) => {
+      readerSlot = s;
+    });
+    await delay(40);
+    report(
+      'skip-when-blocked: blocked writer and later reader both park on a full pool',
+      writerSlot === null && readerSlot === null && skip.size === 2,
+      JSON.stringify([writerSlot !== null, readerSlot !== null, skip.size]),
+    );
+    skip.release(poolHolder);
+    await reader;
+    report(
+      'skip-when-blocked: lane-blocked head does not block the later reader',
+      readerSlot !== null && writerSlot === null && skip.size === 2,
+      JSON.stringify([writerSlot !== null, readerSlot !== null, skip.size]),
+    );
+    skip.release(laneHolder);
+    await writer;
+    report('skip-when-blocked: writer admitted once its lane frees', writerSlot !== null && skip.size === 2);
+    skip.release(readerSlot);
+    skip.release(writerSlot);
+    report('skip-when-blocked drains to empty', skip.size === 0, String(skip.size));
+  }
+  {
+    const solo = new SlotGovernor({ globalMax: 4, providerMax: 9, modelMax: 9 });
+    const soloKey = { provider: 'solo', model: 'solo/one' };
+    const soloSlots = [];
+    for (let i = 0; i < 4; i++) soloSlots.push(await solo.waitForSlot(soloKey, null, 'solo'));
+    report('single caller alone fills the whole pool uncapped', solo.size === 4, String(solo.size));
+    for (const s of soloSlots) solo.release(s);
+  }
+  {
+    const fair = new SlotGovernor({ globalMax: 4, providerMax: 9, modelMax: 9 });
+    const fairKey = { provider: 'fair', model: 'fair/one' };
+    const big1 = await fair.waitForSlot(fairKey, null, 'big');
+    const big2 = await fair.waitForSlot(fairKey, null, 'big');
+    report('big caller grows to 2 while alone', fair.size === 2, String(fair.size));
+    const smallSlots = [];
+    let smallCount = 0;
+    const small1 = fair.waitForSlot(fairKey, null, 'small').then((s) => {
+      smallSlots.push(s);
+      smallCount++;
+    });
+    const small2 = fair.waitForSlot(fairKey, null, 'small').then((s) => {
+      smallSlots.push(s);
+      smallCount++;
+    });
+    await small1;
+    await small2;
+    report(
+      'small caller admitted up to its share while the big caller is inflight',
+      smallCount === 2 && fair.size === 4,
+      JSON.stringify([smallCount, fair.size]),
+    );
+    let bigThirdSlot = null;
+    let smallThirdSlot = null;
+    const big3 = fair.waitForSlot(fairKey, null, 'big').then((s) => {
+      bigThirdSlot = s;
+    });
+    fair.waitForSlot(fairKey, null, 'small').then((s) => {
+      smallThirdSlot = s;
+    });
+    await delay(40);
+    report(
+      'big caller share-capped at 2 while the small caller is inflight',
+      bigThirdSlot === null && fair.size === 4,
+      JSON.stringify([bigThirdSlot !== null, fair.size]),
+    );
+    fair.release(smallSlots[0]);
+    await delay(40);
+    report(
+      'freed slot goes to the parked small waiter, not the share-blocked big head',
+      smallThirdSlot !== null && bigThirdSlot === null && fair.size === 4,
+      JSON.stringify([smallThirdSlot !== null, bigThirdSlot !== null, fair.size]),
+    );
+    fair.release(smallSlots[1]);
+    await delay(40);
+    report(
+      'big caller stays capped while the small caller still holds a slot',
+      bigThirdSlot === null,
+      String(bigThirdSlot !== null),
+    );
+    fair.release(smallThirdSlot);
+    await big3;
+    report(
+      'big caller uncapped again once the small caller goes quiet',
+      bigThirdSlot !== null && fair.size === 3,
+      String(fair.size),
+    );
+    fair.release(big1);
+    fair.release(big2);
+    fair.release(bigThirdSlot);
+    report('fairness block drains to empty', fair.size === 0, String(fair.size));
+  }
+
   appendChildRule({ match: 'slow write', behavior: 'slow', ms: 200, reply: 'slow done' });
   const slowStart = Date.now();
   const sameCwd = await manager.runWorkflow(parentId, {

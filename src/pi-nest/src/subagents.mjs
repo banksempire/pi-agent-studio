@@ -563,7 +563,7 @@ export function createSubagentManager({
     run.status = 'queued';
     feed.status(run.status);
     const writeLane = run.mode === 'write' ? resolveRunCwd(run, parentSession) : null;
-    const slot = await governor.waitForSlot(modelKeyOf(model), writeLane);
+    const slot = await governor.waitForSlot(modelKeyOf(model), writeLane, run.parent);
     if (run.status === 'aborted') {
       run.error = run.error || 'parent aborted while queued';
       governor.release(slot);

@@ -116,10 +116,11 @@ async function roundtripTests() {
   report('reply to a reply nests and carries ref', r2.parent_id === r1.id && r2.ref === 'abc1234');
   const shown = await store.show({ id: p1.id });
   report(
-    'show renders the whole thread',
+    'show {id} default renders the post alone (redesign: depth 0 supersedes full subtree)',
     shown.includes('grep drops matches') &&
-      shown.includes('nested verdict') &&
-      shown.includes('ref: abc1234'),
+      shown.includes('call failed with X') &&
+      !shown.includes('nested verdict') &&
+      !shown.includes('repro on 26.9'),
   );
   const exported = await store.exportTopic({ topic: 'tool:grep', json: true });
   report('export json roundtrip', exported.length === 3 && exported.every((e) => typeof e.body === 'string'));
@@ -183,7 +184,7 @@ async function roundtripTests() {
   await store.setStatus(p1.id, 'confirmed', { maintainer: true });
   const snapshot = await store.reply({ id: p1.id, body: 'snapshot inherits confirmed' });
   report('status change lands and replies snapshot it', snapshot.status === 'confirmed');
-  return { store, p1, r2, dir };
+  return { store, p1, r1, r2, snapshot, dir };
 }
 
 async function maintainerTests(store, p1) {
@@ -266,7 +267,15 @@ async function runTests(store, p1) {
     'runThread reads flat',
     thread.entries.length === 5 && thread.slug === `run-${root.id}` && thread.archived === false,
   );
-  report('run root showable by id', (await store.show({ id: root.id })).includes('which port?'));
+  const runShowDefault = await store.show({ id: root.id });
+  report(
+    'run root show default is post-only (redesign: depth 0)',
+    runShowDefault.includes('job one') && !runShowDefault.includes('which port?'),
+  );
+  report(
+    'run root show depth 2 reaches grandchildren',
+    (await store.show({ id: root.id, depth: 2 })).includes('which port?'),
+  );
   report('runThread rejects board ids', (await caught(store.runThread(p1.id))) instanceof ForumError);
   const token = 'RUNTOKEN-quiet-xyzzy';
   await store.runPost({ run: root.id, kind: 'fyi', body: `secret ${token}` });
@@ -465,6 +474,137 @@ async function legacyTests() {
   report('migration committed', gitLog(dir).includes('migrate legacy entries.jsonl (2 entries)'));
 }
 
+async function showDepthTests(store, p1, r2) {
+  console.log('show depth neighborhood');
+  const d0 = await store.show({ id: r2.id });
+  report(
+    'depth 0 renders only the target post with full text',
+    d0.includes('nested verdict') &&
+      d0.includes('ref: abc1234') &&
+      !d0.includes('repro on 26.9') &&
+      !d0.includes('grep drops matches'),
+  );
+  const d1 = await store.show({ id: p1.id, depth: 1 });
+  report(
+    'depth 1 shows the target plus children only',
+    d1.includes('grep drops matches') &&
+      d1.includes('repro on 26.9') &&
+      d1.includes('snapshot inherits confirmed') &&
+      !d1.includes('nested verdict'),
+  );
+  const d2 = await store.show({ id: p1.id, depth: 2 });
+  report(
+    'depth 2 adds grandchildren to the neighborhood',
+    d2.includes('repro on 26.9') &&
+      d2.includes('nested verdict') &&
+      d2.includes('snapshot inherits confirmed'),
+  );
+  const up = await store.show({ id: r2.id, depth: 2 });
+  report(
+    'depth 2 walks ancestors to the thread root',
+    up.includes('nested verdict') && up.includes('repro on 26.9') && up.includes('grep drops matches'),
+  );
+  report(
+    'depth larger than the chain length is safe',
+    (await store.show({ id: p1.id, depth: 9 })).includes('nested verdict'),
+  );
+  report('string depth accepted', (await store.show({ id: p1.id, depth: '1' })).includes('repro on 26.9'));
+  report(
+    'negative depth rejected',
+    (await caught(store.show({ id: p1.id, depth: -1 }))) instanceof ForumError,
+  );
+  report(
+    'non-integer depth rejected',
+    (await caught(store.show({ id: p1.id, depth: 1.5 }))) instanceof ForumError,
+  );
+  const longBody = `${'lorem '.repeat(150)}trailing marker`;
+  const longReply = await store.reply({ id: p1.id, body: longBody });
+  const dLong = await store.show({ id: p1.id, depth: 1 });
+  const previewLine = dLong.split('\n').find((l) => l.includes('lorem'));
+  report(
+    'neighbor bodies collapse into one 600-char preview line',
+    longReply.body.length > 600 &&
+      previewLine !== undefined &&
+      previewLine.length <= 620 &&
+      !dLong.includes('trailing marker'),
+  );
+}
+
+async function topicStatusShowTests(store) {
+  console.log('show topic status filter');
+  const openRoot = await store.post({
+    topic: 'showstatus',
+    kind: 'note',
+    title: 'status-show open root',
+    body: 'open root body',
+  });
+  await store.reply({ id: openRoot.id, body: 'open child reply' });
+  const addrRoot = await store.post({
+    topic: 'showstatus',
+    kind: 'note',
+    title: 'status-show addressed root',
+    body: 'addressed root body',
+  });
+  const addrChild = await store.reply({ id: addrRoot.id, body: 'addressed child reply' });
+  const addrGrand = await store.reply({ id: addrChild.id, body: 'addressed grandchild reply' });
+  await store.setStatus(addrRoot.id, 'addressed', { maintainer: true });
+  const openOnly = await store.show({ topic: 'showstatus', status: 'open' });
+  report(
+    'show status=open renders open threads only',
+    openOnly.includes('status-show open root') &&
+      openOnly.includes('open child reply') &&
+      !openOnly.includes('status-show addressed root') &&
+      !openOnly.includes('addressed child reply'),
+  );
+  const addressedOnly = await store.show({ topic: 'showstatus', status: 'addressed' });
+  report(
+    'show status=addressed renders addressed roots with full subtree',
+    addressedOnly.includes('status-show addressed root') &&
+      addressedOnly.includes('addressed grandchild reply') &&
+      !addressedOnly.includes('status-show open root'),
+  );
+  const everything = await store.show({ topic: 'showstatus' });
+  const allView = await store.show({ topic: 'showstatus', status: 'all' });
+  report(
+    'show without status renders everything (default unchanged)',
+    everything.includes('status-show open root') && everything.includes('status-show addressed root'),
+  );
+  report('show status=all matches the default view', allView === everything);
+  report(
+    'filtered-empty status omits threads without tombstones',
+    (await store.show({ topic: 'showstatus', status: 'wontfix' })).includes(
+      'no wontfix threads on showstatus',
+    ),
+  );
+  report(
+    'show status=confirmed matches nothing on the fixture',
+    (await store.show({ topic: 'showstatus', status: 'confirmed' })).includes(
+      'no confirmed threads on showstatus',
+    ),
+  );
+  report(
+    'invalid show status rejected',
+    (await caught(store.show({ topic: 'showstatus', status: 'nope' }))) instanceof ForumError,
+  );
+  await store.setStatus(openRoot.id, 'confirmed', { maintainer: true });
+  const unresolved = await store.show({ topic: 'showstatus', status: 'unresolved' });
+  report(
+    'show status=unresolved keeps confirmed roots with their subtree',
+    unresolved.includes('status-show open root') &&
+      unresolved.includes('open child reply') &&
+      !unresolved.includes('status-show addressed root'),
+  );
+  report(
+    'show status=open drops confirmed roots',
+    !(await store.show({ topic: 'showstatus', status: 'open' })).includes('status-show open root'),
+  );
+  const neighborShow = await store.show({ id: addrGrand.id, depth: 2 });
+  report(
+    'depth neighbors are never status-filtered',
+    neighborShow.includes('addressed child reply') && neighborShow.includes('status-show addressed root'),
+  );
+}
+
 async function boardViewTests(store, p1) {
   console.log('board views');
   const list = await store.list({});
@@ -511,6 +651,7 @@ async function statsTests() {
     'CREATE TABLE tool_usage (tool_name TEXT, day TEXT, calls INTEGER, errors INTEGER, PRIMARY KEY (tool_name, day))',
   );
   db.prepare("INSERT INTO tool_usage VALUES ('grep', date('now'), 10, 2)").run();
+  db.prepare("INSERT INTO tool_usage VALUES ('grep', date('now', '-20 days'), 40, 8)").run();
   db.close();
   const store = createForumStore({ dir: path.join(TMP, 'board'), telemetryDb: dbFile });
   const out = await store.stats({});
@@ -521,6 +662,16 @@ async function statsTests() {
   );
   const withDays = await store.stats({ days: '3' });
   report('stats --days narrows the window', withDays.includes('calls (3d)'), withDays.split('\n')[0]);
+  const digestDefault = await store.digest({ topic: 'tool:grep' });
+  report(
+    'digest telemetry window defaults to 7 days',
+    digestDefault.includes('telemetry: 10 calls, 2 errors (20%)'),
+  );
+  const digestDays = await store.digest({ topic: 'tool:grep', days: '30' });
+  report(
+    'digest --days widens the telemetry window',
+    digestDays.includes('telemetry: 50 calls, 10 errors (20%)'),
+  );
   report(
     'stats without a telemetry db reports unavailability',
     (await createForumStore({ dir: path.join(TMP, 'board') }).stats({})).includes('telemetry unavailable'),
@@ -594,7 +745,7 @@ async function selftestTests() {
 async function main() {
   await importTests();
   await resolutionTests();
-  const { store, p1 } = await roundtripTests();
+  const { store, p1, r2 } = await roundtripTests();
   await maintainerTests(store, p1);
   await gitTests(store);
   await runTests(store, p1);
@@ -602,6 +753,8 @@ async function main() {
   await parallelTests();
   await truncationTests(store);
   await legacyTests();
+  await showDepthTests(store, p1, r2);
+  await topicStatusShowTests(store);
   await boardViewTests(store, p1);
   await statsTests();
   await cliTests();

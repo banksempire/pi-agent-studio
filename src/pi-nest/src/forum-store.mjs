@@ -258,7 +258,7 @@ function authorInfoLine(info) {
     .join(' · ');
 }
 
-function renderEntry(entries, e, indent = '') {
+function renderEntry(entries, e, indent = '', levels = Number.POSITIVE_INFINITY) {
   const head = `${indent}#${e.id} [${e.kind}] [${e.status}] ${e.topic}${e.title ? ` — ${e.title}` : ''}`;
   const lines = [head];
   lines.push(`${indent}    ${fmtDate(e.ts)} · ${e.author}`);
@@ -274,10 +274,65 @@ function renderEntry(entries, e, indent = '') {
   }
   if (e.ref) lines.push(`${indent}    ref: ${e.ref}`);
   lines.push(`${indent}    ${e.body}`);
-  for (const r of repliesOf(entries, e.id)) {
-    lines.push(...renderEntry(entries, r, `${indent}  → `));
+  if (levels > 0) {
+    for (const r of repliesOf(entries, e.id)) {
+      lines.push(...renderEntry(entries, r, `${indent}  → `, levels - 1));
+    }
   }
   return lines;
+}
+
+function previewText(body, limit = 600) {
+  const flat = String(body).replace(/\s+/g, ' ').trim();
+  return flat.length > limit ? `${flat.slice(0, limit)}…` : flat;
+}
+
+function renderNeighbor(e, indent, marker) {
+  return [
+    `${indent}${marker} #${e.id} [${e.kind}] [${e.status}] ${e.author}${e.title ? ` — ${e.title}` : ''}`,
+    `${indent}${marker}     ${previewText(e.body)}`,
+  ];
+}
+
+function renderDescendantLevels(entries, id, depth, indent) {
+  const lines = [];
+  if (depth <= 0) return lines;
+  for (const r of repliesOf(entries, id)) {
+    lines.push(...renderNeighbor(r, indent, '↓'));
+    lines.push(...renderDescendantLevels(entries, r.id, depth - 1, `  ${indent}`));
+  }
+  return lines;
+}
+
+function renderNeighborhood(entries, e, depth) {
+  const lines = renderEntry(entries, e, '', 0);
+  let up = e.parent_id;
+  let indent = '  ';
+  let levels = depth;
+  while (up !== undefined && levels > 0) {
+    const p = byId(entries, up);
+    if (!p) break;
+    lines.push(...renderNeighbor(p, indent, '↑'));
+    up = p.parent_id;
+    indent = `  ${indent}`;
+    levels -= 1;
+  }
+  lines.push(...renderDescendantLevels(entries, e.id, depth, '  '));
+  return lines;
+}
+
+function depthLevels(value) {
+  if (value === undefined) return 0;
+  const n = typeof value === 'number' ? value : Number.parseInt(String(value), 10);
+  if (!Number.isInteger(n) || n < 0) throw new ForumError('show: depth must be a non-negative integer');
+  return n;
+}
+
+function statusFilteredRoots(roots, status) {
+  if (status === undefined || status === 'all') return roots;
+  if (status === 'unresolved') return roots.filter((e) => e.status === 'open' || e.status === 'confirmed');
+  const want = checkStatus(status);
+  return roots.filter((e) => e.status === want);
 }
 
 function requireString(value, message) {
@@ -365,6 +420,11 @@ function parseSince(v, now = Date.now()) {
   const abs = Date.parse(v ?? '');
   if (!Number.isNaN(abs)) return abs;
   throw new ForumError(`invalid --since '${v}' (use Nd like 7d, or an ISO date)`);
+}
+
+function daysWindow(value) {
+  const n = typeof value === 'number' ? value : Number.parseInt(value ?? '', 10);
+  return Number.isInteger(n) && n > 0 ? n : 7;
 }
 
 function loadTelemetry(dbFile, days) {
@@ -795,13 +855,23 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
         const id = integerId(opts.id, 'show');
         const found = findEverywhere(id);
         if (!found) throw new ForumError(`no entry #${id}`);
-        return `${renderEntry(readJsonl(fileFor(found)), found.entry).join('\n')}\n`;
+        const entries = readJsonl(fileFor(found));
+        const depth = depthLevels(opts.depth);
+        if (depth === 0) return `${renderEntry(entries, found.entry, '', 0).join('\n')}\n`;
+        return `${renderNeighborhood(entries, found.entry, depth).join('\n')}\n`;
       }
       const topic = normalizeTopic(requireString(opts.topic, 'show: pass a topic slug or post id'));
       const { entries, archived } = loadTopic(topic);
       if (entries.length === 0) return `no entries on ${topic} yet\n`;
+      const roots = statusFilteredRoots(
+        entries.filter((x) => !x.parent_id),
+        opts.status,
+      );
+      if (roots.length === 0 && opts.status !== undefined && opts.status !== 'all') {
+        return `no ${opts.status} threads on ${topic}\n`;
+      }
       const lines = [`== ${topic}${archived ? ' (archived)' : ''} ==`, ''];
-      for (const e of entries.filter((x) => !x.parent_id)) lines.push(...renderEntry(entries, e), '');
+      for (const e of roots) lines.push(...renderEntry(entries, e), '');
       return `${lines.join('\n')}\n`;
     },
 
@@ -839,6 +909,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       const since = opts.since !== undefined ? parseSince(String(opts.since)) : 0;
       const statusFilter = opts.status !== undefined ? checkStatus(opts.status) : null;
       const onlyTopic = opts.topic !== undefined ? normalizeTopic(String(opts.topic)) : null;
+      const days = daysWindow(opts.days);
       const groups = new Map();
       for (const slug of activeSlugs()) {
         if (onlyTopic && slug !== onlyTopic) continue;
@@ -865,7 +936,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       }
       const now = Date.now();
       const lines = [];
-      const telemetry = telemetryDb ? loadTelemetry(telemetryDb, 7) : null;
+      const telemetry = telemetryDb ? loadTelemetry(telemetryDb, days) : null;
       for (const [slug, { entries, picked }] of groups) {
         lines.push(`== ${slug} ==`);
         if (slug.startsWith('tool:')) {
@@ -930,10 +1001,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     },
 
     async stats(opts = {}) {
-      const days =
-        typeof opts.days === 'string' && Number.parseInt(opts.days, 10) > 0
-          ? Number.parseInt(opts.days, 10)
-          : 7;
+      const days = daysWindow(opts.days);
       const rows = telemetryDb ? loadTelemetry(telemetryDb, days) : null;
       if (rows === null) {
         return `telemetry unavailable (no readable studio.db at ${telemetryDb ?? 'telemetry db not configured'})\n`;
@@ -1175,11 +1243,20 @@ export async function runSelftest({ dir } = {}) {
         'CREATE TABLE tool_usage (tool_name TEXT, day TEXT, calls INTEGER, errors INTEGER, PRIMARY KEY (tool_name, day))',
       );
       db.prepare("INSERT INTO tool_usage VALUES ('grep', date('now'), 10, 2)").run();
+      db.prepare("INSERT INTO tool_usage VALUES ('grep', date('now', '-21 days'), 5, 1)").run();
       db.close();
     }
     const tele = createForumStore({ dir: freshRoot, telemetryDb: teleDb });
     const digestOut = await tele.digest({ topic: 'tool:grep' });
-    assert(digestOut.includes('telemetry: 10 calls, 2 errors (20%)'), 'digest joins telemetry');
+    assert(
+      digestOut.includes('telemetry: 10 calls, 2 errors (20%)'),
+      'digest joins telemetry over the default 7d window',
+    );
+    const digestDaysOut = await tele.digest({ topic: 'tool:grep', days: '30' });
+    assert(
+      digestDaysOut.includes('telemetry: 15 calls, 3 errors (20%)'),
+      'digest days param widens the telemetry window',
+    );
 
     process.env.FORUM_GIT = '0';
     await fresh.post({ topic: 'gitoff', kind: 'note', title: 'g1', body: 'b' });
@@ -1249,10 +1326,22 @@ export async function runSelftest({ dir } = {}) {
     );
     const thread = await fresh.runThread(runRoot.id);
     assert(thread.entries.length === 6 && thread.archived === false, 'run thread flat read');
-    const runShow = await fresh.show({ id: runRoot.id });
+    const runShow0 = await fresh.show({ id: runRoot.id });
     assert(
-      runShow.includes('role: engine') && runShow.includes('which port?'),
-      'show renders run thread with author_info',
+      runShow0.includes('upgrade job') &&
+        runShow0.includes('role: engine') &&
+        !runShow0.includes('which port?'),
+      'show {id} default renders the post alone (depth 0 redesign)',
+    );
+    const runShow1 = await fresh.show({ id: runRoot.id, depth: 1 });
+    assert(
+      runShow1.includes('node build') && !runShow1.includes('which port?'),
+      'show {id, depth:1} renders run children but not grandchildren',
+    );
+    const runShow = await fresh.show({ id: runRoot.id, depth: 2 });
+    assert(
+      runShow.includes('node build') && runShow.includes('which port?') && runShow.includes('all green'),
+      'show {id, depth} renders the run neighborhood across levels',
     );
 
     const runToken = 'RUNTOKEN-xyzzy';

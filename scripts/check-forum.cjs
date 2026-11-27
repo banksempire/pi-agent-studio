@@ -1,7 +1,8 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
+const { DatabaseSync } = require('node:sqlite');
 const { pathToFileURL } = require('node:url');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -328,10 +329,23 @@ async function parallelTests() {
   }
   jobs.push(writers[0].reply({ id: seed.id, body: 'parallel reply A' }));
   jobs.push(writers[1].reply({ id: seed.id, body: 'parallel reply B' }));
-  const results = await Promise.all(jobs);
+  const results = await Promise.all(
+    jobs.map((p) =>
+      p.then(
+        (v) => ({ ok: true, v }),
+        (e) => ({ ok: false, e }),
+      ),
+    ),
+  );
+  const rejected = results.filter((r) => !r.ok);
   report(
     'all 6 concurrent mutations succeed',
-    results.every((r) => r && typeof r.id === 'number'),
+    rejected.length === 0,
+    rejected.map((r) => r.e.message).join('; '),
+  );
+  report(
+    'every concurrent mutation returned an entry',
+    results.every((r) => r.ok && typeof r.v.id === 'number'),
   );
   const entries = await writers[0].exportTopic({ topic: 'conventions', json: true });
   const ids = entries.map((e) => e.id);
@@ -362,7 +376,7 @@ async function truncationTests(store) {
   );
   report(
     'truncation names the caller pointer',
-    bigPost.body.endsWith(`… [truncated at 256KiB — full text: ${pointer}]`),
+    bigPost.body.endsWith(`… [truncated — full text: ${pointer}]`),
   );
   const smallPost = await store.post({ topic: 'bigpost', kind: 'note', title: 'small', body: 'tiny' });
   report('small bodies pass through untouched', smallPost.body === 'tiny');
@@ -376,7 +390,31 @@ async function truncationTests(store) {
     'truncation without pointer stays bounded',
     noPointer.body.endsWith('full text: (no pointer supplied)]'),
   );
-  report('stored file carries the truncated body', gitStatus(dir) === '');
+  const surrogateBody = `${'x'.repeat(BODY_LIMIT - 1)}😀`;
+  const surrogatePost = await store.post({
+    topic: 'bigpost',
+    kind: 'note',
+    title: 'surrogate',
+    body: surrogateBody,
+    truncatePointer: pointer,
+  });
+  report(
+    'truncation never splits a surrogate pair',
+    !/[\uD800-\uDFFF]/.test(surrogatePost.body.slice(0, BODY_LIMIT)),
+    JSON.stringify(surrogatePost.body.slice(0, 12)),
+  );
+  const storedLines = fs
+    .readFileSync(path.join(dir, 'topics', 'bigpost.jsonl'), 'utf8')
+    .trim()
+    .split('\n');
+  const storedBig = storedLines.map((l) => JSON.parse(l)).find((e) => e.id === bigPost.id);
+  report(
+    'stored file carries the marker and capped length',
+    storedBig?.body === bigPost.body &&
+      storedBig.body.endsWith(`… [truncated — full text: ${pointer}]`) &&
+      storedBig.body.length < big.length,
+    String(storedBig?.body?.length),
+  );
 }
 
 async function legacyTests() {
@@ -446,8 +484,8 @@ async function boardViewTests(store, p1) {
     (await store.digest({ topic: 'tool:grep' })).includes('== tool:grep =='),
   );
   report(
-    'digest --since renders',
-    typeof (await store.digest({ since: '7d', topic: 'tool:grep' })) === 'string',
+    'digest --since renders content',
+    (await store.digest({ since: '7d', topic: 'tool:grep' })).includes('grep drops matches'),
   );
   report('show unknown id rejected', (await caught(store.show({ id: 999999 }))) instanceof ForumError);
   report('search without query rejected', (await caught(store.search({}))) instanceof ForumError);
@@ -463,6 +501,84 @@ async function boardViewTests(store, p1) {
     'show of archived topic still renders',
     (await store.show({ topic: 'conventions' })).includes('(archived)'),
   );
+}
+
+async function statsTests() {
+  console.log('stats');
+  const dbFile = path.join(TMP, 'stats-telemetry.db');
+  const db = new DatabaseSync(dbFile);
+  db.exec(
+    'CREATE TABLE tool_usage (tool_name TEXT, day TEXT, calls INTEGER, errors INTEGER, PRIMARY KEY (tool_name, day))',
+  );
+  db.prepare("INSERT INTO tool_usage VALUES ('grep', date('now'), 10, 2)").run();
+  db.close();
+  const store = createForumStore({ dir: path.join(TMP, 'board'), telemetryDb: dbFile });
+  const out = await store.stats({});
+  report(
+    'stats renders the telemetry table string',
+    typeof out === 'string' && out.includes('calls (7d)') && out.includes('grep') && out.includes('20.0'),
+    out.split('\n')[0],
+  );
+  const withDays = await store.stats({ days: '3' });
+  report('stats --days narrows the window', withDays.includes('calls (3d)'), withDays.split('\n')[0]);
+  report(
+    'stats without a telemetry db reports unavailability',
+    (await createForumStore({ dir: path.join(TMP, 'board') }).stats({})).includes('telemetry unavailable'),
+  );
+}
+
+async function cliTests() {
+  console.log('cli surface');
+  const dir = path.join(TMP, 'cli');
+  const cli = path.join(PRODUCT_ROOT, 'scripts', 'forum-cli.mjs');
+  const cliEnv = { ...process.env, PI_STUDIO_FORUM_DIR: dir, FORUM_GIT: '0' };
+  const plainEnv = { ...process.env, PI_STUDIO_FORUM_DIR: dir };
+  delete plainEnv.FORUM_GIT;
+  const runCli = (args, env = cliEnv) =>
+    spawnSync(process.execPath, [cli, ...args], { cwd: PRODUCT_ROOT, encoding: 'utf8', env });
+  const spawnPost = (i) =>
+    new Promise((resolve) => {
+      const c = spawn(
+        process.execPath,
+        [
+          cli,
+          'post',
+          'cli-probe',
+          '--kind',
+          'note',
+          '--title',
+          `cli-${i}`,
+          '--body',
+          `cross-process body ${i}`,
+        ],
+        { cwd: PRODUCT_ROOT, env: { ...process.env, PI_STUDIO_FORUM_DIR: dir, FORUM_GIT: '0' } },
+      );
+      let out = '';
+      c.stdout.on('data', (d) => (out += d));
+      c.stderr.on('data', (d) => (out += d));
+      c.on('close', (code) => resolve({ code, out }));
+    });
+  const seed = createForumStore({ dir });
+  const seedPost = await seed.post({ topic: 'cli-probe', kind: 'note', title: 'seed', body: 'seed body' });
+  const procs = await Promise.all([0, 1, 2, 3].map(spawnPost));
+  report(
+    'all 4 cli post processes exit 0',
+    procs.every((r) => r.code === 0),
+    JSON.stringify(procs.map((r) => [r.code, r.out.trim()])),
+  );
+  const entries = await seed.exportTopic({ topic: 'cli-probe', json: true });
+  report('all 4 cross-process posts persisted', entries.length === 5, String(entries.length));
+  const ids = entries.map((e) => e.id);
+  const missing = [];
+  for (let i = seedPost.id; i <= Math.max(...ids); i++) if (!ids.includes(i)) missing.push(i);
+  report('no id gaps across cli processes', missing.length === 0, missing.join(','));
+  report('unknown command exits non-zero', runCli(['nope']).status !== 0);
+  report(
+    'status without --maintainer exits non-zero',
+    runCli(['status', String(seedPost.id), 'confirmed']).status !== 0,
+  );
+  const selftestProc = runCli(['selftest'], plainEnv);
+  report('selftest exits 0', selftestProc.status === 0, selftestProc.stderr.slice(-300));
 }
 
 async function selftestTests() {
@@ -487,6 +603,8 @@ async function main() {
   await truncationTests(store);
   await legacyTests();
   await boardViewTests(store, p1);
+  await statsTests();
+  await cliTests();
   await selftestTests();
 
   try {

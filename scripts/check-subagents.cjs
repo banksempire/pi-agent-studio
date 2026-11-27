@@ -802,8 +802,15 @@ async function managerTests() {
   report(
     'write child receives hands tools',
     Array.isArray(wfRec?.tools) &&
-      wfRec.tools.join(',') === 'read,grep,find,ls,forum-read,edit,write,bash,forum-write',
+      wfRec.tools.join(',') === 'read,grep,find,ls,forum-read,forum-write,edit,write,bash',
     JSON.stringify(wfRec?.tools),
+  );
+  report(
+    'read child carries the forum tools in its allowlist',
+    childSessionRecords().some(
+      (s) => Array.isArray(s.tools) && s.tools.join(',') === 'read,grep,find,ls,forum-read,forum-write',
+    ),
+    JSON.stringify(childSessionRecords().map((s) => s.tools)),
   );
   report(
     'write child gets hands-on contract (no commits)',
@@ -1694,11 +1701,6 @@ async function managerTests() {
     });
     appendChildRule({ match: 'thread probe', behavior: 'reply', reply: 'thread node done' });
     appendChildRule({
-      match: 'run summarizer',
-      behavior: 'reply',
-      reply: 'run summary: all nodes completed, zero open questions, zero blockers',
-    });
-    appendChildRule({
       match: 'audit [forum post',
       behavior: 'call-tool',
       tool: 'forum-write',
@@ -1707,7 +1709,7 @@ async function managerTests() {
         kind: 'blocker',
         title: 'scan preview insufficient',
         body: 'the scan reference block truncates the full result; fetching with forum-read before auditing',
-        topic: 'tool:workflow',
+        topic: 'workspace-conventions',
       },
       reply: 'audit done; posted a blocker note into the run thread',
     });
@@ -1860,8 +1862,13 @@ async function managerTests() {
       auditTranscript.slice(-80),
     );
     report(
+      'child forum-write command union schema is exactly note',
+      commandUnion(childWriteTool()) === 'note',
+      commandUnion(childWriteTool()),
+    );
+    report(
       'child note cannot reach a board topic (topic param ignored)',
-      !fs.existsSync(path.join(forumDir, 'topics', 'tool:workflow.jsonl')),
+      !fs.existsSync(path.join(forumDir, 'topics', 'workspace-conventions.jsonl')),
     );
     report(
       'run thread author_info splits engine posts from the child note',
@@ -2008,6 +2015,19 @@ async function managerTests() {
       manualThread > 0,
       String(started?.content?.[0]?.text ?? ''),
     );
+    const mainRead = threadManager.toolsFor(parentId).find((t) => t.name === 'forum-read');
+    const pagedShow = await mainRead.execute('fr-1', {
+      command: 'show',
+      id: threaded.thread,
+      offset: 1,
+      limit: 2,
+    });
+    const pagedText = String(pagedShow?.content?.[0]?.text ?? '');
+    report(
+      'forum-read show pages a run thread with the lines header',
+      /^lines 2-3 of \d+\n/.test(pagedText),
+      pagedText.split('\n')[0],
+    );
     appendChildRule({ match: 'attach probe', behavior: 'reply', reply: 'attached node done' });
     const attachWf = await threadManager.runWorkflow(parentId, {
       name: 'attached',
@@ -2100,6 +2120,63 @@ async function managerTests() {
     else process.env.FORUM_GIT = prevGitFlag;
     threadManager?.gc({ session: parentId });
     noTierManager?.gc({ session: parentId });
+  }
+
+  console.log('job input');
+  const { payloadFromInput } = await import(
+    pathToFileURL(path.join(PRODUCT_ROOT, 'src', 'pi-studio', 'server', 'job-input.mjs')).href
+  );
+  report(
+    'payloadFromInput carries maintainer true and false',
+    payloadFromInput({ maintainer: true }).maintainer === true &&
+      payloadFromInput({ maintainer: false }).maintainer === false,
+    JSON.stringify([payloadFromInput({ maintainer: true }), payloadFromInput({ maintainer: false })]),
+  );
+
+  console.log('registry capability roundtrip');
+  {
+    const { AgentRegistry } = await import(pathToFileURL(path.join(NEST, 'registry.mjs')).href);
+    const { openJournal } = await import(pathToFileURL(path.join(NEST, 'journal.mjs')).href);
+    const capDb = path.join(TMP, 'capability-roundtrip.db');
+    const capCwd = path.join(TMP, 'capability-cwd');
+    fs.mkdirSync(capCwd, { recursive: true });
+    const j1 = openJournal(capDb);
+    const regA = new AgentRegistry({ journal: j1 });
+    const { file } = regA.createSession(capCwd);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      `${JSON.stringify({ type: 'session', id: 'capability-roundtrip', timestamp: new Date().toISOString(), cwd: capCwd })}\n`,
+    );
+    report(
+      'setPendingCapability stores the capability on the pending session',
+      regA.setPendingCapability(file, FORUM_MAINTAINER_CAPABILITY)?.capability ===
+        FORUM_MAINTAINER_CAPABILITY,
+      JSON.stringify(regA.pendingInfo(file)),
+    );
+    j1.close();
+    const j2 = openJournal(capDb);
+    const toolsForCalls = [];
+    const regB = new AgentRegistry({ journal: j2 });
+    regB.setSubagents({
+      toolsFor: (agentId, opts) => {
+        toolsForCalls.push({ agentId, ...opts });
+        return [];
+      },
+    });
+    await regB.recover();
+    report(
+      'capability restores from the journal into pending after boot',
+      regB.pendingInfo(file)?.capability === FORUM_MAINTAINER_CAPABILITY,
+      JSON.stringify(regB.pendingInfo(file)),
+    );
+    await regB.open(file);
+    report(
+      'restored capability reaches toolsFor on session open',
+      toolsForCalls.some((c) => c.agentId === file && c.capability === FORUM_MAINTAINER_CAPABILITY),
+      JSON.stringify(toolsForCalls),
+    );
+    j2.close();
   }
 
   return { manager, parentId };

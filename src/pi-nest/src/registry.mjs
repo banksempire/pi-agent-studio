@@ -10,6 +10,7 @@ export const WATCHDOG_INTERVAL_MS = 30 * 1000;
 export const PARTIAL_SNAPSHOT_MS = 500;
 export const RESUME_SLACK_MS = 10 * 1000;
 export const TAIL_BYTES = 64 * 1024;
+export const FORUM_MAINTAINER_CAPABILITY = 'forum-maintainer';
 
 const NUDGE_SHORT =
   '[gateway restart] Your previous reply was cut off mid-generation. Continue exactly where it stopped.';

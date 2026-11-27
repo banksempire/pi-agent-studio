@@ -1,5 +1,6 @@
 import { countCronMatches, nextCronTime } from './cron.mjs';
 import { SlotGovernor } from './governor.mjs';
+import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 
 export const SCHEDULER_TICK_MS = 30_000;
 const TIMER_MAX_MS = 2 ** 31 - 1;
@@ -250,7 +251,7 @@ export class Scheduler {
       this.#registry.setPendingModel(file, payload.model, payload.thinkLevel ?? null);
     }
     if (payload.maintainer) {
-      this.#registry.setPendingCapability?.(file, 'forum-maintainer');
+      this.#registry.setPendingCapability?.(file, FORUM_MAINTAINER_CAPABILITY);
     }
     this.#journal.markRunStarted(runId, {
       startedAt: Date.now(),

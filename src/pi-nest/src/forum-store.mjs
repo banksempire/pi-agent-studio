@@ -69,9 +69,7 @@ function enqueueMutation(fn) {
   return result;
 }
 
-function sleepMs(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
+const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function runGit(dir, args) {
   const r = spawnSync('git', ['-C', dir, ...args], {
@@ -83,7 +81,7 @@ function runGit(dir, args) {
   return r.stdout ?? '';
 }
 
-function commitAll(dir, message) {
+async function commitAll(dir, message) {
   for (let attempt = 1; ; attempt++) {
     try {
       runGit(dir, ['add', '-A']);
@@ -96,7 +94,7 @@ function commitAll(dir, message) {
       }
     } catch (err) {
       if (attempt >= 3) throw err;
-      sleepMs(40 * attempt);
+      await sleepMs(40 * attempt);
     }
   }
 }
@@ -115,11 +113,11 @@ function ensureGitRepo(dir) {
   return firstRun;
 }
 
-function commitStore(dir, message) {
+async function commitStore(dir, message) {
   if (process.env.FORUM_GIT === '0') return;
   try {
-    if (ensureGitRepo(dir)) commitAll(dir, 'init forum store');
-    commitAll(dir, message);
+    if (ensureGitRepo(dir)) await commitAll(dir, 'init forum store');
+    await commitAll(dir, message);
   } catch (err) {
     process.stderr.write(
       `forum-store: git commit failed (${err.message}); board change saved but not committed\n`,
@@ -131,7 +129,7 @@ function lockDir(dir) {
   return path.join(dir, '.lock');
 }
 
-function acquireStoreLock(dir) {
+async function acquireStoreLock(dir) {
   fs.mkdirSync(dir, { recursive: true });
   for (;;) {
     try {
@@ -143,7 +141,7 @@ function acquireStoreLock(dir) {
       try {
         age = Date.now() - fs.statSync(lockDir(dir)).mtimeMs;
       } catch {
-        sleepMs(10);
+        await sleepMs(25);
         continue;
       }
       if (age > LOCK_STALE_MS) {
@@ -151,7 +149,7 @@ function acquireStoreLock(dir) {
           fs.rmdirSync(lockDir(dir));
         } catch {}
       }
-      sleepMs(25);
+      await sleepMs(25);
     }
   }
 }
@@ -162,10 +160,10 @@ function releaseStoreLock(dir) {
   } catch {}
 }
 
-function withStoreLock(dir, fn) {
-  acquireStoreLock(dir);
+async function withStoreLock(dir, fn) {
+  await acquireStoreLock(dir);
   try {
-    return fn();
+    return await fn();
   } finally {
     releaseStoreLock(dir);
   }
@@ -354,8 +352,12 @@ function maintainerGuard(maintainer, what) {
 
 function applyBodyCap(body, pointer) {
   if (typeof body !== 'string' || body.length <= BODY_LIMIT) return body;
+  let end = BODY_LIMIT;
+  const hi = body.charCodeAt(end - 1);
+  const lo = end < body.length ? body.charCodeAt(end) : 0;
+  if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) end -= 1;
   const ptr = typeof pointer === 'string' && pointer.trim() ? pointer.trim() : '(no pointer supplied)';
-  return `${body.slice(0, BODY_LIMIT)}\n… [truncated at 256KiB — full text: ${ptr}]`;
+  return `${body.slice(0, end)}\n… [truncated — full text: ${ptr}]`;
 }
 
 function parseSince(v, now = Date.now()) {
@@ -392,6 +394,14 @@ function telemetryLine(rows, tool) {
   return `telemetry: ${r.calls} calls, ${r.errors} errors (${pct}%)`;
 }
 
+function telemetryHeader(days) {
+  return `${'tool'.padEnd(20)}${`calls (${days}d)`.padStart(12)}${'errors'.padStart(8)}${'err%'.padStart(6)}  forum`;
+}
+
+function statsRow(r, pct, topic, slugs) {
+  return `${r.tool.padEnd(20)}${String(r.calls).padStart(12)}${String(r.errors).padStart(8)}${pct.padStart(6)}%  ${slugs.has(topic) ? topic : '-'}`;
+}
+
 function assert(cond, msg) {
   if (!cond) throw new Error(`SELFTEST FAIL: ${msg}`);
 }
@@ -426,7 +436,9 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
   const runSlugs = () => slugsIn(runsDir());
   const archivedRunSlugs = () => slugsIn(runsArchiveDir());
 
-  const migrateLegacy = () => {
+  const needsInit = () => !fs.existsSync(root) || !fs.existsSync(seqFile());
+
+  const migrateLegacy = async () => {
     if (!fs.existsSync(legacyFile())) return;
     const entries = readJsonl(legacyFile());
     const byTopic = new Map();
@@ -438,19 +450,17 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     }
     for (const [slug, list] of byTopic) saveJsonl(topicFile(slug), list);
     if (!fs.existsSync(seqFile())) fs.writeFileSync(seqFile(), String(max + 1));
-    try {
-      if (fs.existsSync(legacyFile())) fs.renameSync(legacyFile(), `${legacyFile()}.migrated`);
-    } catch {}
-    commitStore(root, `migrate legacy entries.jsonl (${entries.length} entries)`);
+    if (fs.existsSync(legacyFile())) fs.renameSync(legacyFile(), `${legacyFile()}.migrated`);
+    await commitStore(root, `migrate legacy entries.jsonl (${entries.length} entries)`);
   };
 
-  const ensure = () => {
+  const ensure = async () => {
     try {
       ensureGitRepo(root);
     } catch (err) {
       process.stderr.write(`forum-store: git unavailable (${err.message}); continuing without history\n`);
     }
-    migrateLegacy();
+    await migrateLegacy();
   };
 
   const loadTopic = (slug) => {
@@ -558,8 +568,8 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       const author = authorOf(opts.author);
       const authorInfo = authorInfoOf(opts.authorInfo);
       return enqueueMutation(() =>
-        withStoreLock(root, () => {
-          ensure();
+        withStoreLock(root, async () => {
+          await ensure();
           const created = {
             id: nextGlobalId(),
             topic,
@@ -576,9 +586,11 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
           fs.mkdirSync(path.dirname(file), { recursive: true });
           fs.appendFileSync(file, `${JSON.stringify(created)}\n`);
           if (!readJsonl(file).some((e) => e.id === created.id)) {
-            throw new ForumError(`post #${created.id} did not persist to ${file}; not committed - retry`);
+            throw new ForumError(
+              `post #${created.id} missing from ${file} right after write - store inconsistent; retry the post`,
+            );
           }
-          commitStore(root, `post #${created.id} to ${topic}: ${title.slice(0, 60)}`);
+          await commitStore(root, `post #${created.id} to ${topic}: ${title.slice(0, 60)}`);
           return created;
         }),
       );
@@ -593,8 +605,8 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       const authorInfo = authorInfoOf(opts.authorInfo);
       const ref = typeof opts.ref === 'string' && opts.ref.trim() ? opts.ref.trim() : null;
       return enqueueMutation(() =>
-        withStoreLock(root, () => {
-          ensure();
+        withStoreLock(root, async () => {
+          await ensure();
           const found = findEverywhere(id);
           if (!found) throw new ForumError(`no entry #${id}`);
           const file = fileFor(found);
@@ -615,9 +627,11 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
           if (authorInfo) created.author_info = authorInfo;
           saveJsonl(file, [...entries, created]);
           if (!readJsonl(file).some((e) => e.id === created.id)) {
-            throw new ForumError(`reply #${created.id} did not persist to ${file}; not committed - retry`);
+            throw new ForumError(
+              `reply #${created.id} missing from ${file} right after write - store inconsistent; retry the reply`,
+            );
           }
-          commitStore(root, `reply #${created.id} to #${id} in ${found.slug}`);
+          await commitStore(root, `reply #${created.id} to #${id} in ${found.slug}`);
           return created;
         }),
       );
@@ -630,8 +644,8 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       const author = authorOf(opts.author);
       const authorInfo = authorInfoOf(opts.authorInfo);
       return enqueueMutation(() =>
-        withStoreLock(root, () => {
-          ensure();
+        withStoreLock(root, async () => {
+          await ensure();
           const id = nextGlobalId();
           const slug = `run-${id}`;
           const created = {
@@ -650,9 +664,11 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
           fs.mkdirSync(path.dirname(file), { recursive: true });
           fs.appendFileSync(file, `${JSON.stringify(created)}\n`);
           if (!readJsonl(file).some((e) => e.id === created.id)) {
-            throw new ForumError(`run root #${id} did not persist to ${file}; not committed - retry`);
+            throw new ForumError(
+              `run root #${id} missing from ${file} right after write - store inconsistent; retry startRun`,
+            );
           }
-          commitStore(root, `run start #${id} in ${slug}: ${title.slice(0, 60)}`);
+          await commitStore(root, `run start #${id} in ${slug}: ${title.slice(0, 60)}`);
           return created;
         }),
       );
@@ -668,8 +684,8 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       const authorInfo = authorInfoOf(opts.authorInfo);
       const ref = typeof opts.ref === 'string' && opts.ref.trim() ? opts.ref.trim() : null;
       return enqueueMutation(() =>
-        withStoreLock(root, () => {
-          ensure();
+        withStoreLock(root, async () => {
+          await ensure();
           const found = findEverywhere(runRoot);
           if (!found?.run) throw new ForumError(`no run thread #${runRoot}`);
           const file = fileFor(found);
@@ -694,16 +710,18 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
           if (authorInfo) created.author_info = authorInfo;
           saveJsonl(file, [...entries, created]);
           if (!readJsonl(file).some((e) => e.id === created.id)) {
-            throw new ForumError(`run post #${created.id} did not persist to ${file}; not committed - retry`);
+            throw new ForumError(
+              `run post #${created.id} missing from ${file} right after write - store inconsistent; retry runPost`,
+            );
           }
-          commitStore(root, `run post #${created.id} to #${parentId} in ${found.slug}`);
+          await commitStore(root, `run post #${created.id} to #${parentId} in ${found.slug}`);
           return created;
         }),
       );
     },
 
     async runThread(rootId) {
-      ensure();
+      if (needsInit()) await enqueueMutation(() => ensure());
       const id = integerId(rootId, 'runThread');
       const found = findEverywhere(id);
       if (!found?.run) throw new ForumError(`no run thread #${id}`);
@@ -714,7 +732,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     },
 
     async getEntry(id) {
-      ensure();
+      if (needsInit()) await enqueueMutation(() => ensure());
       const found = findEverywhere(integerId(id, 'getEntry'));
       if (!found) throw new ForumError(`no entry #${id}`);
       return { entry: found.entry, slug: found.slug, archived: found.archived, run: found.run };
@@ -723,15 +741,15 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     async archiveRun(rootId) {
       const id = integerId(rootId, 'archiveRun');
       return enqueueMutation(() =>
-        withStoreLock(root, () => {
-          ensure();
+        withStoreLock(root, async () => {
+          await ensure();
           const found = findEverywhere(id);
           if (!found?.run) throw new ForumError(`no run thread #${id}`);
           if (found.archived) throw new ForumError(`run ${found.slug} is already archived`);
           const count = readJsonl(runFile(found.slug)).length;
           fs.mkdirSync(runsArchiveDir(), { recursive: true });
           fs.renameSync(runFile(found.slug), runFile(found.slug, true));
-          commitStore(root, `archive run ${found.slug} (${count} entries)`);
+          await commitStore(root, `archive run ${found.slug} (${count} entries)`);
           return { slug: found.slug, entries: count };
         }),
       );
@@ -742,15 +760,15 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       const target = integerId(id, 'status');
       const next = checkStatus(status);
       return enqueueMutation(() =>
-        withStoreLock(root, () => {
-          ensure();
+        withStoreLock(root, async () => {
+          await ensure();
           const found = findEverywhere(target);
           if (!found) throw new ForumError(`no entry #${target}`);
           const file = fileFor(found);
           const entries = readJsonl(file);
           byId(entries, target).status = next;
           saveJsonl(file, entries);
-          commitStore(root, `status #${target} -> ${next}`);
+          await commitStore(root, `status #${target} -> ${next}`);
           return { id: target, status: next, topic: found.slug };
         }),
       );
@@ -760,20 +778,20 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       maintainerGuard(opts.maintainer, 'archive');
       const topic = normalizeTopic(requireString(slug, 'archive: pass a topic slug'));
       return enqueueMutation(() =>
-        withStoreLock(root, () => {
-          ensure();
+        withStoreLock(root, async () => {
+          await ensure();
           if (!fs.existsSync(topicFile(topic))) throw new ForumError(`no active topic '${topic}'`);
           const count = readJsonl(topicFile(topic)).length;
           fs.mkdirSync(archiveDir(), { recursive: true });
           fs.renameSync(topicFile(topic), topicFile(topic, true));
-          commitStore(root, `archive ${topic} (${count} entries)`);
+          await commitStore(root, `archive ${topic} (${count} entries)`);
           return { topic, entries: count };
         }),
       );
     },
 
     async show(opts = {}) {
-      ensure();
+      if (needsInit()) await enqueueMutation(() => ensure());
       if (opts.id !== undefined) {
         const id = integerId(opts.id, 'show');
         const found = findEverywhere(id);
@@ -789,7 +807,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     },
 
     async list(opts = {}) {
-      ensure();
+      if (needsInit()) await enqueueMutation(() => ensure());
       const entries = loadAll(false);
       const status = opts.status !== undefined ? checkStatus(opts.status) : null;
       const kind = opts.kind !== undefined ? checkKind(opts.kind) : null;
@@ -813,12 +831,12 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     },
 
     async topics() {
-      ensure();
+      if (needsInit()) await enqueueMutation(() => ensure());
       return `${topicsOverview()}\n`;
     },
 
     async digest(opts = {}) {
-      ensure();
+      if (needsInit()) await enqueueMutation(() => ensure());
       const since = opts.since !== undefined ? parseSince(String(opts.since)) : 0;
       const statusFilter = opts.status !== undefined ? checkStatus(opts.status) : null;
       const onlyTopic = opts.topic !== undefined ? normalizeTopic(String(opts.topic)) : null;
@@ -876,7 +894,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
 
     async search(opts = {}) {
       const q = requireString(opts.query, 'search: pass a query').toLowerCase();
-      ensure();
+      if (needsInit()) await enqueueMutation(() => ensure());
       const entries = loadAll(opts.all === true);
       const hits = entries.filter((e) =>
         [e.title, e.body, e.topic, e.grounding?.excerpt].filter(Boolean).join(' ').toLowerCase().includes(q),
@@ -890,7 +908,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
 
     async exportTopic(opts = {}) {
       const slug = normalizeTopic(requireString(opts.topic, 'export: pass a topic slug'));
-      ensure();
+      if (needsInit()) await enqueueMutation(() => ensure());
       const includeArchived = opts.all === true;
       const hasActive = fs.existsSync(topicFile(slug));
       const hasArchived = fs.existsSync(topicFile(slug, true));
@@ -909,6 +927,27 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
         '',
       ];
       for (const e of entries.filter((x) => !x.parent_id)) lines.push(...renderEntry(entries, e), '');
+      return `${lines.join('\n')}\n`;
+    },
+
+    async stats(opts = {}) {
+      const days =
+        typeof opts.days === 'string' && Number.parseInt(opts.days, 10) > 0
+          ? Number.parseInt(opts.days, 10)
+          : 7;
+      const rows = telemetryDb ? loadTelemetry(telemetryDb, days) : null;
+      if (rows === null) {
+        return `telemetry unavailable (no readable studio.db at ${telemetryDb ?? 'telemetry db not configured'})\n`;
+      }
+      if (rows.length === 0) return `no tool usage in the last ${days} day(s)\n`;
+      if (needsInit()) await enqueueMutation(() => ensure());
+      const slugs = new Set(activeSlugs());
+      const lines = [telemetryHeader(days)];
+      for (const r of rows) {
+        const pct = r.calls > 0 ? ((r.errors / r.calls) * 100).toFixed(1) : '0.0';
+        const topic = `tool:${r.tool}`;
+        lines.push(statsRow(r, pct, topic, slugs));
+      }
       return `${lines.join('\n')}\n`;
     },
   };
@@ -1273,7 +1312,7 @@ export async function runSelftest({ dir } = {}) {
     });
     assert(truncated.body.length < big.length, 'oversized body truncated');
     assert(
-      truncated.body.endsWith('… [truncated at 256KiB — full text: /tmp/forum-full-body.txt]'),
+      truncated.body.endsWith('… [truncated — full text: /tmp/forum-full-body.txt]'),
       'truncation names the pointer',
     );
     const small = await fresh.post({ topic: 'bigpost', kind: 'note', title: 'small', body: 'tiny' });

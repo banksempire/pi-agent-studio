@@ -18,8 +18,9 @@ const COMMAND_SPECS = {
   list: { flags: ['status', 'kind', 'open'], positionals: 0 },
   topics: { flags: [], positionals: 0 },
   digest: { flags: ['since', 'days', 'topic', 'status'], positionals: 0 },
-  search: { flags: ['all'], positionals: 1 },
+  search: { flags: ['all'], positionals: '1+' },
   export: { flags: ['json', 'status', 'open', 'all'], positionals: 1 },
+  stats: { flags: ['days'], positionals: 0 },
   selftest: { flags: [], positionals: 0 },
 };
 
@@ -63,15 +64,18 @@ function openStore() {
   if (!dir) {
     throw new Error('forum store not configured: set PI_STUDIO_FORUM_DIR (or legacy FORUM_ROOT)');
   }
-  return createForumStore({ dir });
+  const tele = process.env.FORUM_TELEMETRY_DB;
+  return createForumStore({ dir, telemetryDb: typeof tele === 'string' && tele.trim() ? tele.trim() : null });
 }
 
 async function dispatchCommand(command, argv) {
   const spec = COMMAND_SPECS[command];
   const { opts, positionals } = parseFlags(argv, spec.flags);
-  if (positionals.length !== spec.positionals) {
+  if (spec.positionals === '1+' ? positionals.length < 1 : positionals.length !== spec.positionals) {
     throw new Error(
-      `${command}: takes exactly ${spec.positionals} positional arg(s), got ${positionals.length}`,
+      spec.positionals === '1+'
+        ? `${command}: takes at least one positional arg (words are joined into one query), got ${positionals.length}`
+        : `${command}: takes exactly ${spec.positionals} positional arg(s), got ${positionals.length}`,
     );
   }
   switch (command) {
@@ -137,7 +141,9 @@ async function dispatchCommand(command, argv) {
       return openStore().digest({ since, topic: opts.topic, status: opts.status });
     }
     case 'search':
-      return openStore().search({ query: positionals[0], all: opts.all === true });
+      return openStore().search({ query: positionals.join(' '), all: opts.all === true });
+    case 'stats':
+      return openStore().stats({ days: opts.days });
     case 'export': {
       const entries = await openStore().exportTopic({
         topic: positionals[0],
@@ -166,7 +172,8 @@ function usage() {
     '  topics',
     '  digest [--since <Nd|iso>] [--days <n>] [--topic <t>] [--status <s>]',
     '  export <topic> [--json] [--status <s>] [--open] [--all]',
-    '  search <text> [--all]',
+    '  stats [--days <n>]       tool usage telemetry table joined from the studio db',
+    '  search <text...> [--all]',
     `  status <id> <${STATUSES.join('|')}> --maintainer`,
     '  archive <topic> --maintainer',
     '  selftest runs against a throwaway temp dir, never the real store',

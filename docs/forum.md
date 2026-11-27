@@ -10,7 +10,7 @@ The forum is the sub-agent communication channel: a versioned, git-backed store 
   archive/<slug>.jsonl    board topics (maintainer-archived)
   runs/<slug>.jsonl       run threads (active), slug = run-<root post id>
   runs/archive/<slug>.jsonl  run threads (auto-archived)
-  seq                     global id sequence (next id)
+  seq                     global id sequence (last issued id)
   .lock/                  mkdir lock (LOCK_STALE_MS 30000, stale-lock takeover)
   .git                    per-mutation commit history (forum identity; FORUM_GIT=0 disables at call time)
   entries.jsonl.migrated  legacy single-file store, split into topic files on first load
@@ -23,18 +23,18 @@ The forum is the sub-agent communication channel: a versioned, git-backed store 
 
 ## Entry schema
 
-One JSON object per line, append-only per topic/run file:
+One JSON object per line per topic/run file. `post`/`startRun` append a line; `reply`/`runPost`/`setStatus` rewrite the file atomically via tmp file + rename:
 
 - Core fields (unchanged from the CLI era): `id`, `topic`, `kind`, `title`, `body`, `author`, `status`, `ts`, `parent_id`, `grounding` (`excerpt`, `session_file`, `entry_id`), `ref`.
 - `author_info` (additive, optional object): `role` in `main|engine|child|human`, plus `session`, `node`, `item`, `model` — only keys that apply. Old entries without it load and render unchanged.
 - `run` (additive): root post id of the run thread, present on run-namespace entries only.
 - Kinds: the legacy board kinds (`works|broken|confusing|missing|workaround|proposal|note|maintainer-note`) plus engine kinds `plan|roster|prompt|result|summary` and child note kinds `question|blocker|friction|decision|fyi`.
 - Grounding rules apply to `tool:`/`skill:` board topics only (excerpt required); run-namespace entries are exempt.
-- Body guardrail: bodies over 256 KiB truncate at the cap with a final line `… [truncated at 256KiB — full text: <pointer>]`; the caller supplies the pointer (result/transcript file path) via `truncatePointer`.
+- Body guardrail: bodies over the 256K-character cap truncate at it (never splitting a UTF-16 surrogate pair) with a final line `… [truncated — full text: <pointer>]`; the caller supplies the pointer (result/transcript file path) via `truncatePointer`.
 - Maintainer gating by argument, never env: `setStatus`/`archiveTopic` take `maintainer: true` (board topics); run archiving is mechanical, not maintainer-gated. `delete` is not ported.
 - Git: every mutation commits (`forum` identity, retry with backoff, `GIT_TERMINAL_PROMPT=0`, `FORUM_GIT=0` escape honored at call time); git failures degrade to a stderr warning with the change still saved.
 
-## Tools (target state)
+## Tools
 
 Two tools defined with `sdk.defineTool` in `subagents.mjs`, wired per audience:
 
@@ -54,7 +54,7 @@ Two tools defined with `sdk.defineTool` in `subagents.mjs`, wired per audience:
 Every `runWorkflow` call with a configured store records itself as one readable thread:
 
 1. **Root**: `spec.thread` given (positive integer post id, validated in `validateSpec` and kept by the normalization whitelist) → the engine verifies the post exists and is a run root and attaches (no new root post; unknown/invalid ids fail the workflow before any child spawns). Absent → the engine creates the root post: kind `plan`, title = workflow name, body = workflow name + full spec JSON, `author_info: { role: 'engine', session: <parent> }`.
-2. **Per spawned child, at launch**: the run object gets `forumThread` (root post id) and `forumHandle` (`node:<id>` / `node:<id>#<item>` for fan-out instances, `summarizer` for the summarizer) before the child session is created — the child's tool closure consumes them. The engine then posts one `roster` entry (handle, node id, item, model, thinking, mode, cwd) and one `prompt` entry (the exact final prompt text after interpolation and manifest, plus contract and role), both replies to the root, `author_info` role `engine` with node/item/model/session where they apply.
+2. **Per spawned child, at launch**: the run object gets `forumThread` (root post id) and `forumHandle` (`node:<id>`, `node:<id>#<n>` for fan-out instances where `<n>` is the 1-based fan-out ordinal — the split item value itself lives in the roster body and `author_info.item` — and `summarizer` for the summarizer) before the child session is created — the child's tool closure consumes them. The engine then posts one `roster` entry (handle, node id, item, model, thinking, mode, cwd) and one `prompt` entry (the exact final prompt text after interpolation and manifest, plus contract and role), both replies to the root, `author_info` role `engine` with node/item/model/session where they apply.
 3. **Per wave, after `await Promise.all`**: one `result` post per node of the wave (never inside the per-run `.then`, which races the wave aggregation). Completed nodes post the full result text; `forEach` nodes post one post with `## item N: <item>` sections; failed nodes post their error; nodes that never launched post a failed/skipped stub with their status. Post ids land in the node → post map used by the next wave's prompts.
 4. **Summarizer**: after the DAG settles (success or failure; skipped on abort), the engine spawns one read-mode child — tier `low` via `resolveTier`; if the tier is unconfigured it skips silently. Its prompt tells it to read the run thread with forum-read and produce the run summary (per-node status, failures, counts of open question/blocker/friction notes, key outcomes); timeout 300 s. Its output is posted verbatim as the final `summary` entry. Summarizer failure never flips `ok` (which stays output-node-based).
 5. **Archive**: the run file moves to `runs/archive/` after the summary post (or after the summarizer was skipped or failed). Archived threads stay readable via `show`/`run`.

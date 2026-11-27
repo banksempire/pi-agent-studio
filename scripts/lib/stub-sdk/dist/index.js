@@ -189,7 +189,10 @@ async function runChildPrompt(session, file, message, options = {}) {
     return;
   }
   if (behavior === 'call-tool') {
-    const tool = (options.customTools ?? []).find((t) => t?.name === rule.tool);
+    const allowed = Array.isArray(options.tools) ? options.tools : null;
+    const tool = (options.customTools ?? []).find(
+      (t) => t?.name === rule.tool && (allowed === null || allowed.includes(rule.tool)),
+    );
     if (!tool) {
       session.emit({ type: 'agent_settled' });
       throw new Error(`stub call-tool: no custom tool '${rule.tool}'`);
@@ -283,7 +286,11 @@ export async function createAgentSession(options = {}) {
         thinkingLevel: curThinking,
         tools: Array.isArray(options.tools) ? options.tools : null,
         customTools: Array.isArray(options.customTools)
-          ? options.customTools.map((t) => ({ name: t?.name ?? '', description: t?.description ?? '' }))
+          ? options.customTools.map((t) => ({
+              name: t?.name ?? '',
+              description: t?.description ?? '',
+              parameters: t?.parameters ?? null,
+            }))
           : null,
         contract,
       })}\n`,

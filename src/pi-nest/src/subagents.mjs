@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { SlotGovernor } from './governor.mjs';
+import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 import { sdk, supportedThinkingLevels, textOf, typebox } from './sdk-bridge.mjs';
 import { sweepRunServices } from './teardown.mjs';
 import {
@@ -15,9 +16,9 @@ import {
 } from './workflow-engine.mjs';
 
 export const SUBAGENTS_DIRNAME = '_subagents';
-export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read'];
-export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash', 'forum-write'];
-export const FORUM_MAINTAINER_CAPABILITY = 'forum-maintainer';
+export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read', 'forum-write'];
+export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
+export { FORUM_MAINTAINER_CAPABILITY };
 
 function capFromEnv(name) {
   const raw = process.env[name];
@@ -428,9 +429,9 @@ export function createSubagentManager({
     return root.id;
   }
 
-  function resultPostBodyOf(node, list, r) {
+  function resultPostBodyOf(node, list, r, isForEach = false) {
     if (!r) return 'skipped: node never launched';
-    if (list.length > 1) {
+    if (list.length > 0 && (isForEach || list.length > 1)) {
       return list
         .map((run, i) => {
           const body = run.status === 'completed' ? (run.result ?? '') : `${run.status}: ${run.error ?? ''}`;
@@ -724,13 +725,16 @@ export function createSubagentManager({
     const postResultEntry = async (nodeId) => {
       postedNodes.add(nodeId);
       const r = results.get(nodeId);
+      const node = byId.get(nodeId);
+      const list = instances.get(nodeId) ?? [];
       const created = await forumOp(
         () =>
           forumStore.runPost({
             run: threadId,
             kind: 'result',
             title: `${nodeId}: ${r?.status ?? 'skipped'}`,
-            body: resultPostBodyOf(byId.get(nodeId), instances.get(nodeId) ?? [], r),
+            body: resultPostBodyOf(node, list, r, node?.forEach != null),
+            truncatePointer: list.length > 0 ? resultPathFor(list[0]) : null,
             authorInfo: { role: 'engine', node: nodeId },
           }),
         'result post',
@@ -1202,6 +1206,11 @@ export function createSubagentManager({
             case 'promote': {
               const source = await forumStore.getEntry(params.id);
               const e = source.entry;
+              if (e.run == null) {
+                throw new Error(
+                  `entry #${e.id} is a board post, not a run-thread post - promote only run-thread entries`,
+                );
+              }
               const g = typeof e.grounding === 'object' && e.grounding ? e.grounding : {};
               const created = await forumStore.post({
                 topic: params.topic,
@@ -1274,7 +1283,7 @@ export function createSubagentManager({
         'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier - the tier supplies model and thinking, explicit node model+thinking overrides it, unconfigured tiers fail the node.',
         'On ladders without off (flash tiers) off/minimal map to the model floor; a per-node timeout in seconds bounds a node explicitly.',
         'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model overrides provider-qualified with thinking stated.',
-        'If this tool fails, confuses you, or forces a workaround, file grounded feedback with the forum skill (post to topic tool:workflow, quoting the failing call via --excerpt); check that topic for known issues and workarounds before heavy use.',
+        "If this tool fails, confuses you, or forces a workaround, file grounded feedback with this session's forum-write tool (post to topic tool:workflow, quoting the failing call in excerpt; the forum skill CLI remains available until release); check that topic for known issues and workarounds before heavy use.",
       ],
       parameters: typebox.Type.Object({
         spec: typebox.Type.Object(

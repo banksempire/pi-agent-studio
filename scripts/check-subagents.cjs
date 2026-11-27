@@ -2307,9 +2307,13 @@ async function managerTests() {
       JSON.stringify([isoStore.ok, isoStore.error, isoSummary?.body?.slice(0, 40)]),
     );
     report(
-      'degraded manager returns null thread with empty posts/summary',
-      par.thread === null && Object.keys(par.posts ?? {}).length === 0 && par.summary === '',
-      JSON.stringify([par.thread, par.posts, par.summary]),
+      'degraded manager returns null thread with empty posts/notes/summary',
+      par.thread === null &&
+        Object.keys(par.posts ?? {}).length === 0 &&
+        Array.isArray(par.notes) &&
+        par.notes.length === 0 &&
+        par.summary === '',
+      JSON.stringify([par.thread, par.posts, par.notes, par.summary]),
     );
     console.log('run threads (child forum tools)');
     const childCustomTools = () =>
@@ -2581,7 +2585,7 @@ async function managerTests() {
     });
     const pagedText = String(pagedShow?.content?.[0]?.text ?? '');
     report(
-      'forum-read show pages a run thread with the lines header',
+      'forum-read show id pages a single post with the lines header',
       /^lines 2-3 of \d+\n/.test(pagedText),
       pagedText.split('\n')[0],
     );
@@ -2794,6 +2798,22 @@ async function managerTests() {
         !depthAloneText.includes('depth level two'),
       depthText.split('\n').slice(0, 2).join(' | '),
     );
+    const mbPost = await forumStore.post({
+      topic: 'budget-topic',
+      kind: 'note',
+      title: 'multibyte probe',
+      body: `${'é'.repeat(60000)}mb-tail-marker`,
+    });
+    const mbShow = await mainRead.execute('sh-7', { command: 'show', id: mbPost.id, offset: 2 });
+    const mbText = String(mbShow?.content?.[0]?.text ?? '');
+    report(
+      'show single-line cap is byte-accurate with a budget-naming remedy',
+      !mbText.includes('mb-tail-marker') &&
+        Buffer.byteLength(mbText, 'utf8') < 52000 &&
+        mbText.includes('51200-byte budget') &&
+        mbText.includes('limit/offset'),
+      `${Buffer.byteLength(mbText, 'utf8')} bytes`,
+    );
     const bigPost = await forumStore.post({
       topic: 'budget-topic',
       kind: 'note',
@@ -2874,6 +2894,15 @@ async function managerTests() {
         !listUnresolvedText.includes('toolread addressed root'),
       listUnresolvedText.split('\n').slice(0, 2).join(' | '),
     );
+    const listOpen = await mainRead.execute('ls-3', { command: 'list', status: 'open' });
+    const listOpenText = String(listOpen?.content?.[0]?.text ?? '');
+    report(
+      'list status=open filters to open roots; the schema keeps no open boolean',
+      listOpenText.includes('toolread open root') &&
+        !listOpenText.includes('toolread addressed root') &&
+        mainRead.parameters?.properties?.open === undefined,
+      listOpenText.split('\n').slice(0, 2).join(' | '),
+    );
     let searchErr = '';
     try {
       await mainRead.execute('se-1', { command: 'search', query: 'toolread' });
@@ -2896,6 +2925,33 @@ async function managerTests() {
       'search status=open keeps hits in open threads only',
       searchOpenText.includes('toolread open root') && !searchOpenText.includes('toolread addressed root'),
       searchOpenText.split('\n').slice(0, 2).join(' | '),
+    );
+    const archToken = 'archprobe-marker-xyzzy';
+    await forumStore.post({
+      topic: `archprobenote-${archToken}`,
+      kind: 'note',
+      title: 'archived probe root',
+      body: `archived body mentions ${archToken}`,
+    });
+    await forumStore.archiveTopic(`archprobenote-${archToken}`, { maintainer: true });
+    const searchArchOff = await mainRead.execute('se-3', {
+      command: 'search',
+      query: archToken,
+      status: 'all',
+    });
+    const searchArchOn = await mainRead.execute('se-4', {
+      command: 'search',
+      query: archToken,
+      status: 'all',
+      includeArchived: true,
+    });
+    report(
+      'search includeArchived surfaces archived-topic hits the default omits; schema has includeArchived, no all boolean',
+      !String(searchArchOff?.content?.[0]?.text ?? '').includes(archToken) &&
+        String(searchArchOn?.content?.[0]?.text ?? '').includes(archToken) &&
+        mainRead.parameters?.properties?.includeArchived !== undefined &&
+        mainRead.parameters?.properties?.all === undefined,
+      String(searchArchOn?.content?.[0]?.text ?? '').split('\n')[0],
     );
     const digestAll = await mainRead.execute('dg-1', { command: 'digest', status: 'all' });
     const digestAllText = String(digestAll?.content?.[0]?.text ?? '');
@@ -2920,6 +2976,55 @@ async function managerTests() {
         digestErr.includes('status is required') &&
         digestErr.includes('open|confirmed|addressed|wontfix|all'),
       digestOpenText.split('\n').slice(0, 2).join(' | '),
+    );
+    let digestBadErr = '';
+    try {
+      await mainRead.execute('dg-4', { command: 'digest', status: 'nope' });
+    } catch (e) {
+      digestBadErr = String(e?.message ?? e);
+    }
+    report(
+      'digest with an invalid status errors naming the valid values',
+      digestBadErr.includes("invalid status 'nope'") &&
+        digestBadErr.includes('open|confirmed|addressed|wontfix|all'),
+      digestBadErr,
+    );
+    for (let i = 0; i < 8; i++) {
+      await forumStore.post({
+        topic: 'footerprobe',
+        kind: 'note',
+        title: `footer pad ${i} ${'T'.repeat(500)} seekfooter`,
+        body: 'footer probe body',
+      });
+    }
+    for (let i = 0; i < 40; i++) {
+      await forumStore.post({
+        topic: `footerprobe topic ${i} ${'x'.repeat(70)}`,
+        kind: 'note',
+        title: 'topics footer pad',
+        body: 'topics footer probe body',
+      });
+    }
+    const capSearch = await mainRead.execute('cap-s', {
+      command: 'search',
+      query: 'seekfooter',
+      status: 'all',
+    });
+    const capSearchText = String(capSearch?.content?.[0]?.text ?? '');
+    const capList = await mainRead.execute('cap-l', { command: 'list', status: 'all' });
+    const capListText = String(capList?.content?.[0]?.text ?? '');
+    const capDigest = await mainRead.execute('cap-d', { command: 'digest', status: 'all' });
+    const capDigestText = String(capDigest?.content?.[0]?.text ?? '');
+    const capTopics = await mainRead.execute('cap-t', { command: 'topics' });
+    const capTopicsText = String(capTopics?.content?.[0]?.text ?? '');
+    report(
+      'board caps carry per-command honest footers',
+      capSearchText.includes('refine the query or the status= filter') &&
+        capListText.includes('refine the status=/kind= filters') &&
+        capDigestText.includes('refine the status=/since=/topic= filters') &&
+        capTopicsText.includes('topics is a bounded overview with no filters') &&
+        !capTopicsText.includes('refine'),
+      [capSearchText, capListText, capDigestText, capTopicsText].map((t) => t.split('\n').pop()).join(' | '),
     );
     appendChildRule({
       match: 'big note probe',
@@ -2974,6 +3079,75 @@ async function managerTests() {
         composerText.includes('friction marker body'),
       composerText.split('\n').slice(0, 8).join(' | '),
     );
+    appendChildRule({
+      match: 'notes order a',
+      behavior: 'call-tool',
+      tool: 'forum-write',
+      args: { command: 'note', kind: 'question', title: 'first note', body: 'question order marker body' },
+      reply: 'noted a',
+    });
+    appendChildRule({
+      match: 'notes order b',
+      behavior: 'call-tool',
+      tool: 'forum-write',
+      args: { command: 'note', kind: 'friction', title: 'second note', body: 'friction order marker body' },
+      reply: 'noted b',
+    });
+    const orderNodes = [
+      { id: 'a', prompt: 'notes order a' },
+      { id: 'b', needs: ['a'], prompt: 'notes order b' },
+    ];
+    const orderWf = await threadManager.runWorkflow(parentId, { name: 'notesorder', nodes: orderNodes });
+    const orderNotes = orderWf.notes ?? [];
+    report(
+      'workflow notes array is sorted by post id with both bodies',
+      orderWf.ok &&
+        orderNotes.length === 2 &&
+        orderNotes[0].id < orderNotes[1].id &&
+        orderNotes[0].kind === 'question' &&
+        orderNotes[0].body.includes('question order marker body') &&
+        orderNotes[1].kind === 'friction' &&
+        orderNotes[1].body.includes('friction order marker body'),
+      JSON.stringify(orderNotes.map((n) => [n.id, n.kind])),
+    );
+    const orderRun = await wfTool.execute('wf-2', {
+      spec: { name: 'notesordertext', nodes: orderNodes.map((n) => ({ ...n })) },
+    });
+    const orderText = String(orderRun?.content?.[0]?.text ?? '');
+    report(
+      'result text renders both note bodies in post-id order',
+      orderText.indexOf('question order marker body') >= 0 &&
+        orderText.indexOf('friction order marker body') > orderText.indexOf('question order marker body'),
+      orderText
+        .split('\n')
+        .filter((l) => l.includes('order marker body'))
+        .join(' | '),
+    );
+    const notesOutageStore = {
+      ...forumStore,
+      runThread: () => Promise.reject(new Error('simulated store outage')),
+    };
+    const outageManager = createSubagentManager({
+      sessionsRoot: SESSIONS_ROOT,
+      getSession: (id) => (id === parentId ? parentSession : null),
+      limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
+      forumStore: notesOutageStore,
+    });
+    appendChildRule({ match: 'notes outage probe', behavior: 'reply', reply: 'outage node done' });
+    const outageWf = await outageManager.runWorkflow(parentId, {
+      name: 'notesoutage',
+      nodes: [{ id: 'a', prompt: 'notes outage probe' }],
+    });
+    report(
+      'store failure at the notes read-back degrades to empty notes, never fails the run',
+      outageWf.ok &&
+        Number.isInteger(outageWf.thread) &&
+        Array.isArray(outageWf.notes) &&
+        outageWf.notes.length === 0 &&
+        outageWf.summary === '',
+      JSON.stringify([outageWf.ok, outageWf.error, outageWf.thread, outageWf.notes]),
+    );
+    outageManager.gc({ session: parentId });
   } finally {
     if (prevGitFlag === undefined) delete process.env.FORUM_GIT;
     else process.env.FORUM_GIT = prevGitFlag;

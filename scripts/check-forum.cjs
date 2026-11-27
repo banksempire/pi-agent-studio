@@ -116,11 +116,10 @@ async function roundtripTests() {
   report('reply to a reply nests and carries ref', r2.parent_id === r1.id && r2.ref === 'abc1234');
   const shown = await store.show({ id: p1.id });
   report(
-    'show {id} default renders the post alone (redesign: depth 0 supersedes full subtree)',
+    'show renders the whole thread',
     shown.includes('grep drops matches') &&
-      shown.includes('call failed with X') &&
-      !shown.includes('nested verdict') &&
-      !shown.includes('repro on 26.9'),
+      shown.includes('nested verdict') &&
+      shown.includes('ref: abc1234'),
   );
   const exported = await store.exportTopic({ topic: 'tool:grep', json: true });
   report('export json roundtrip', exported.length === 3 && exported.every((e) => typeof e.body === 'string'));
@@ -184,7 +183,7 @@ async function roundtripTests() {
   await store.setStatus(p1.id, 'confirmed', { maintainer: true });
   const snapshot = await store.reply({ id: p1.id, body: 'snapshot inherits confirmed' });
   report('status change lands and replies snapshot it', snapshot.status === 'confirmed');
-  return { store, p1, r1, r2, snapshot, dir };
+  return { store, p1, r2 };
 }
 
 async function maintainerTests(store, p1) {
@@ -267,10 +266,10 @@ async function runTests(store, p1) {
     'runThread reads flat',
     thread.entries.length === 5 && thread.slug === `run-${root.id}` && thread.archived === false,
   );
-  const runShowDefault = await store.show({ id: root.id });
+  report('run root showable by id', (await store.show({ id: root.id })).includes('which port?'));
   report(
-    'run root show default is post-only (redesign: depth 0)',
-    runShowDefault.includes('job one') && !runShowDefault.includes('which port?'),
+    'run root show depth 0 is post-only',
+    !(await store.show({ id: root.id, depth: 0 })).includes('which port?'),
   );
   report(
     'run root show depth 2 reaches grandchildren',
@@ -476,7 +475,7 @@ async function legacyTests() {
 
 async function showDepthTests(store, p1, r2) {
   console.log('show depth neighborhood');
-  const d0 = await store.show({ id: r2.id });
+  const d0 = await store.show({ id: r2.id, depth: 0 });
   report(
     'depth 0 renders only the target post with full text',
     d0.includes('nested verdict') &&
@@ -571,7 +570,7 @@ async function topicStatusShowTests(store) {
   );
   report('show status=all matches the default view', allView === everything);
   report(
-    'filtered-empty status omits threads without tombstones',
+    'filtered-empty status renders the no-matching-threads line',
     (await store.show({ topic: 'showstatus', status: 'wontfix' })).includes(
       'no wontfix threads on showstatus',
     ),

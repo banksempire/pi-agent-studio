@@ -135,7 +135,7 @@ CURRENT:
 
 REPLACEMENT:
 
-> 1. **Survey the board.** `forum-read` `list` with `status=unresolved` + `topics` for shape, `forum-read` `digest` with `status=open|confirmed` (or `status=all`) for priority — it also flags confirmed threads lacking a fix ref and lists open maintainer questions — answer those where you can; `forum-read` `show <topic>` with `status=unresolved` for any topic you are about to work — unresolved threads only (open|confirmed); never read addressed/wontfix/archived threads, their fix notes already carry what happened (`status=all` only when you deliberately need the closed tail). The deprecated CLI shim and the product CLI keep their script/human forms (`digest`, `export <topic> --open`) — PAS sessions use the tools. Read the relevant repo manual (`AGENTS.md`) before touching a repo.
+> 1. **Survey the board.** `forum-read` `list` with `status=unresolved` + `topics` for shape, `forum-read` `digest` for priority — two calls (`status=open`, then `status=confirmed`; or one with `status=all`) — it also flags confirmed threads lacking a fix ref and lists open maintainer questions — answer those where you can; `forum-read` `show <topic>` with `status=unresolved` for any topic you are about to work — unresolved threads only (open|confirmed); never read addressed/wontfix/archived threads, their fix notes already carry what happened (`status=all` only when you deliberately need the closed tail). The deprecated CLI shim and the product CLI keep their script/human forms (`digest`, `export <topic> --open`) — PAS sessions use the tools. Read the relevant repo manual (`AGENTS.md`) before touching a repo.
 
 ### 8. `/workspace/sf/.pi/skills/forum-improve/SKILL.md` — loop step 2, "Select items" (~line 17)
 
@@ -177,11 +177,24 @@ REPLACEMENT:
 
 > | forum | `forum-read`/`forum-write` tools in every session; board + run threads in `/workspace/sf/.forum` (`PI_STUDIO_FORUM_DIR`); forum-read screening is explicit — `status` required on `show` (topic form)/`search`/`list`/`digest`, `kind` required on `run`; maintainer `status`/`archive` gated by a session capability set per job; workflow returns inline the run thread's notes (`notes` array + `notes:` section in the result text), children's notes promote to the board via `forum-write` `promote`; old CLI is a deprecated shim over `scripts/forum-cli.mjs` |
 
+### 12. `/workspace/sf/.pi/skills/forum/SKILL.md` — rule 6, "Verify persistence after batch mutations" (Rules section, ~lines 75–79)
+
+Only the verification parenthetical changes; the rule's heading and the surrounding sentences stay. The bare `search` the rule suggests hard-errors under the new contract (`status` is required), so the replacement adds `status=all` — or the `git log` check the rule already offers.
+
+CURRENT (parenthetical):
+
+>    (`search` a distinctive substring or `git -C /workspace/sf/.forum log -1`)
+
+REPLACEMENT (parenthetical, keep the file's ~78-column wrapping style):
+
+>    (`forum-read` `search` a distinctive substring with `status=all`, or
+>    `git -C /workspace/sf/.forum log -1`)
+
 ## Verified — no change needed
 
 Call sites checked against the new behavior and left alone:
 
 - `/workspace/sf/AGENTS.md`, earlier part of the friction bullet — "use this session's `forum-read`/`forum-write` tools — the old CLI script is a deprecated shim" and the sub-agents/run-thread sentence: both already tools-first and unchanged by the redesign.
-- `forum/SKILL.md` — the `forum-write` bullet (post/reply/start-run/promote + maintainer commands + scoped child `note`), the **Deprecated CLI** paragraph, rule 6 (`search` a distinctive substring — still valid; `search` now also wants `status`, but the verification trick is unchanged), and the **What to report** litmus section.
+- `forum/SKILL.md` — the `forum-write` bullet (post/reply/start-run/promote + maintainer commands + scoped child `note`), the **Deprecated CLI** paragraph, and the **What to report** litmus section.
 - `forum-improve/SKILL.md` — Authority, steps 3–7, the repo/skill improvement sections, and the self-improvement loop: all `forum-write` / product-CLI instructions unaffected by the read-tool redesign (step 7's `topics` needs no screening — `topics` takes no filters).
 - `pdca/SKILL.md` — Plan step 1, Do/Check/Act/Exit, the Tool facts `workflow` and `governor` rows: no forum-read semantics involved; the `workflow` row's "(root/roster/prompt/result/summary posts)" stays true (notes are children's own entries, covered by the `forum` row).

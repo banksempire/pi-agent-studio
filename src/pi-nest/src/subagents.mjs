@@ -326,7 +326,9 @@ function showPaged(rendered, offset, limit) {
   end = Math.min(end, cut);
   const picked = all.slice(start, end);
   let bodyText = picked.join('\n');
-  if (end === start + 1 && end < endWanted) bodyText = bodyText.slice(0, SHOW_RESULT_MAX_BYTES);
+  if (end === start + 1 && end < endWanted) {
+    bodyText = `${byteSafeCut(bodyText, SHOW_RESULT_MAX_BYTES)}\n… [this single line exceeds the ${SHOW_RESULT_MAX_BYTES}-byte budget - cut here; page it with limit/offset or read the full entry file with bash]`;
+  }
   const head = `lines ${start + 1}-${end} of ${all.length}`;
   if (end >= all.length || (userLimited && end === endWanted)) return `${head}\n${bodyText}`;
   return `${head}\n${bodyText}\n… [truncated - showing lines ${start + 1}-${end} of ${all.length} - use offset=${end} to continue]`;
@@ -350,10 +352,23 @@ function capRunResult(text) {
   return `${kept}\n${tail}`;
 }
 
-function capBoardResult(text) {
+function capBoardResult(text, remedy) {
   const t = String(text ?? '');
   if (t.length <= TOOL_RESULT_CAP) return t;
-  return `${t.slice(0, TOOL_RESULT_CAP)}\n… [truncated at the ${TOOL_RESULT_CAP}-char cap - search/list/digest/topics have no paging: refine the query or the kind=/status= filters]`;
+  return `${t.slice(0, TOOL_RESULT_CAP)}\n… [truncated at the ${TOOL_RESULT_CAP}-char cap - ${remedy}]`;
+}
+
+function byteSafeCut(text, maxBytes) {
+  let bytes = 0;
+  let cut = 0;
+  while (cut < text.length) {
+    const code = text.codePointAt(cut);
+    const width = code >= 0x10000 ? 4 : code >= 0x800 ? 3 : code >= 0x80 ? 2 : 1;
+    if (bytes + width > maxBytes) break;
+    bytes += width;
+    cut += code >= 0x10000 ? 2 : 1;
+  }
+  return text.slice(0, cut);
 }
 
 function notePreview(body, id) {
@@ -1082,8 +1097,8 @@ export function createSubagentManager({
     }
     let notes = [];
     if (forumStore && Number.isInteger(threadId)) {
-      const readBack = await forumStore.runThread(threadId);
-      notes = readBack.entries
+      const readBack = await forumOp(() => forumStore.runThread(threadId), 'run notes read-back');
+      notes = (readBack?.entries ?? [])
         .filter((e) => NOTE_KINDS.includes(e.kind))
         .sort((a, b) => a.id - b.id)
         .map((e) => ({ id: e.id, kind: e.kind, author: e.author, body: notePreview(e.body, e.id) }));
@@ -1212,7 +1227,7 @@ export function createSubagentManager({
             case 'show': {
               let rendered;
               if (params.id !== undefined) {
-                rendered = await forumStore.show({ id: params.id, depth: params.depth });
+                rendered = await forumStore.show({ id: params.id, depth: params.depth ?? 0 });
               } else {
                 if (typeof params.topic !== 'string' || !params.topic.trim()) {
                   throw new Error('show: pass a topic slug (with status) or a post id');
@@ -1232,6 +1247,7 @@ export function createSubagentManager({
                   all: params.includeArchived === true,
                   status: requireStatus(params.status, 'search'),
                 }),
+                'refine the query or the status= filter',
               );
               break;
             case 'run': {
@@ -1260,6 +1276,7 @@ export function createSubagentManager({
                   kind: params.kind,
                   open: status === 'unresolved' ? true : undefined,
                 }),
+                'refine the status=/kind= filters',
               );
               break;
             }
@@ -1272,11 +1289,15 @@ export function createSubagentManager({
                   topic: params.topic,
                   days: params.days,
                 }),
+                'refine the status=/since=/topic= filters',
               );
               break;
             }
             case 'topics':
-              text = capBoardResult(await forumStore.topics());
+              text = capBoardResult(
+                await forumStore.topics(),
+                'topics is a bounded overview with no filters',
+              );
               break;
             default:
               throw new Error(`unknown command '${params.command}'`);

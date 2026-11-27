@@ -322,7 +322,7 @@ function renderNeighborhood(entries, e, depth) {
 }
 
 function depthLevels(value) {
-  if (value === undefined) return 0;
+  if (value === undefined) return Number.POSITIVE_INFINITY;
   const n = typeof value === 'number' ? value : Number.parseInt(String(value), 10);
   if (!Number.isInteger(n) || n < 0) throw new ForumError('show: depth must be a non-negative integer');
   return n;
@@ -862,6 +862,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
         if (!found) throw new ForumError(`no entry #${id}`);
         const entries = readJsonl(fileFor(found));
         const depth = depthLevels(opts.depth);
+        if (!Number.isFinite(depth)) return `${renderEntry(entries, found.entry).join('\n')}\n`;
         if (depth === 0) return `${renderEntry(entries, found.entry, '', 0).join('\n')}\n`;
         return `${renderNeighborhood(entries, found.entry, depth).join('\n')}\n`;
       }
@@ -1353,8 +1354,8 @@ export async function runSelftest({ dir } = {}) {
     assert(
       runShow0.includes('upgrade job') &&
         runShow0.includes('role: engine') &&
-        !runShow0.includes('which port?'),
-      'show {id} default renders the post alone (depth 0 redesign)',
+        runShow0.includes('which port?'),
+      'show {id} without depth renders the full subtree (additive store default)',
     );
     const runShow1 = await fresh.show({ id: runRoot.id, depth: 1 });
     assert(

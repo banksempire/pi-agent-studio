@@ -249,6 +249,9 @@ export class Scheduler {
     if (payload.model) {
       this.#registry.setPendingModel(file, payload.model, payload.thinkLevel ?? null);
     }
+    if (payload.maintainer) {
+      this.#registry.setPendingCapability?.(file, 'forum-maintainer');
+    }
     this.#journal.markRunStarted(runId, {
       startedAt: Date.now(),
       sessionFile: file,

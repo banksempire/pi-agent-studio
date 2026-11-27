@@ -14,8 +14,10 @@ import {
 } from './workflow-engine.mjs';
 
 export const SUBAGENTS_DIRNAME = '_subagents';
-export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls'];
-export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
+export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read'];
+export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash', 'forum-write'];
+export const FORUM_MAINTAINER_CAPABILITY = 'forum-maintainer';
+
 function capFromEnv(name) {
   const raw = process.env[name];
   if (raw === undefined || raw === '') return null;
@@ -39,6 +41,7 @@ export const SUBAGENT_CONTRACT = [
   'You are read-only: gather and report; do not attempt changes.',
   'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
   'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
+  'If your toolset has forum-write, post questions, blockers, and friction as run-thread notes while you work; your final message stays self-contained and adds one line noting anything important you posted.',
   'Do not spawn further agents. Do not prefix shell paths with cd - work from your current directory.',
 ].join(' ');
 
@@ -49,6 +52,7 @@ export const SUBAGENT_CONTRACT_WRITE = [
   'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
   'Never git commit, git push, or create branches or worktrees - the coordinator owns version control.',
   'Run the checks relevant to your change before finishing.',
+  'If your toolset has forum-write, post questions, blockers, and friction as run-thread notes while you work; your final message stays self-contained and adds one line noting anything important you posted.',
   'Your final message is the only thing the coordinator receives - end with a structured summary:',
   'files changed, what and why, checks run with results, anything deferred.',
   'Do not spawn further agents. Do not prefix shell paths with cd - work from your current directory.',
@@ -165,12 +169,95 @@ export function truncate(text, cap = TOOL_RESULT_CAP, location = '') {
   return `${t.slice(0, cap)}\n… [truncated - full result: ${location || 'not persisted'}]`;
 }
 
+const NOTE_KINDS = ['question', 'blocker', 'friction', 'decision', 'fyi'];
+const NOTE_KIND_LIST = NOTE_KINDS.join('|');
+const RUN_BODY_PREVIEW_CHARS = 600;
+const FORUM_UNCONFIGURED =
+  'forum store is not configured on this backend (PI_STUDIO_FORUM_DIR / FORUM_ROOT unset) - the forum is unavailable, keep everything in your messages';
+
+function collapseText(text, cap = RUN_BODY_PREVIEW_CHARS) {
+  const t = String(text ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return t.length > cap ? `${t.slice(0, cap)}…` : t;
+}
+
+function authorMatches(entry, handle) {
+  const h = String(handle ?? '').trim();
+  if (!h) return true;
+  const a = String(entry.author ?? '');
+  return a === h || a.startsWith(`${h}#`);
+}
+
+function entryMatches(entry, author, kind) {
+  return authorMatches(entry, author) && (!kind || entry.kind === kind);
+}
+
+function subtreeMatches(entries, id, author, kind) {
+  return entries.some(
+    (e) =>
+      e.parent_id === id && (entryMatches(e, author, kind) || subtreeMatches(entries, e.id, author, kind)),
+  );
+}
+
+function runEntryHead(e) {
+  return `#${e.id} [${e.kind}] [${e.status}] ${e.author}${e.title ? ` — ${e.title}` : ''}`;
+}
+
+function runEntryBlock(e, indent = '') {
+  return [
+    `${indent}${runEntryHead(e)}`,
+    `${indent}    ${new Date(e.ts).toISOString()} · ${collapseText(e.body)}`,
+  ];
+}
+
+function renderRunFlat(entries, author, kind) {
+  const lines = [];
+  for (const e of [...entries].sort((a, b) => a.id - b.id)) {
+    if (!entryMatches(e, author, kind)) continue;
+    lines.push(...runEntryBlock(e));
+  }
+  return lines;
+}
+
+function renderRunTree(entries, parentId, indent, author, kind) {
+  const lines = [];
+  for (const e of entries.filter((x) => x.parent_id === parentId).sort((a, b) => a.id - b.id)) {
+    if (!entryMatches(e, author, kind) && !subtreeMatches(entries, e.id, author, kind)) continue;
+    lines.push(`${indent}→ ${runEntryHead(e)}`);
+    lines.push(`${indent}    ${new Date(e.ts).toISOString()} · ${collapseText(e.body)}`);
+    lines.push(...renderRunTree(entries, e.id, `${indent}  `, author, kind));
+  }
+  return lines;
+}
+
+function renderRunThread(thread, tree, author, kind) {
+  const lines = [`== run thread ${thread.slug} (root #${thread.root.id}) ==`, ...runEntryBlock(thread.root)];
+  const rest = thread.entries.filter((e) => e.id !== thread.root.id);
+  const body = tree
+    ? renderRunTree(rest, thread.root.id, '', author, kind)
+    : renderRunFlat(rest, author, kind);
+  lines.push(...(body.length > 0 ? body : ['(no matching entries)']));
+  return `${lines.join('\n')}\n`;
+}
+
+function sliceLines(text, offset, limit) {
+  const lines = String(text ?? '').split('\n');
+  const start = Math.min(Math.max(0, Math.trunc(Number(offset) || 0)), lines.length);
+  const n = Number(limit);
+  const count =
+    Number.isFinite(n) && n > 0 ? Math.min(Math.trunc(n), lines.length - start) : lines.length - start;
+  const picked = lines.slice(start, start + count);
+  return `lines ${start + 1}-${start + picked.length} of ${lines.length}\n${picked.join('\n')}`;
+}
+
 export function createSubagentManager({
   sessionsRoot,
   getSession = () => null,
   limits = {},
   governor: sharedGovernor = null,
   resolveTierConfig = null,
+  forumStore = null,
 } = {}) {
   const governor = sharedGovernor ?? new SlotGovernor(limits);
   const runs = new Map();
@@ -266,6 +353,10 @@ export function createSubagentManager({
     return path.join(baseDir(run.parent), run.id, 'transcript.jsonl');
   }
 
+  function childForumTools(run) {
+    return [buildForumReadTool(run), buildForumWriteTool({ run })];
+  }
+
   function childSession(run, parentSession, modelRuntime, model, thinkingLevel) {
     const parent = parentSession ?? getSession(run.parent);
     const cwd = resolveRunCwd(run, parent);
@@ -290,7 +381,7 @@ export function createSubagentManager({
       model: model ?? parent?.model ?? undefined,
       thinkingLevel: thinkingLevel ?? undefined,
       tools: run.mode === 'write' ? CHILD_TOOLS_WRITE : CHILD_TOOLS,
-      customTools: [],
+      customTools: forumStore ? childForumTools(run) : [],
     });
   }
 
@@ -610,7 +701,339 @@ export function createSubagentManager({
     };
   }
 
-  function toolsFor(agentId) {
+  function buildForumReadTool(run = null) {
+    const child = run !== null;
+    return sdk.defineTool({
+      name: 'forum-read',
+      label: 'Forum read',
+      description: [
+        'Read the shared forum board and workflow run threads.',
+        'Commands: show (a topic slug, a post id, or a run root id, with body paging via offset/limit), search (board text search),',
+        child
+          ? 'run (list the entries of a run thread, flat or as a tree, filterable by author handle and kind; omit root to list your own run thread),'
+          : 'run (list the entries of a run thread, flat or as a tree, filterable by author handle and kind),',
+        'list (board roots with kind/status filters), topics (board overview).',
+        'Reads are unrestricted: children may read board topics and other run threads too.',
+      ].join(' '),
+      promptSnippet:
+        'forum-read: read forum board topics and workflow run threads (show/search/run/list/topics)',
+      parameters: typebox.Type.Object({
+        command: typebox.Type.Union(
+          [
+            typebox.Type.Literal('show'),
+            typebox.Type.Literal('search'),
+            typebox.Type.Literal('run'),
+            typebox.Type.Literal('list'),
+            typebox.Type.Literal('topics'),
+          ],
+          { description: 'which read to perform' },
+        ),
+        topic: typebox.Type.Optional(typebox.Type.String({ description: 'topic slug (show)' })),
+        id: typebox.Type.Optional(
+          typebox.Type.Integer({
+            description: 'post id - show that single post (works for run posts too) (show)',
+          }),
+        ),
+        root: typebox.Type.Optional(
+          typebox.Type.Integer({
+            description: child
+              ? 'run root post id (run); omit to list your own run thread'
+              : 'run root post id (run)',
+          }),
+        ),
+        query: typebox.Type.Optional(typebox.Type.String({ description: 'search text (search)' })),
+        author: typebox.Type.Optional(
+          typebox.Type.String({
+            description: 'filter by author handle, e.g. node:imp or node:imp#2 (run)',
+          }),
+        ),
+        kind: typebox.Type.Optional(typebox.Type.String({ description: 'filter by entry kind (run, list)' })),
+        status: typebox.Type.Optional(typebox.Type.String({ description: 'filter by status (list)' })),
+        open: typebox.Type.Optional(
+          typebox.Type.Boolean({ description: 'only unresolved roots (open or confirmed) (list)' }),
+        ),
+        all: typebox.Type.Optional(typebox.Type.Boolean({ description: 'include archived topics (search)' })),
+        tree: typebox.Type.Optional(
+          typebox.Type.Boolean({
+            description: 'render the run thread as a reply tree instead of a flat list (run)',
+          }),
+        ),
+        offset: typebox.Type.Optional(
+          typebox.Type.Integer({ description: 'line offset into the rendered result, for paging (show)' }),
+        ),
+        limit: typebox.Type.Optional(
+          typebox.Type.Integer({ description: 'max lines returned, for paging (show)' }),
+        ),
+      }),
+      async execute(_callId, params) {
+        if (!forumStore) return { content: [{ type: 'text', text: FORUM_UNCONFIGURED }] };
+        try {
+          let text;
+          switch (params.command) {
+            case 'show': {
+              const rendered =
+                params.id !== undefined
+                  ? await forumStore.show({ id: params.id })
+                  : await forumStore.show({ topic: params.topic });
+              text = sliceLines(rendered, params.offset, params.limit);
+              break;
+            }
+            case 'search':
+              text = await forumStore.search({ query: params.query, all: params.all === true });
+              break;
+            case 'run': {
+              const root = params.root ?? (child ? run.forumThread : undefined);
+              if (!Number.isInteger(root)) {
+                text = child
+                  ? 'no run thread is attached to this session yet - keep your report in the final message'
+                  : 'run: pass the run root post id (root)';
+                break;
+              }
+              text = renderRunThread(
+                await forumStore.runThread(root),
+                params.tree === true,
+                params.author,
+                params.kind,
+              );
+              break;
+            }
+            case 'list':
+              text = await forumStore.list({
+                status: params.status,
+                kind: params.kind,
+                open: params.open === true,
+              });
+              break;
+            case 'topics':
+              text = await forumStore.topics();
+              break;
+            default:
+              throw new Error(`unknown command '${params.command}'`);
+          }
+          return {
+            content: [
+              { type: 'text', text: truncate(text, TOOL_RESULT_CAP, 'forum-read (page with offset/limit)') },
+            ],
+          };
+        } catch (e) {
+          throw new Error(`forum-read ${params.command} failed: ${e?.message ?? e}`);
+        }
+      },
+    });
+  }
+
+  function buildForumWriteTool({ agentId, maintainer = false, run = null } = {}) {
+    const child = run !== null;
+    const commands = child
+      ? ['note']
+      : ['post', 'reply', 'start-run', 'promote', ...(maintainer ? ['status', 'archive'] : [])];
+    const author = child ? null : `main:${parentFolderId(agentId)}`;
+    const mainInfo = { role: 'main', session: agentId };
+    const commandLiterals = commands.map((c) => typebox.Type.Literal(c));
+    return sdk.defineTool({
+      name: 'forum-write',
+      label: 'Forum write',
+      description: child
+        ? [
+            'Post a note into your own workflow run thread (the only write you have).',
+            `note: kind ${NOTE_KIND_LIST} - post questions, blockers, friction, decisions, or fyi notes as you work;`,
+            'optionally replyTo another post id from the same thread.',
+          ].join(' ')
+        : [
+            'Write to the shared forum board and to workflow run threads.',
+            'Commands: post (new board topic entry; tool:/skill: topics require grounding excerpt), reply (respond to a post id),',
+            'start-run (create a run thread root; returns the post id to pass as spec.thread),',
+            'promote (copy a run-thread note onto a board topic, carrying a provenance link back to the run post)',
+            ...(maintainer
+              ? [
+                  ', status (set a post status), archive (archive a board topic) - you carry the forum-maintainer capability.',
+                ]
+              : ['.']),
+          ].join(' '),
+      promptSnippet: child
+        ? 'forum-write: post a note (question/blocker/friction/decision/fyi) into your own run thread'
+        : 'forum-write: post/reply on board topics, start-run threads, promote run notes to the board',
+      promptGuidelines: child
+        ? [
+            'Post a note as soon as you hit a blocker or make a decision others depend on - do not wait until your final message.',
+            'Your final message stays self-contained; add one line noting anything important you posted.',
+          ]
+        : [
+            'Post feedback about broken tools or misleading skills to tool:/skill: topics with an excerpt quoting the failure.',
+            'Start run threads with start-run and pass the returned post id as spec.thread so workflow nodes can read and note into it.',
+          ],
+      parameters: typebox.Type.Object({
+        command: typebox.Type.Union(commandLiterals, { description: 'which write to perform' }),
+        topic: typebox.Type.Optional(
+          typebox.Type.String({ description: 'board topic slug (post, promote target, archive)' }),
+        ),
+        kind: typebox.Type.Optional(
+          typebox.Type.String({ description: `entry kind (post: any board kind; note: ${NOTE_KIND_LIST})` }),
+        ),
+        title: typebox.Type.Optional(
+          typebox.Type.String({ description: 'entry title (post, note, promote override)' }),
+        ),
+        body: typebox.Type.Optional(
+          typebox.Type.String({ description: 'entry body text (post, reply, note, start-run)' }),
+        ),
+        id: typebox.Type.Optional(
+          typebox.Type.Integer({ description: 'post id (reply target, promote source, status target)' }),
+        ),
+        replyTo: typebox.Type.Optional(
+          typebox.Type.Integer({ description: 'post id in the same run thread to reply to (note)' }),
+        ),
+        status: typebox.Type.Optional(
+          typebox.Type.String({ description: 'new status: open|confirmed|addressed|wontfix (status)' }),
+        ),
+        excerpt: typebox.Type.Optional(
+          typebox.Type.String({
+            description: 'grounding excerpt quoting the tool result or instruction (post, reply)',
+          }),
+        ),
+        session: typebox.Type.Optional(
+          typebox.Type.String({ description: 'session file path for grounding (post, reply)' }),
+        ),
+        entry: typebox.Type.Optional(
+          typebox.Type.String({ description: 'session entry id for grounding (post, reply)' }),
+        ),
+      }),
+      async execute(_callId, params) {
+        if (!forumStore) return { content: [{ type: 'text', text: FORUM_UNCONFIGURED }] };
+        if ((params.command === 'status' || params.command === 'archive') && !maintainer) {
+          throw new Error(
+            `forum-write ${params.command} requires the forum-maintainer capability, which this session does not carry`,
+          );
+        }
+        try {
+          if (child) {
+            const thread = run.forumThread;
+            if (!Number.isInteger(thread)) {
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: 'no run thread is attached to this session yet - put the note content in your final message instead',
+                  },
+                ],
+              };
+            }
+            if (!NOTE_KINDS.includes(params.kind)) {
+              throw new Error(`note kind must be one of ${NOTE_KIND_LIST}`);
+            }
+            const created = await forumStore.runPost({
+              run: thread,
+              replyTo: params.replyTo,
+              kind: params.kind,
+              title: params.title ?? '',
+              body: params.body,
+              author: run.forumHandle ?? `node:${run.nodeId ?? 'child'}`,
+              authorInfo: { role: 'child', node: run.nodeId, model: run.modelApplied ?? run.model },
+            });
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `note posted as run post #${created.id} in ${created.topic} (${params.kind})`,
+                },
+              ],
+            };
+          }
+          switch (params.command) {
+            case 'post': {
+              const created = await forumStore.post({
+                topic: params.topic,
+                kind: params.kind,
+                title: params.title,
+                body: params.body,
+                excerpt: params.excerpt,
+                session: params.session,
+                entry: params.entry,
+                author,
+                authorInfo: mainInfo,
+              });
+              return {
+                content: [
+                  { type: 'text', text: `posted #${created.id} to ${created.topic}: ${created.title}` },
+                ],
+              };
+            }
+            case 'reply': {
+              const created = await forumStore.reply({
+                id: params.id,
+                body: params.body,
+                kind: params.kind,
+                excerpt: params.excerpt,
+                session: params.session,
+                entry: params.entry,
+                author,
+                authorInfo: mainInfo,
+              });
+              return {
+                content: [
+                  { type: 'text', text: `replied #${created.id} to #${params.id} in ${created.topic}` },
+                ],
+              };
+            }
+            case 'start-run': {
+              const created = await forumStore.startRun({
+                title: params.title,
+                body: params.body ?? '',
+                author,
+                authorInfo: mainInfo,
+              });
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: `started run thread #${created.id} (${created.topic}) - attach a workflow with spec.thread: ${created.id}`,
+                  },
+                ],
+              };
+            }
+            case 'promote': {
+              const source = await forumStore.getEntry(params.id);
+              const e = source.entry;
+              const g = typeof e.grounding === 'object' && e.grounding ? e.grounding : {};
+              const created = await forumStore.post({
+                topic: params.topic,
+                kind: params.kind || e.kind,
+                title: params.title || e.title || `run post #${e.id}`,
+                body: `${e.body}\n\n— promoted from run post #${e.id}${e.run ? ` (run thread #${e.run})` : ''} by ${e.author}`,
+                excerpt: params.excerpt ?? g.excerpt,
+                session: params.session ?? g.session_file,
+                entry: params.entry ?? g.entry_id,
+                author,
+                authorInfo: mainInfo,
+              });
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: `promoted run post #${e.id} to board post #${created.id} on ${created.topic}`,
+                  },
+                ],
+              };
+            }
+            case 'status': {
+              const r = await forumStore.setStatus(params.id, params.status, { maintainer: true });
+              return { content: [{ type: 'text', text: `#${r.id} status -> ${r.status} (${r.topic})` }] };
+            }
+            case 'archive': {
+              const r = await forumStore.archiveTopic(params.topic, { maintainer: true });
+              return { content: [{ type: 'text', text: `archived ${r.topic} (${r.entries} entries)` }] };
+            }
+            default:
+              throw new Error(`unknown command '${params.command}'`);
+          }
+        } catch (e) {
+          throw new Error(`forum-write ${params.command} failed: ${e?.message ?? e}`);
+        }
+      },
+    });
+  }
+
+  function toolsFor(agentId, { capability = null } = {}) {
+    const maintainer = capability === FORUM_MAINTAINER_CAPABILITY;
     const workflowTool = sdk.defineTool({
       name: 'workflow',
       label: 'Workflow',
@@ -671,7 +1094,7 @@ export function createSubagentManager({
       },
     });
 
-    return [workflowTool];
+    return [workflowTool, buildForumReadTool(), buildForumWriteTool({ agentId, maintainer })];
   }
 
   function readChildRow(parentId, childId) {

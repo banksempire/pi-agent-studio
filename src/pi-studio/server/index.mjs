@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
+import { createForumStore, resolveForumDir } from '../../pi-nest/src/forum-store.mjs';
 import { SlotGovernor } from '../../pi-nest/src/governor.mjs';
 import { openJournal } from '../../pi-nest/src/journal.mjs';
 import { createLocalClient } from '../../pi-nest/src/local-client.mjs';
@@ -67,13 +68,17 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
   registry = new AgentRegistry({ journal });
   const schedulerLimits = journal.loadSchedulerConfig();
   const governor = new SlotGovernor(schedulerLimits);
+  const forumDir = resolveForumDir(process.env);
+  const forumStore = forumDir ? createForumStore({ dir: forumDir, telemetryDb: DB_PATH }) : null;
   subagents = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => registry.liveSession(id),
     limits: schedulerLimits,
     governor,
     resolveTierConfig: () => modelTiers.get(),
+    forumStore,
   });
+  if (forumStore) console.log(`[backend] forum store at ${forumStore.dir}`);
   registry.setSubagents(subagents);
   const sweptChildren = subagents.sweepInterrupted();
   if (sweptChildren > 0)

@@ -156,13 +156,19 @@ export class AgentRegistry extends EventEmitter {
     return this.#live.get(agentId)?.session ?? null;
   }
 
-  #customTools(agentId) {
-    return this.#subagents?.toolsFor(agentId) ?? [];
+  #customTools(agentId, capability = null) {
+    return this.#subagents?.toolsFor(agentId, { capability }) ?? [];
   }
 
   createSession(cwd) {
     const file = newSessionPath(cwd);
-    this.#pending.set(file, { cwd, dir: path.dirname(file), model: null, thinkLevel: null });
+    this.#pending.set(file, {
+      cwd,
+      dir: path.dirname(file),
+      model: null,
+      thinkLevel: null,
+      capability: null,
+    });
     this.#journal?.ensureSession(file, cwd);
     return { file };
   }
@@ -184,7 +190,23 @@ export class AgentRegistry extends EventEmitter {
     if (!p) return null;
     p.model = model;
     p.thinkLevel = thinkLevel ?? null;
-    this.#journal?.setSessionPrefs(agentId, { model, thinkLevel: thinkLevel ?? null });
+    this.#journal?.setSessionPrefs(agentId, {
+      model: p.model,
+      thinkLevel: p.thinkLevel,
+      capability: p.capability ?? null,
+    });
+    return p;
+  }
+
+  setPendingCapability(agentId, capability) {
+    const p = this.#pending.get(agentId);
+    if (!p) return null;
+    p.capability = capability ?? null;
+    this.#journal?.setSessionPrefs(agentId, {
+      model: p.model ?? null,
+      thinkLevel: p.thinkLevel ?? null,
+      capability: p.capability,
+    });
     return p;
   }
 
@@ -208,12 +230,12 @@ export class AgentRegistry extends EventEmitter {
 
   async #openUncached(agentId) {
     if (this.#pending.has(agentId)) {
-      const { cwd, dir, model, thinkLevel } = this.#pending.get(agentId);
+      const { cwd, dir, model, thinkLevel, capability } = this.#pending.get(agentId);
       this.#pending.delete(agentId);
       const sessionManager = new sdk.SessionManager(cwd, dir, agentId, true);
       const { session } = await sdk.createAgentSession({
         sessionManager,
-        customTools: this.#customTools(agentId),
+        customTools: this.#customTools(agentId, capability ?? null),
       });
       if (model) {
         try {
@@ -427,6 +449,7 @@ export class AgentRegistry extends EventEmitter {
         dir: path.dirname(p.file),
         model: p.model,
         thinkLevel: p.thinkLevel,
+        capability: p.capability ?? null,
       });
       counts.prefs += 1;
     }

@@ -53,6 +53,7 @@ export function normalizeJobInput(body) {
   if (body.model !== undefined) out.model = body.model === null ? null : String(body.model);
   if (body.thinkLevel !== undefined)
     out.thinkLevel = body.thinkLevel === null ? null : String(body.thinkLevel);
+  if (body.maintainer !== undefined) out.maintainer = !!body.maintainer;
   if (body.missedPolicy !== undefined) {
     if (body.missedPolicy !== 'coalesce' && body.missedPolicy !== 'skip') {
       return { error: "missedPolicy must be 'coalesce' or 'skip'" };
@@ -110,5 +111,6 @@ export function payloadFromInput(input) {
   }
   if (input.model !== undefined) payload.model = input.model;
   if (input.thinkLevel !== undefined) payload.thinkLevel = input.thinkLevel;
+  if (input.maintainer !== undefined) payload.maintainer = !!input.maintainer;
   return payload;
 }

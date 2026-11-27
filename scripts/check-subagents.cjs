@@ -532,7 +532,10 @@ async function managerTests() {
   });
 
   const tools = manager.toolsFor(parentId);
-  report('tool: workflow registered', tools.map((t) => t.name).join(',') === 'workflow');
+  report(
+    'tool: workflow + forum tools registered',
+    tools.map((t) => t.name).join(',') === 'workflow,forum-read,forum-write',
+  );
 
   const wfDef = tools.find((t) => t.name === 'workflow');
   report(
@@ -697,7 +700,8 @@ async function managerTests() {
   const wfRec = childSessionRecords().at(-1);
   report(
     'write child receives hands tools',
-    Array.isArray(wfRec?.tools) && wfRec.tools.join(',') === 'read,grep,find,ls,edit,write,bash',
+    Array.isArray(wfRec?.tools) &&
+      wfRec.tools.join(',') === 'read,grep,find,ls,forum-read,edit,write,bash,forum-write',
     JSON.stringify(wfRec?.tools),
   );
   report(

@@ -66,6 +66,10 @@ function applySchema(db) {
       ui_error TEXT NOT NULL DEFAULT ''
     );
   `);
+  const sessionCols = db.prepare('PRAGMA table_info(sessions)').all();
+  if (!sessionCols.some((c) => c.name === 'capability')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN capability TEXT');
+  }
   db.exec(`
     CREATE TABLE IF NOT EXISTS queue_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -230,11 +234,13 @@ export function openJournal(dbPath, { spillPath = null, legacyStatesPath = null 
     pendingCount: db.prepare("SELECT COUNT(*) AS n FROM queue_items WHERE status IN ('queued','inflight')"),
     ensureSession: db.prepare('INSERT OR IGNORE INTO sessions (file, cwd) VALUES (?, ?)'),
     setSessionPrefs: db.prepare(
-      'INSERT INTO sessions (file, cwd, model, think_level) VALUES (?, ?, ?, ?) ON CONFLICT(file) DO UPDATE SET model = excluded.model, think_level = excluded.think_level',
+      'INSERT INTO sessions (file, cwd, model, think_level, capability) VALUES (?, ?, ?, ?, ?) ON CONFLICT(file) DO UPDATE SET model = excluded.model, think_level = excluded.think_level, capability = excluded.capability',
     ),
-    clearSessionPrefs: db.prepare('UPDATE sessions SET model = NULL, think_level = NULL WHERE file = ?'),
+    clearSessionPrefs: db.prepare(
+      'UPDATE sessions SET model = NULL, think_level = NULL, capability = NULL WHERE file = ?',
+    ),
     sessionsWithPrefs: db.prepare(
-      'SELECT file, cwd, model, think_level FROM sessions WHERE model IS NOT NULL OR think_level IS NOT NULL',
+      'SELECT file, cwd, model, think_level, capability FROM sessions WHERE model IS NOT NULL OR think_level IS NOT NULL OR capability IS NOT NULL',
     ),
     removeSessionRow: db.prepare('DELETE FROM sessions WHERE file = ?'),
     pinSet: db.prepare(
@@ -593,9 +599,9 @@ export function openJournal(dbPath, { spillPath = null, legacyStatesPath = null 
         warn('ensureSession', e);
       }
     },
-    setSessionPrefs(file, { model = null, thinkLevel = null }) {
+    setSessionPrefs(file, { model = null, thinkLevel = null, capability = null }) {
       try {
-        stmt.setSessionPrefs.run(file, '', model ?? null, thinkLevel ?? null);
+        stmt.setSessionPrefs.run(file, '', model ?? null, thinkLevel ?? null, capability ?? null);
       } catch (e) {
         warn('setSessionPrefs', e);
       }
@@ -614,6 +620,7 @@ export function openJournal(dbPath, { spillPath = null, legacyStatesPath = null 
           cwd: r.cwd ?? '',
           model: r.model ?? null,
           thinkLevel: r.think_level ?? null,
+          capability: r.capability ?? null,
         }));
       } catch (e) {
         warn('sessionsWithPrefs', e);

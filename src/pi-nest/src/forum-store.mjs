@@ -713,6 +713,13 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       return { root: rootEntry, entries, slug: found.slug, archived: found.archived };
     },
 
+    async getEntry(id) {
+      ensure();
+      const found = findEverywhere(integerId(id, 'getEntry'));
+      if (!found) throw new ForumError(`no entry #${id}`);
+      return { entry: found.entry, slug: found.slug, archived: found.archived, run: found.run };
+    },
+
     async archiveRun(rootId) {
       const id = integerId(rootId, 'archiveRun');
       return enqueueMutation(() =>

@@ -560,7 +560,7 @@ async function compatTests() {
 
 async function managerTests() {
   console.log('sub-agent manager (stub sdk)');
-  const { createSubagentManager, SUBAGENTS_DIRNAME } = await import(
+  const { createSubagentManager, SUBAGENTS_DIRNAME, FORUM_MAINTAINER_CAPABILITY } = await import(
     pathToFileURL(path.join(NEST, 'subagents.mjs')).href
   );
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
@@ -587,6 +587,55 @@ async function managerTests() {
   report(
     'tool: workflow + forum tools registered',
     tools.map((t) => t.name).join(',') === 'workflow,forum-read,forum-write',
+  );
+  const commandUnion = (t) => (t?.parameters?.properties?.command?.anyOf ?? []).map((l) => l.const).join(',');
+  const writeTool = tools.find((t) => t.name === 'forum-write');
+  const readTool = tools.find((t) => t.name === 'forum-read');
+  report(
+    'main forum-write exposes board + run commands without maintainer ops',
+    commandUnion(writeTool) === 'post,reply,start-run,promote' &&
+      !writeTool.description.includes('forum-maintainer capability'),
+    commandUnion(writeTool),
+  );
+  const capWrite = manager
+    .toolsFor(parentId, { capability: FORUM_MAINTAINER_CAPABILITY })
+    .find((t) => t.name === 'forum-write');
+  report(
+    'forum-maintainer capability adds status + archive to the write surface',
+    commandUnion(capWrite) === 'post,reply,start-run,promote,status,archive' &&
+      capWrite.description.includes('forum-maintainer capability'),
+    commandUnion(capWrite),
+  );
+  report(
+    'non-maintainer capability leaves the write surface untouched',
+    commandUnion(
+      manager.toolsFor(parentId, { capability: 'other-cap' }).find((t) => t.name === 'forum-write'),
+    ) === 'post,reply,start-run,promote',
+  );
+  report(
+    'forum-read exposes the unrestricted read surface',
+    commandUnion(readTool) === 'show,search,run,list,topics',
+    commandUnion(readTool),
+  );
+  report(
+    'degraded forum-read reports the unconfigured store',
+    String((await readTool.execute('deg-1', { command: 'topics' }))?.content?.[0]?.text ?? '').includes(
+      'forum store is not configured',
+    ),
+  );
+  report(
+    'degraded forum-write reports the unconfigured store',
+    String(
+      (
+        await writeTool.execute('deg-2', {
+          command: 'post',
+          topic: 'misc',
+          kind: 'note',
+          title: 't',
+          body: 'b',
+        })
+      )?.content?.[0]?.text ?? '',
+    ).includes('forum store is not configured'),
   );
 
   const wfDef = tools.find((t) => t.name === 'workflow');
@@ -1649,6 +1698,26 @@ async function managerTests() {
       behavior: 'reply',
       reply: 'run summary: all nodes completed, zero open questions, zero blockers',
     });
+    appendChildRule({
+      match: 'audit [forum post',
+      behavior: 'call-tool',
+      tool: 'forum-write',
+      args: {
+        command: 'note',
+        kind: 'blocker',
+        title: 'scan preview insufficient',
+        body: 'the scan reference block truncates the full result; fetching with forum-read before auditing',
+        topic: 'tool:workflow',
+      },
+      reply: 'audit done; posted a blocker note into the run thread',
+    });
+    appendChildRule({
+      match: 'run summarizer',
+      behavior: 'call-tool',
+      tool: 'forum-read',
+      args: { command: 'run' },
+      reply: 'run summary: all nodes completed, zero open questions, zero blockers',
+    });
     const threaded = await threadManager.runWorkflow(parentId, {
       name: 'threaded',
       tier: 'high',
@@ -1736,6 +1805,295 @@ async function managerTests() {
       'degraded manager returns null thread with empty posts/summary',
       par.thread === null && Object.keys(par.posts ?? {}).length === 0 && par.summary === '',
       JSON.stringify([par.thread, par.posts, par.summary]),
+    );
+    console.log('run threads (child forum tools)');
+    const childCustomTools = () =>
+      childSessionRecords().filter((s) => Array.isArray(s.customTools) && s.customTools.length > 0);
+    report(
+      'store-backed children receive the built forum tools',
+      childCustomTools().some((s) => s.customTools.map((t) => t.name).join(',') === 'forum-read,forum-write'),
+      JSON.stringify(childCustomTools().map((s) => s.customTools.map((t) => t.name))),
+    );
+    const childWriteTool = () =>
+      childCustomTools()
+        .flatMap((s) => s.customTools)
+        .find((t) => t.name === 'forum-write');
+    report(
+      'child forum-write description offers only the own-thread note',
+      typeof childWriteTool()?.description === 'string' &&
+        childWriteTool().description.includes('your own workflow run thread') &&
+        childWriteTool().description.includes('the only write you have') &&
+        !childWriteTool().description.includes('start-run') &&
+        !childWriteTool().description.includes('promote'),
+      String(childWriteTool()?.description ?? '').slice(0, 80),
+    );
+    report(
+      'write-mode child without a store carries no custom tools',
+      childSessionRecords().some(
+        (s) =>
+          Array.isArray(s.tools) &&
+          s.tools.includes('forum-write') &&
+          Array.isArray(s.customTools) &&
+          s.customTools.length === 0,
+      ),
+    );
+    const note = threadRead.entries.find((e) => e.kind === 'blocker');
+    report(
+      'child note lands in its own run thread with child author_info',
+      note?.run === threaded.thread &&
+        note?.topic === `run-${threaded.thread}` &&
+        note?.parent_id === threaded.thread &&
+        note?.author === 'node:audit' &&
+        note?.author_info?.role === 'child' &&
+        note?.author_info?.node === 'audit' &&
+        note?.title === 'scan preview insufficient' &&
+        note?.body.includes('forum-read before auditing'),
+      JSON.stringify([note?.author, note?.author_info, note?.topic]),
+    );
+    const auditRow = readChildResults('parent-1').find((r) => r.label === 'threaded:audit');
+    const auditTranscript = auditRow?.transcript ? fs.readFileSync(auditRow.transcript, 'utf8') : '';
+    report(
+      'forum-write note result flows back into the child transcript',
+      auditTranscript.includes('"name":"forum-write"') &&
+        auditTranscript.includes('"toolName":"forum-write"') &&
+        auditTranscript.includes('note posted as run post #'),
+      auditTranscript.slice(-80),
+    );
+    report(
+      'child note cannot reach a board topic (topic param ignored)',
+      !fs.existsSync(path.join(forumDir, 'topics', 'tool:workflow.jsonl')),
+    );
+    report(
+      'run thread author_info splits engine posts from the child note',
+      threadRead.entries.every((e) =>
+        e.kind === 'blocker' ? e.author_info?.role === 'child' : e.author_info?.role === 'engine',
+      ),
+      JSON.stringify(threadRead.entries.map((e) => [e.kind, e.author_info?.role])),
+    );
+    const manifestRef = Number((auditPrompt?.message ?? '').match(/- post #(\d+)/)?.[1] ?? 0);
+    const manifestEntry = manifestRef > 0 ? await forumStore.getEntry(manifestRef) : null;
+    report(
+      'manifest post id resolves to the scan result entry in the store',
+      manifestRef === threaded.posts.scan &&
+        manifestEntry?.run === true &&
+        manifestEntry?.entry?.kind === 'result' &&
+        manifestEntry?.entry?.author_info?.role === 'engine' &&
+        manifestEntry?.entry?.author_info?.node === 'scan' &&
+        manifestEntry?.entry?.body.includes('thread node done'),
+      JSON.stringify([manifestRef, threaded.posts.scan, manifestEntry?.entry?.kind]),
+    );
+    report(
+      'run root plan post carries the spec and engine author_info',
+      threadRead.root.author_info?.role === 'engine' &&
+        threadRead.root.author_info?.session === parentId &&
+        threadRead.root.run === threaded.thread &&
+        threadRead.root.body.includes('thread probe scan') &&
+        threadRead.root.body.includes('"tier": "high"'),
+      JSON.stringify(threadRead.root.author_info),
+    );
+    report(
+      'prompt entry carries the exact interpolated child prompt',
+      threadRead.entries.some(
+        (e) =>
+          e.kind === 'prompt' &&
+          e.author_info?.node === 'audit' &&
+          typeof auditPrompt?.message === 'string' &&
+          e.body.includes(auditPrompt.message),
+      ),
+      String(
+        threadRead.entries.find((e) => e.kind === 'prompt' && e.author_info?.node === 'audit')?.body ?? '',
+      ).slice(0, 80),
+    );
+    const sumRow = readChildResults('parent-1').find((r) => r.label === 'threaded:summarizer');
+    const sumTranscript = sumRow?.transcript ? fs.readFileSync(sumRow.transcript, 'utf8') : '';
+    report(
+      'summarizer reads the run thread through forum-read end-to-end',
+      sumTranscript.includes('"toolName":"forum-read"') &&
+        sumTranscript.includes('== run thread run-') &&
+        sumTranscript.includes('[result]') &&
+        sumTranscript.includes('thread node done'),
+      String(sumTranscript.length),
+    );
+    appendChildRule({
+      match: 'note kind probe',
+      behavior: 'call-tool',
+      tool: 'forum-write',
+      args: { command: 'note', kind: 'banana', body: 'bad kind' },
+      reply: 'noted anyway',
+    });
+    const noteProbe = await threadManager.runWorkflow(parentId, {
+      name: 'noteprobe',
+      nodes: [{ id: 'a', prompt: 'note kind probe' }],
+    });
+    const noteProbeRow = readChildResults('parent-1').find((r) => r.label === 'noteprobe:a');
+    const noteProbeTranscript = noteProbeRow?.transcript
+      ? fs.readFileSync(noteProbeRow.transcript, 'utf8')
+      : '';
+    report(
+      'child note kind validation runs in the tool layer',
+      noteProbe.ok &&
+        noteProbeTranscript.includes('note kind must be one of question|blocker|friction|decision|fyi'),
+      noteProbeTranscript.slice(-90),
+    );
+    console.log('run threads (maintainer surface, start-run, spec.thread)');
+    const plainWrite = threadManager.toolsFor(parentId).find((t) => t.name === 'forum-write');
+    const storeCapWrite = threadManager
+      .toolsFor(parentId, { capability: FORUM_MAINTAINER_CAPABILITY })
+      .find((t) => t.name === 'forum-write');
+    const posted = await plainWrite.execute('board-1', {
+      command: 'post',
+      topic: 'probe-topic',
+      kind: 'note',
+      title: 'board probe',
+      body: 'board body',
+    });
+    const boardId = Number(String(posted?.content?.[0]?.text ?? '').match(/posted #(\d+)/)?.[1] ?? 0);
+    report('main forum-write posts to a board topic', boardId > 0, String(posted?.content?.[0]?.text ?? ''));
+    const boardEntry = boardId > 0 ? (await forumStore.getEntry(boardId)).entry : null;
+    report(
+      'board post carries main role + session author_info',
+      boardEntry?.author_info?.role === 'main' && boardEntry?.author_info?.session === parentId,
+      JSON.stringify(boardEntry?.author_info),
+    );
+    let capErr = '';
+    try {
+      await plainWrite.execute('st-1', { command: 'status', id: boardId, status: 'confirmed' });
+    } catch (e) {
+      capErr = String(e?.message ?? e);
+    }
+    report(
+      'status without the capability is refused in the tool layer',
+      capErr.includes('requires the forum-maintainer capability'),
+      capErr,
+    );
+    const st = await storeCapWrite.execute('st-2', { command: 'status', id: boardId, status: 'confirmed' });
+    report(
+      'status with the capability lands in the store',
+      String(st?.content?.[0]?.text ?? '').includes('status -> confirmed') &&
+        (await forumStore.getEntry(boardId)).entry.status === 'confirmed',
+      String(st?.content?.[0]?.text ?? ''),
+    );
+    await storeCapWrite.execute('ar-1', { command: 'archive', topic: 'probe-topic' });
+    report(
+      'archive with the capability moves the topic file',
+      !fs.existsSync(path.join(forumDir, 'topics', 'probe-topic.jsonl')) &&
+        fs.existsSync(path.join(forumDir, 'archive', 'probe-topic.jsonl')),
+    );
+    const promoted = await plainWrite.execute('pr-1', {
+      command: 'promote',
+      id: note.id,
+      topic: 'probe-topic-2',
+    });
+    const promotedText = String(promoted?.content?.[0]?.text ?? '');
+    const promotedId = Number(promotedText.match(/board post #(\d+)/)?.[1] ?? 0);
+    const promotedEntry = promotedId > 0 ? (await forumStore.getEntry(promotedId)).entry : null;
+    report(
+      'promote copies the run note to the board with provenance',
+      promotedText.includes(`promoted run post #${note.id}`) &&
+        promotedEntry?.topic === 'probe-topic-2' &&
+        promotedEntry?.body.includes(`promoted from run post #${note.id} (run thread #${threaded.thread})`) &&
+        promotedEntry?.body.includes('forum-read before auditing'),
+      promotedText,
+    );
+    const started = await plainWrite.execute('sr-1', {
+      command: 'start-run',
+      title: 'manual thread',
+      body: 'plan-first entry point',
+    });
+    const manualThread = Number(
+      String(started?.content?.[0]?.text ?? '').match(/run thread #(\d+)/)?.[1] ?? 0,
+    );
+    report(
+      'forum-write start-run returns the run root post id',
+      manualThread > 0,
+      String(started?.content?.[0]?.text ?? ''),
+    );
+    appendChildRule({ match: 'attach probe', behavior: 'reply', reply: 'attached node done' });
+    const attachWf = await threadManager.runWorkflow(parentId, {
+      name: 'attached',
+      thread: manualThread,
+      nodes: [{ id: 'a', prompt: 'attach probe' }],
+    });
+    const attachRead = await forumStore.runThread(manualThread);
+    report(
+      'spec.thread attaches the workflow to the existing run thread',
+      attachWf.ok &&
+        attachWf.thread === manualThread &&
+        Number.isInteger(attachWf.posts.a) &&
+        attachRead.root.title === 'manual thread' &&
+        attachRead.root.body.includes('plan-first entry point') &&
+        attachRead.entries.filter((e) => e.kind === 'plan').length === 1,
+      JSON.stringify([attachWf.ok, attachWf.error, attachWf.thread, attachRead.root.title]),
+    );
+    report(
+      'attached run journals into the existing thread and archives it',
+      attachRead.archived === true &&
+        attachRead.entries.some((e) => e.kind === 'roster' && e.author_info?.node === 'a') &&
+        attachRead.entries.some((e) => e.kind === 'result' && e.body.includes('attached node done')) &&
+        attachRead.entries.some((e) => e.kind === 'summary'),
+      JSON.stringify(attachRead.entries.map((e) => e.kind)),
+    );
+    let ghostErr = '';
+    try {
+      await threadManager.runWorkflow(parentId, {
+        name: 'ghost',
+        thread: 424242,
+        nodes: [{ id: 'a', prompt: 'never runs' }],
+      });
+    } catch (e) {
+      ghostErr = String(e?.message ?? e);
+    }
+    report('unknown spec.thread fails before spawn', ghostErr.includes('no run thread'), ghostErr);
+    let notRunErr = '';
+    try {
+      await threadManager.runWorkflow(parentId, {
+        name: 'notrun',
+        thread: note.id,
+        nodes: [{ id: 'a', prompt: 'never runs' }],
+      });
+    } catch (e) {
+      notRunErr = String(e?.message ?? e);
+    }
+    report(
+      'run-thread reply id as spec.thread rejected (not a run root)',
+      notRunErr.includes('is not a run root'),
+      notRunErr,
+    );
+    let boardErr = '';
+    try {
+      await threadManager.runWorkflow(parentId, {
+        name: 'boardthread',
+        thread: promotedId,
+        nodes: [{ id: 'a', prompt: 'never runs' }],
+      });
+    } catch (e) {
+      boardErr = String(e?.message ?? e);
+    }
+    report(
+      'board post id as spec.thread rejected before spawn',
+      boardErr.includes(`no run thread #${promotedId}`),
+      boardErr,
+    );
+    const abortCtrl = new AbortController();
+    appendChildRule({ match: 'hang tight store', behavior: 'hang' });
+    const abortStorePromise = threadManager.runWorkflow(
+      parentId,
+      { name: 'abortstore', nodes: [{ id: 'a', prompt: 'hang tight store' }] },
+      { signal: abortCtrl.signal },
+    );
+    await delay(300);
+    abortCtrl.abort();
+    const abortStore = await abortStorePromise;
+    const abortRead = await forumStore.runThread(abortStore.thread);
+    report(
+      'aborted run posts failed results, skips the summarizer, and archives',
+      !abortStore.ok &&
+        abortStore.summary === '' &&
+        abortRead.archived === true &&
+        abortRead.entries.some((e) => e.kind === 'result' && e.body.includes('parent aborted')) &&
+        !abortRead.entries.some((e) => e.kind === 'summary') &&
+        !childPrompts().some((p) => p.message.includes("'abortstore'")),
+      JSON.stringify([abortStore.error, abortRead.entries.map((e) => e.kind)]),
     );
   } finally {
     if (prevGitFlag === undefined) delete process.env.FORUM_GIT;

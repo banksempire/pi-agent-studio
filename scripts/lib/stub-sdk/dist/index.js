@@ -154,7 +154,7 @@ function isChildSession(sessionManager) {
   return typeof sessionManager?.dir === 'string' && sessionManager.dir.includes('_subagents');
 }
 
-async function runChildPrompt(session, file, message) {
+async function runChildPrompt(session, file, message, options = {}) {
   const ts = Date.now();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   appendEntry(file, { role: 'user', content: [{ type: 'text', text: message }] });
@@ -183,6 +183,42 @@ async function runChildPrompt(session, file, message) {
     const msg = assistantMessage([
       { type: 'toolCall', id: `call-${ts}`, name: 'read', arguments: { path: 'x' } },
     ]);
+    appendEntry(file, msg);
+    session.emit({ type: 'message_end', message: msg });
+    session.emit({ type: 'agent_settled' });
+    return;
+  }
+  if (behavior === 'call-tool') {
+    const tool = (options.customTools ?? []).find((t) => t?.name === rule.tool);
+    if (!tool) {
+      session.emit({ type: 'agent_settled' });
+      throw new Error(`stub call-tool: no custom tool '${rule.tool}'`);
+    }
+    const callId = `call-${ts}`;
+    const args = rule.args ?? {};
+    const callMsg = assistantMessage([{ type: 'toolCall', id: callId, name: rule.tool, arguments: args }]);
+    appendEntry(file, callMsg);
+    session.emit({ type: 'message_end', message: callMsg });
+    let text = '';
+    let isError = false;
+    try {
+      const res = await tool.execute(callId, args);
+      const blocks = Array.isArray(res?.content) ? res.content : [];
+      text = blocks.map((c) => c?.text ?? '').join('\n');
+    } catch (e) {
+      isError = true;
+      text = String(e?.message ?? e);
+    }
+    const resMsg = {
+      role: 'toolResult',
+      content: [{ type: 'text', text }],
+      toolCallId: callId,
+      toolName: rule.tool,
+      isError,
+    };
+    appendEntry(file, resMsg);
+    session.emit({ type: 'message_end', message: resMsg });
+    const msg = assistantMessage([{ type: 'text', text: reply }]);
     appendEntry(file, msg);
     session.emit({ type: 'message_end', message: msg });
     session.emit({ type: 'agent_settled' });
@@ -246,6 +282,9 @@ export async function createAgentSession(options = {}) {
         file,
         thinkingLevel: curThinking,
         tools: Array.isArray(options.tools) ? options.tools : null,
+        customTools: Array.isArray(options.customTools)
+          ? options.customTools.map((t) => ({ name: t?.name ?? '', description: t?.description ?? '' }))
+          : null,
         contract,
       })}\n`,
     );
@@ -288,7 +327,7 @@ export async function createAgentSession(options = {}) {
           'Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.',
         );
       }
-      if (child) return runChildPrompt(session, file, message);
+      if (child) return runChildPrompt(session, file, message, options);
       const ts = Date.now();
       fs.appendFileSync(
         file,

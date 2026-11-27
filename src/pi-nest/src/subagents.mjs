@@ -180,7 +180,14 @@ export function truncate(text, cap = TOOL_RESULT_CAP, location = '') {
 
 const NOTE_KINDS = ['question', 'blocker', 'friction', 'decision', 'fyi'];
 const NOTE_KIND_LIST = NOTE_KINDS.join('|');
+const NOTE_BODY_CHARS = 2000;
 const RUN_BODY_PREVIEW_CHARS = 600;
+const RUN_KIND_TOKENS = ['plan', 'roster', 'prompt', 'result', 'summary', 'note'];
+const RUN_KIND_LIST = RUN_KIND_TOKENS.join('|');
+const SCREEN_STATUSES = ['open', 'confirmed', 'addressed', 'wontfix', 'unresolved', 'all'];
+const DIGEST_STATUSES = ['open', 'confirmed', 'addressed', 'wontfix', 'all'];
+const SHOW_RESULT_MAX_LINES = 2000;
+const SHOW_RESULT_MAX_BYTES = 50 * 1024;
 const FORUM_UNCONFIGURED =
   'forum store is not configured on this backend (PI_STUDIO_FORUM_DIR / FORUM_ROOT unset) - the forum is unavailable, keep everything in your messages';
 
@@ -198,15 +205,54 @@ function authorMatches(entry, handle) {
   return a === h || a.startsWith(`${h}#`);
 }
 
-function entryMatches(entry, author, kind) {
-  return authorMatches(entry, author) && (!kind || entry.kind === kind);
+function entryMatches(entry, author, kinds) {
+  return authorMatches(entry, author) && (!kinds || kinds.has(entry.kind));
 }
 
-function subtreeMatches(entries, id, author, kind) {
+function subtreeMatches(entries, id, author, kinds) {
   return entries.some(
     (e) =>
-      e.parent_id === id && (entryMatches(e, author, kind) || subtreeMatches(entries, e.id, author, kind)),
+      e.parent_id === id && (entryMatches(e, author, kinds) || subtreeMatches(entries, e.id, author, kinds)),
   );
+}
+
+function requireStatus(value, command, allowed = SCREEN_STATUSES) {
+  const s = typeof value === 'string' ? value.trim() : '';
+  if (!s) throw new Error(`${command}: status is required (one of: ${allowed.join('|')})`);
+  if (!allowed.includes(s)) {
+    throw new Error(`${command}: invalid status '${value}' (one of: ${allowed.join('|')})`);
+  }
+  return s;
+}
+
+function runKindSet(value) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) {
+    throw new Error(
+      `run: kind is required (comma-separated kinds from: ${RUN_KIND_LIST}, or 'all' for no filter)`,
+    );
+  }
+  if (raw === 'all') return null;
+  const tokens = raw
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const bad = tokens.filter((t) => !RUN_KIND_TOKENS.includes(t));
+  if (tokens.length === 0 || bad.length > 0) {
+    throw new Error(
+      `run: invalid kind '${raw}' (comma-separated kinds from: ${RUN_KIND_LIST}, or 'all' for no filter)`,
+    );
+  }
+  const set = new Set();
+  for (const token of tokens) {
+    if (token === 'note') {
+      set.add('note');
+      for (const k of NOTE_KINDS) set.add(k);
+    } else {
+      set.add(token);
+    }
+  }
+  return set;
 }
 
 function runEntryHead(e) {
@@ -220,32 +266,34 @@ function runEntryBlock(e, indent = '') {
   ];
 }
 
-function renderRunFlat(entries, author, kind) {
+function renderRunFlat(entries, author, kinds) {
   const lines = [];
   for (const e of [...entries].sort((a, b) => a.id - b.id)) {
-    if (!entryMatches(e, author, kind)) continue;
+    if (!entryMatches(e, author, kinds)) continue;
     lines.push(...runEntryBlock(e));
   }
   return lines;
 }
 
-function renderRunTree(entries, parentId, indent, author, kind) {
+function renderRunTree(entries, parentId, indent, author, kinds) {
   const lines = [];
   for (const e of entries.filter((x) => x.parent_id === parentId).sort((a, b) => a.id - b.id)) {
-    if (!entryMatches(e, author, kind) && !subtreeMatches(entries, e.id, author, kind)) continue;
+    if (!entryMatches(e, author, kinds) && !subtreeMatches(entries, e.id, author, kinds)) continue;
     lines.push(`${indent}→ ${runEntryHead(e)}`);
     lines.push(`${indent}    ${new Date(e.ts).toISOString()} · ${collapseText(e.body)}`);
-    lines.push(...renderRunTree(entries, e.id, `${indent}  `, author, kind));
+    lines.push(...renderRunTree(entries, e.id, `${indent}  `, author, kinds));
   }
   return lines;
 }
 
-function renderRunThread(thread, tree, author, kind) {
-  const lines = [`== run thread ${thread.slug} (root #${thread.root.id}) ==`, ...runEntryBlock(thread.root)];
+function renderRunThread(thread, tree, author, kinds) {
+  const lines = [`== run thread ${thread.slug} (root #${thread.root.id}) ==`];
+  if (!kinds) lines.push(...runEntryBlock(thread.root));
+  else lines.push(runEntryHead(thread.root));
   const rest = thread.entries.filter((e) => e.id !== thread.root.id);
   const body = tree
-    ? renderRunTree(rest, thread.root.id, '', author, kind)
-    : renderRunFlat(rest, author, kind);
+    ? renderRunTree(rest, thread.root.id, '', author, kinds)
+    : renderRunFlat(rest, author, kinds);
   lines.push(...(body.length > 0 ? body : ['(no matching entries)']));
   return `${lines.join('\n')}\n`;
 }
@@ -258,6 +306,61 @@ function sliceLines(text, offset, limit) {
     Number.isFinite(n) && n > 0 ? Math.min(Math.trunc(n), lines.length - start) : lines.length - start;
   const picked = lines.slice(start, start + count);
   return `lines ${start + 1}-${start + picked.length} of ${lines.length}\n${picked.join('\n')}`;
+}
+
+function showPaged(rendered, offset, limit) {
+  const all = String(rendered ?? '').split('\n');
+  const start = Math.min(Math.max(0, Math.trunc(Number(offset) || 0)), all.length);
+  const n = Number(limit);
+  const userLimited = Number.isFinite(n) && n > 0;
+  const endWanted = Math.min(all.length, start + (userLimited ? Math.trunc(n) : SHOW_RESULT_MAX_LINES));
+  let end = endWanted;
+  let bytes = 0;
+  let cut = start;
+  while (cut < end) {
+    const size = Buffer.byteLength(all[cut], 'utf8') + 1;
+    if (cut > start && bytes + size > SHOW_RESULT_MAX_BYTES) break;
+    bytes += size;
+    cut += 1;
+  }
+  end = Math.min(end, cut);
+  const picked = all.slice(start, end);
+  let bodyText = picked.join('\n');
+  if (end === start + 1 && end < endWanted) bodyText = bodyText.slice(0, SHOW_RESULT_MAX_BYTES);
+  const head = `lines ${start + 1}-${end} of ${all.length}`;
+  if (end >= all.length || (userLimited && end === endWanted)) return `${head}\n${bodyText}`;
+  return `${head}\n${bodyText}\n… [truncated - showing lines ${start + 1}-${end} of ${all.length} - use offset=${end} to continue]`;
+}
+
+function runHeadCount(text) {
+  return (String(text ?? '').match(/(^|\n) *(?:→ )?#\d+ \[/g) ?? []).length;
+}
+
+function capRunResult(text) {
+  const t = String(text ?? '');
+  if (t.length <= TOOL_RESULT_CAP) return t;
+  const kept = t.slice(0, TOOL_RESULT_CAP);
+  const total = runHeadCount(t);
+  const shown = runHeadCount(kept);
+  const remedy = 'narrow with kind= or fetch full entries with show id=<post id>';
+  const tail =
+    total > shown
+      ? `… [truncated - ${total - shown} of ${total} matching run entries cut by the ${TOOL_RESULT_CAP}-char cap - ${remedy}]`
+      : `… [truncated at the ${TOOL_RESULT_CAP}-char cap - ${remedy}]`;
+  return `${kept}\n${tail}`;
+}
+
+function capBoardResult(text) {
+  const t = String(text ?? '');
+  if (t.length <= TOOL_RESULT_CAP) return t;
+  return `${t.slice(0, TOOL_RESULT_CAP)}\n… [truncated at the ${TOOL_RESULT_CAP}-char cap - search/list/digest/topics have no paging: refine the query or the kind=/status= filters]`;
+}
+
+function notePreview(body, id) {
+  const t = String(body ?? '');
+  return t.length > NOTE_BODY_CHARS
+    ? `${t.slice(0, NOTE_BODY_CHARS)}… [truncated - full note text: forum-read show id=${id}]`
+    : t;
 }
 
 export function createSubagentManager({
@@ -464,7 +567,7 @@ export function createSubagentManager({
       role: null,
       prompt: [
         `You are the run summarizer for workflow '${norm.name}'.`,
-        `Read the run thread with the forum-read tool (show post id ${threadId}) - it holds the plan root, roster, prompt, result, and note entries.`,
+        `Read the run thread with the forum-read tool (run root ${threadId} kind=all) - it holds the plan root, roster, prompt, result, and note entries.`,
         'Produce the run summary: per-node status, failures, counts of open question/blocker/friction notes posted in the thread, key outcomes.',
         'Your final message is posted verbatim as the summary entry of the thread - end with the summary text itself.',
       ].join(' '),
@@ -977,6 +1080,14 @@ export function createSubagentManager({
     if (forumStore && threadId != null) {
       await forumOp(() => forumStore.archiveRun(threadId), 'run archive');
     }
+    let notes = [];
+    if (forumStore && Number.isInteger(threadId)) {
+      const readBack = await forumStore.runThread(threadId);
+      notes = readBack.entries
+        .filter((e) => NOTE_KINDS.includes(e.kind))
+        .sort((a, b) => a.id - b.id)
+        .map((e) => ({ id: e.id, kind: e.kind, author: e.author, body: notePreview(e.body, e.id) }));
+    }
     const output = results.get(norm.output);
     const nodeLines = norm.nodes.map((n) => {
       const r = results.get(n.id);
@@ -994,6 +1105,7 @@ export function createSubagentManager({
       outputFiles: (instances.get(norm.output) ?? []).map((r) => resultPathFor(r)),
       thread: threadId,
       posts: Object.fromEntries(postIds),
+      notes,
       summary,
     };
   }
@@ -1005,16 +1117,18 @@ export function createSubagentManager({
       label: 'Forum read',
       description: [
         'Read the shared forum board and workflow run threads.',
-        'Commands: show (a topic slug, a post id, or a run root id, with body paging via offset/limit), search (board text search),',
+        'Commands: show (a topic slug - status required - or a post id with optional depth; body paging via offset/limit),',
+        'search (board text search - status required, all = no filtering),',
         child
-          ? 'run (list the entries of a run thread, flat or as a tree, filterable by author handle and kind; omit root to list your own run thread),'
-          : 'run (list the entries of a run thread, flat or as a tree, filterable by author handle and kind),',
-        'list (board roots with kind/status filters), topics (board overview).',
+          ? 'run (list the entries of a run thread, flat or as a tree, filterable by author handle; kind required - comma-separated or all; omit root to list your own run thread),'
+          : 'run (list the entries of a run thread, flat or as a tree, filterable by author handle; kind required - comma-separated or all),',
+        'list (board roots - status required), digest (prioritized board digest with telemetry join - status required), topics (board overview).',
+        'Blank or missing screening params (status, run kind) are errors naming the valid values.',
         'Reads are unrestricted: children may read board topics and other run threads too.',
         'Before heavy use of a PAS tool or a skill, show its tool:/skill: topic - known issues and workarounds live there.',
       ].join(' '),
       promptSnippet:
-        'forum-read: read forum board topics and workflow run threads (show/search/run/list/topics)',
+        'forum-read: read forum board topics and workflow run threads (show/search/run/list/digest/topics; kind/status screening required)',
       parameters: typebox.Type.Object({
         command: typebox.Type.Union(
           [
@@ -1022,14 +1136,22 @@ export function createSubagentManager({
             typebox.Type.Literal('search'),
             typebox.Type.Literal('run'),
             typebox.Type.Literal('list'),
+            typebox.Type.Literal('digest'),
             typebox.Type.Literal('topics'),
           ],
           { description: 'which read to perform' },
         ),
-        topic: typebox.Type.Optional(typebox.Type.String({ description: 'topic slug (show)' })),
+        topic: typebox.Type.Optional(
+          typebox.Type.String({ description: 'topic slug (show; requires status)' }),
+        ),
         id: typebox.Type.Optional(
           typebox.Type.Integer({
             description: 'post id - show that single post (works for run posts too) (show)',
+          }),
+        ),
+        depth: typebox.Type.Optional(
+          typebox.Type.Integer({
+            description: 'show by id: neighborhood levels around the post (0 = the post alone) (show)',
           }),
         ),
         root: typebox.Type.Optional(
@@ -1045,22 +1167,41 @@ export function createSubagentManager({
             description: 'filter by author handle, e.g. node:imp or node:imp#2 (run)',
           }),
         ),
-        kind: typebox.Type.Optional(typebox.Type.String({ description: 'filter by entry kind (run, list)' })),
-        status: typebox.Type.Optional(typebox.Type.String({ description: 'filter by status (list)' })),
-        open: typebox.Type.Optional(
-          typebox.Type.Boolean({ description: 'only unresolved roots (open or confirmed) (list)' }),
+        kind: typebox.Type.Optional(
+          typebox.Type.String({
+            description:
+              'filter by entry kind (run: comma-separated plan|roster|prompt|result|summary|note, or all = unfiltered; list: single kind)',
+          }),
         ),
-        all: typebox.Type.Optional(typebox.Type.Boolean({ description: 'include archived topics (search)' })),
+        status: typebox.Type.Optional(
+          typebox.Type.String({
+            description:
+              'screening status, required (show/list/search: open|confirmed|addressed|wontfix|unresolved|all - all = no filtering; digest: open|confirmed|addressed|wontfix|all)',
+          }),
+        ),
+        includeArchived: typebox.Type.Optional(
+          typebox.Type.Boolean({ description: 'include archived topics (search)' }),
+        ),
         tree: typebox.Type.Optional(
           typebox.Type.Boolean({
             description: 'render the run thread as a reply tree instead of a flat list (run)',
           }),
         ),
         offset: typebox.Type.Optional(
-          typebox.Type.Integer({ description: 'line offset into the rendered result, for paging (show)' }),
+          typebox.Type.Integer({
+            description: 'line offset into the rendered result, for paging (show, run)',
+          }),
         ),
         limit: typebox.Type.Optional(
-          typebox.Type.Integer({ description: 'max lines returned, for paging (show)' }),
+          typebox.Type.Integer({ description: 'max lines returned, for paging (show, run)' }),
+        ),
+        since: typebox.Type.Optional(
+          typebox.Type.String({
+            description: 'only threads newer than this (Nd like 7d, or an ISO date) (digest)',
+          }),
+        ),
+        days: typebox.Type.Optional(
+          typebox.Type.String({ description: 'telemetry window in days for the digest join (digest)' }),
         ),
       }),
       async execute(_callId, params) {
@@ -1069,17 +1210,32 @@ export function createSubagentManager({
           let text;
           switch (params.command) {
             case 'show': {
-              const rendered =
-                params.id !== undefined
-                  ? await forumStore.show({ id: params.id })
-                  : await forumStore.show({ topic: params.topic });
-              text = sliceLines(rendered, params.offset, params.limit);
+              let rendered;
+              if (params.id !== undefined) {
+                rendered = await forumStore.show({ id: params.id, depth: params.depth });
+              } else {
+                if (typeof params.topic !== 'string' || !params.topic.trim()) {
+                  throw new Error('show: pass a topic slug (with status) or a post id');
+                }
+                rendered = await forumStore.show({
+                  topic: params.topic,
+                  status: requireStatus(params.status, 'show'),
+                });
+              }
+              text = showPaged(rendered, params.offset, params.limit);
               break;
             }
             case 'search':
-              text = await forumStore.search({ query: params.query, all: params.all === true });
+              text = capBoardResult(
+                await forumStore.search({
+                  query: params.query,
+                  all: params.includeArchived === true,
+                  status: requireStatus(params.status, 'search'),
+                }),
+              );
               break;
             case 'run': {
+              const kinds = runKindSet(params.kind);
               const root = params.root ?? (child ? run.forumThread : undefined);
               if (!Number.isInteger(root)) {
                 text = child
@@ -1087,31 +1243,46 @@ export function createSubagentManager({
                   : 'run: pass the run root post id (root)';
                 break;
               }
-              text = renderRunThread(
+              const rendered = renderRunThread(
                 await forumStore.runThread(root),
                 params.tree === true,
                 params.author,
-                params.kind,
+                kinds,
+              );
+              text = capRunResult(sliceLines(rendered, params.offset, params.limit));
+              break;
+            }
+            case 'list': {
+              const status = requireStatus(params.status, 'list');
+              text = capBoardResult(
+                await forumStore.list({
+                  status: status === 'all' || status === 'unresolved' ? undefined : status,
+                  kind: params.kind,
+                  open: status === 'unresolved' ? true : undefined,
+                }),
               );
               break;
             }
-            case 'list':
-              text = await forumStore.list({
-                status: params.status,
-                kind: params.kind,
-                open: params.open === true,
-              });
+            case 'digest': {
+              const status = requireStatus(params.status, 'digest', DIGEST_STATUSES);
+              text = capBoardResult(
+                await forumStore.digest({
+                  status: status === 'all' ? undefined : status,
+                  since: params.since,
+                  topic: params.topic,
+                  days: params.days,
+                }),
+              );
               break;
+            }
             case 'topics':
-              text = await forumStore.topics();
+              text = capBoardResult(await forumStore.topics());
               break;
             default:
               throw new Error(`unknown command '${params.command}'`);
           }
           return {
-            content: [
-              { type: 'text', text: truncate(text, TOOL_RESULT_CAP, 'forum-read (page with offset/limit)') },
-            ],
+            content: [{ type: 'text', text }],
           };
         } catch (e) {
           throw new Error(`forum-read ${params.command} failed: ${e?.message ?? e}`);
@@ -1361,8 +1532,8 @@ export function createSubagentManager({
         'A node prompt can reference upstream results with {{nodeId}}; a node with forEach splits an upstream result',
         'into entries and runs once per entry with {{item}}. Deterministic: the engine executes the plan, no runtime replanning.',
         'Set spec.thread to a forum run-root post id (created via forum-write start-run) to attach the run to that thread -',
-        'the engine journals roster/prompt/result/summary posts there, returns thread/posts/summary, and archives the run;',
-        'without a configured forum store the run proceeds without a thread.',
+        'the engine journals roster/prompt/result/summary posts there, returns thread/posts/notes/summary with run-thread',
+        'notes inlined into the result text, and archives the run; without a configured forum store the run proceeds without a thread.',
         'This call is synchronous and blocking: you cannot think, act, or reply while nodes run.',
         'Write nodes must each get their own task-worktree cwd (one writer per worktree); they never commit or merge.',
       ].join(' '),
@@ -1402,6 +1573,10 @@ export function createSubagentManager({
         const posts = Object.entries(r.posts ?? {});
         if (posts.length > 0) {
           body.push(`posts: ${posts.map(([node, post]) => `${node}=#${post}`).join(' ')}`);
+        }
+        if ((r.notes ?? []).length > 0) {
+          body.push('notes:');
+          for (const n of r.notes) body.push(`  [${n.kind}] ${n.author} (#${n.id})`, `    ${n.body}`);
         }
         body.push(
           '',

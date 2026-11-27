@@ -630,6 +630,19 @@ async function boardViewTests(store, p1) {
   report('show unknown id rejected', (await caught(store.show({ id: 999999 }))) instanceof ForumError);
   report('search without query rejected', (await caught(store.search({}))) instanceof ForumError);
   report(
+    'search status filters hits to their thread root status (closed-thread hits excluded, unresolved covers open+confirmed)',
+    (await store.search({ query: 'nested verdict', status: 'confirmed' })).includes('#3') &&
+      !(await store.search({ query: 'nested verdict', status: 'open' })).includes('#3') &&
+      (await store.search({ query: 'nested verdict', status: 'unresolved' })).includes('#3') &&
+      !(await store.search({ query: 'nested verdict', status: 'addressed' })).includes('#3') &&
+      (await store.search({ query: 'nested verdict', status: 'all' })).includes('#3') &&
+      (await store.search({ query: 'nested verdict' })).includes('#3'),
+  );
+  report(
+    'search with an invalid status rejected',
+    (await caught(store.search({ query: 'x', status: 'nope' }))) instanceof ForumError,
+  );
+  report(
     'export unknown topic rejected',
     (await caught(store.exportTopic({ topic: 'nope' }))) instanceof ForumError,
   );

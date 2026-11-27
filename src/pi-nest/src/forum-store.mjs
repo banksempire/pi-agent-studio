@@ -328,11 +328,16 @@ function depthLevels(value) {
   return n;
 }
 
-function statusFilteredRoots(roots, status) {
-  if (status === undefined || status === 'all') return roots;
-  if (status === 'unresolved') return roots.filter((e) => e.status === 'open' || e.status === 'confirmed');
+function rootStatusPredicate(status) {
+  if (status === undefined || status === null || status === 'all') return null;
+  if (status === 'unresolved') return (s) => s === 'open' || s === 'confirmed';
   const want = checkStatus(status);
-  return roots.filter((e) => e.status === want);
+  return (s) => s === want;
+}
+
+function statusFilteredRoots(roots, status) {
+  const pred = rootStatusPredicate(status);
+  return pred ? roots.filter((e) => pred(e.status)) : roots;
 }
 
 function requireString(value, message) {
@@ -966,9 +971,27 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       const q = requireString(opts.query, 'search: pass a query').toLowerCase();
       if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
       const entries = loadAll(opts.all === true);
-      const hits = entries.filter((e) =>
-        [e.title, e.body, e.topic, e.grounding?.excerpt].filter(Boolean).join(' ').toLowerCase().includes(q),
-      );
+      const statusPred = rootStatusPredicate(opts.status);
+      const byId = new Map(entries.map((e) => [e.id, e]));
+      const threadRootStatusOf = (e) => {
+        let cur = e;
+        const seen = new Set();
+        while (cur.parent_id && !seen.has(cur.id)) {
+          seen.add(cur.id);
+          const parent = byId.get(cur.parent_id);
+          if (!parent) break;
+          cur = parent;
+        }
+        return cur.status;
+      };
+      const hits = entries.filter((e) => {
+        if (statusPred && !statusPred(threadRootStatusOf(e))) return false;
+        return [e.title, e.body, e.topic, e.grounding?.excerpt]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+          .includes(q);
+      });
       if (hits.length === 0) return 'no matches\n';
       const lines = hits.map(
         (e) => `#${e.id} [${e.kind}] [${e.status}] ${e.topic} — ${e.title || e.body.slice(0, 60)}`,

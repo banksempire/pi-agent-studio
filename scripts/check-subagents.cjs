@@ -632,7 +632,7 @@ async function managerTests() {
   );
   report(
     'forum-read exposes the unrestricted read surface',
-    commandUnion(readTool) === 'show,search,run,list,topics',
+    commandUnion(readTool) === 'show,search,run,list,digest,topics',
     commandUnion(readTool),
   );
   report(
@@ -2182,7 +2182,7 @@ async function managerTests() {
       match: 'run summarizer',
       behavior: 'call-tool',
       tool: 'forum-read',
-      args: { command: 'run' },
+      args: { command: 'run', kind: 'all' },
       reply: 'run summary: all nodes completed, zero open questions, zero blockers',
     });
     const threaded = await threadManager.runWorkflow(parentId, {
@@ -2275,7 +2275,7 @@ async function managerTests() {
       match: "run summarizer for workflow 'iso'",
       behavior: 'call-tool',
       tool: 'forum-read',
-      args: { command: 'run' },
+      args: { command: 'run', kind: 'all' },
       reply: 'iso summary: a failed, b skipped, c completed',
     });
     const isoStore = await threadManager.runWorkflow(parentId, {
@@ -2671,6 +2671,308 @@ async function managerTests() {
         !abortRead.entries.some((e) => e.kind === 'summary') &&
         !childPrompts().some((p) => p.message.includes("'abortstore'")),
       JSON.stringify([abortStore.error, abortRead.entries.map((e) => e.kind)]),
+    );
+    console.log('forum-read screening, budgets, and notes inlining');
+    report(
+      'workflow return carries the run-thread notes inline with bodies',
+      Array.isArray(threaded.notes) &&
+        threaded.notes.some(
+          (n) =>
+            Number.isInteger(n.id) &&
+            n.kind === 'blocker' &&
+            n.author === 'node:audit' &&
+            n.body.includes('the scan reference block truncates the full result'),
+        ),
+      JSON.stringify((threaded.notes ?? []).map((n) => [n.id, n.kind, n.author])),
+    );
+    let runKindErr = '';
+    try {
+      await mainRead.execute('rk-1', { command: 'run', root: threaded.thread });
+    } catch (e) {
+      runKindErr = String(e?.message ?? e);
+    }
+    report(
+      'run without kind errors naming the remedy and the valid kinds',
+      runKindErr.includes('kind is required') &&
+        runKindErr.includes('plan|roster|prompt|result|summary|note'),
+      runKindErr,
+    );
+    let runBadKindErr = '';
+    try {
+      await mainRead.execute('rk-1b', { command: 'run', root: threaded.thread, kind: 'banana' });
+    } catch (e) {
+      runBadKindErr = String(e?.message ?? e);
+    }
+    report(
+      'run with an invalid kind errors listing the valid kinds',
+      runBadKindErr.includes("invalid kind 'banana'") &&
+        runBadKindErr.includes('plan|roster|prompt|result|summary|note'),
+      runBadKindErr,
+    );
+    const commaKinds = await mainRead.execute('rk-2', {
+      command: 'run',
+      root: threaded.thread,
+      kind: 'result,note',
+    });
+    const commaText = String(commaKinds?.content?.[0]?.text ?? '');
+    report(
+      'run kind=result,note filters both kinds and renders the root header-only',
+      commaText.includes('[result]') &&
+        commaText.includes('[blocker]') &&
+        commaText.includes('scan preview insufficient') &&
+        !commaText.includes('"tier": "high"') &&
+        !commaText.includes('[prompt]') &&
+        !commaText.includes('[roster]') &&
+        commaText.includes('== run thread run-'),
+      commaText.split('\n').slice(0, 2).join(' | '),
+    );
+    const runPaged = await mainRead.execute('rk-3', {
+      command: 'run',
+      root: threaded.thread,
+      kind: 'all',
+      offset: 1,
+      limit: 2,
+    });
+    const runPagedText = String(runPaged?.content?.[0]?.text ?? '');
+    report(
+      'run honors offset/limit with the lines header',
+      /^lines 2-3 of \d+\n/.test(runPagedText) && runPagedText.includes('[plan]'),
+      runPagedText.split('\n')[0],
+    );
+    let showStatusErr = '';
+    try {
+      await mainRead.execute('sh-1', { command: 'show', topic: 'probe-topic' });
+    } catch (e) {
+      showStatusErr = String(e?.message ?? e);
+    }
+    report(
+      'show of a topic without status errors naming the remedy',
+      showStatusErr.includes('status is required') &&
+        showStatusErr.includes('open|confirmed|addressed|wontfix|unresolved|all'),
+      showStatusErr,
+    );
+    const toolOpenRoot = await forumStore.post({
+      topic: 'toolread',
+      kind: 'note',
+      title: 'toolread open root',
+      body: 'toolread open body',
+    });
+    await forumStore.reply({ id: toolOpenRoot.id, body: 'toolread open reply' });
+    const toolAddrRoot = await forumStore.post({
+      topic: 'toolread',
+      kind: 'note',
+      title: 'toolread addressed root',
+      body: 'toolread addressed body',
+    });
+    await forumStore.setStatus(toolAddrRoot.id, 'addressed', { maintainer: true });
+    const showOpen = await mainRead.execute('sh-2', { command: 'show', topic: 'toolread', status: 'open' });
+    const showOpenText = String(showOpen?.content?.[0]?.text ?? '');
+    report(
+      'show topic status=open filters through the tool',
+      showOpenText.includes('toolread open root') &&
+        showOpenText.includes('toolread open reply') &&
+        !showOpenText.includes('toolread addressed root'),
+      showOpenText.split('\n').slice(0, 2).join(' | '),
+    );
+    const depthRoot = await forumStore.startRun({ title: 'depth probe', body: 'depth probe root' });
+    const depthChild = await forumStore.runPost({ run: depthRoot.id, kind: 'fyi', body: 'depth level one' });
+    await forumStore.runPost({
+      run: depthRoot.id,
+      replyTo: depthChild.id,
+      kind: 'fyi',
+      body: 'depth level two',
+    });
+    const depthShow = await mainRead.execute('sh-3', { command: 'show', id: depthChild.id, depth: 2 });
+    const depthText = String(depthShow?.content?.[0]?.text ?? '');
+    const depthAlone = await mainRead.execute('sh-3b', { command: 'show', id: depthChild.id });
+    const depthAloneText = String(depthAlone?.content?.[0]?.text ?? '');
+    report(
+      'show id depth=2 renders the neighborhood while the default stays post-only',
+      depthText.includes('depth level one') &&
+        depthText.includes('depth level two') &&
+        depthText.includes('depth probe root') &&
+        !depthAloneText.includes('depth level two'),
+      depthText.split('\n').slice(0, 2).join(' | '),
+    );
+    const bigPost = await forumStore.post({
+      topic: 'budget-topic',
+      kind: 'note',
+      title: 'budget probe',
+      body: `${'y'.repeat(6000)}tail-marker`,
+    });
+    const bigShow = await mainRead.execute('sh-4', { command: 'show', id: bigPost.id });
+    const bigText = String(bigShow?.content?.[0]?.text ?? '');
+    report(
+      'show id returns a 6KB body in full under the read-tool budget (no 4000-char cut)',
+      bigText.includes('tail-marker') && bigText.length > 6000,
+      String(bigText.length),
+    );
+    const longPost = await forumStore.post({
+      topic: 'budget-topic',
+      kind: 'note',
+      title: 'long probe',
+      body: Array.from({ length: 2400 }, (_, i) => `row-${i}`).join('\n'),
+    });
+    const longShow = await mainRead.execute('sh-5', { command: 'show', id: longPost.id });
+    const longText = String(longShow?.content?.[0]?.text ?? '');
+    report(
+      'show caps long renders at 2000 lines with an offset remedy',
+      longText.startsWith('lines 1-2000 of ') && longText.includes('use offset=2000 to continue'),
+      longText.split('\n')[0],
+    );
+    const hugePost = await forumStore.post({
+      topic: 'budget-topic',
+      kind: 'note',
+      title: 'huge probe',
+      body: `${'q'.repeat(60000)}huge-tail-marker`,
+    });
+    const hugeShow = await mainRead.execute('sh-6', { command: 'show', id: hugePost.id });
+    const hugeText = String(hugeShow?.content?.[0]?.text ?? '');
+    report(
+      'show caps a >50KB single-line body with a remedy footer',
+      !hugeText.includes('huge-tail-marker') &&
+        hugeText.includes('use offset=2 to continue') &&
+        hugeText.length < 52000,
+      String(hugeText.length),
+    );
+    const capRoot = await forumStore.startRun({ title: 'cap probe', body: 'cap probe root' });
+    for (let i = 0; i < 8; i++) {
+      await forumStore.runPost({
+        run: capRoot.id,
+        kind: 'result',
+        title: `cap result ${i}`,
+        body: 'z'.repeat(1200),
+      });
+    }
+    const capRun = await mainRead.execute('rk-4', { command: 'run', root: capRoot.id, kind: 'all' });
+    const capText = String(capRun?.content?.[0]?.text ?? '');
+    report(
+      'run output over 4000 chars stays capped with an honest footer',
+      capText.length < 4500 &&
+        /truncated - \d+ of \d+ matching run entries cut/.test(capText) &&
+        capText.includes('kind=') &&
+        capText.includes('show id='),
+      String(capText.length),
+    );
+    let listErr = '';
+    try {
+      await mainRead.execute('ls-1', { command: 'list' });
+    } catch (e) {
+      listErr = String(e?.message ?? e);
+    }
+    report(
+      'list without status errors naming the remedy',
+      listErr.includes('status is required') &&
+        listErr.includes('open|confirmed|addressed|wontfix|unresolved|all'),
+      listErr,
+    );
+    const listUnresolved = await mainRead.execute('ls-2', { command: 'list', status: 'unresolved' });
+    const listUnresolvedText = String(listUnresolved?.content?.[0]?.text ?? '');
+    report(
+      'list status=unresolved keeps open+confirmed roots and drops addressed',
+      listUnresolvedText.includes('toolread open root') &&
+        !listUnresolvedText.includes('toolread addressed root'),
+      listUnresolvedText.split('\n').slice(0, 2).join(' | '),
+    );
+    let searchErr = '';
+    try {
+      await mainRead.execute('se-1', { command: 'search', query: 'toolread' });
+    } catch (e) {
+      searchErr = String(e?.message ?? e);
+    }
+    report(
+      'search without status errors naming the remedy',
+      searchErr.includes('status is required') &&
+        searchErr.includes('open|confirmed|addressed|wontfix|unresolved|all'),
+      searchErr,
+    );
+    const searchOpen = await mainRead.execute('se-2', {
+      command: 'search',
+      query: 'toolread',
+      status: 'open',
+    });
+    const searchOpenText = String(searchOpen?.content?.[0]?.text ?? '');
+    report(
+      'search status=open keeps hits in open threads only',
+      searchOpenText.includes('toolread open root') && !searchOpenText.includes('toolread addressed root'),
+      searchOpenText.split('\n').slice(0, 2).join(' | '),
+    );
+    const digestAll = await mainRead.execute('dg-1', { command: 'digest', status: 'all' });
+    const digestAllText = String(digestAll?.content?.[0]?.text ?? '');
+    const digestOpen = await mainRead.execute('dg-2', {
+      command: 'digest',
+      status: 'open',
+      topic: 'toolread',
+      days: '30',
+    });
+    const digestOpenText = String(digestOpen?.content?.[0]?.text ?? '');
+    let digestErr = '';
+    try {
+      await mainRead.execute('dg-3', { command: 'digest' });
+    } catch (e) {
+      digestErr = String(e?.message ?? e);
+    }
+    report(
+      'digest executes against the fixture store and honors status',
+      digestAllText.includes('==') &&
+        digestOpenText.includes('toolread open root') &&
+        !digestOpenText.includes('toolread addressed root') &&
+        digestErr.includes('status is required') &&
+        digestErr.includes('open|confirmed|addressed|wontfix|all'),
+      digestOpenText.split('\n').slice(0, 2).join(' | '),
+    );
+    appendChildRule({
+      match: 'big note probe',
+      behavior: 'call-tool',
+      tool: 'forum-write',
+      args: {
+        command: 'note',
+        kind: 'fyi',
+        title: 'big note',
+        body: `${'bigbody-'.repeat(300)}END-MARKER`,
+      },
+      reply: 'big note node done',
+    });
+    const bigNoteWf = await threadManager.runWorkflow(parentId, {
+      name: 'bignote',
+      nodes: [{ id: 'a', prompt: 'big note probe' }],
+    });
+    const bigNote = (bigNoteWf.notes ?? []).find((n) => n.kind === 'fyi');
+    report(
+      'notes bodies cap at 2000 chars with a pointer to the run post',
+      bigNoteWf.ok &&
+        Number.isInteger(bigNote?.id) &&
+        bigNote?.author === 'node:a' &&
+        String(bigNote?.body ?? '').startsWith('bigbody-') &&
+        !String(bigNote?.body ?? '').includes('END-MARKER') &&
+        String(bigNote?.body ?? '').includes('forum-read show id=') &&
+        String(bigNote?.body ?? '').length < 2100,
+      JSON.stringify([bigNoteWf.ok, bigNote?.body?.length]),
+    );
+    appendChildRule({
+      match: 'notes composer probe',
+      behavior: 'call-tool',
+      tool: 'forum-write',
+      args: {
+        command: 'note',
+        kind: 'friction',
+        title: 'composer note',
+        body: 'friction marker body',
+      },
+      reply: 'composer node done',
+    });
+    const wfTool = threadManager.toolsFor(parentId).find((t) => t.name === 'workflow');
+    const composerRun = await wfTool.execute('wf-1', {
+      spec: { name: 'notecomposer', nodes: [{ id: 'a', prompt: 'notes composer probe' }] },
+    });
+    const composerText = String(composerRun?.content?.[0]?.text ?? '');
+    report(
+      'workflow result text renders a notes section after the posts lines',
+      composerText.includes('posts: a=#') &&
+        composerText.includes('notes:') &&
+        composerText.includes('[friction] node:a (#') &&
+        composerText.includes('friction marker body'),
+      composerText.split('\n').slice(0, 8).join(' | '),
     );
   } finally {
     if (prevGitFlag === undefined) delete process.env.FORUM_GIT;

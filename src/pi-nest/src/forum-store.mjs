@@ -1514,6 +1514,93 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       return `${lines.join('\n')}\n`;
     },
 
+    async topicRows(opts = {}) {
+      const q = buildTopicQuery(opts.filter, opts.includeArchived === true);
+      const data = await readIndex((db) => {
+        let sql =
+          'SELECT t.id AS id, t.slug AS slug, t.title AS title, t.last_ts AS last_ts, t.entry_count AS entry_count, t.reply_count AS reply_count, t.author AS author FROM topics t';
+        if (q.sql) sql += ` WHERE ${q.sql}`;
+        sql += ' ORDER BY t.last_ts DESC, t.id DESC';
+        return {
+          rows: runAll(db, sql, q.params),
+          tagRows: db
+            .prepare('SELECT topic_id AS topic_id, tag AS tag FROM topic_tags ORDER BY topic_id, tag')
+            .all(),
+        };
+      });
+      const tagsByTopic = new Map();
+      for (const r of data?.tagRows ?? []) {
+        if (!tagsByTopic.has(r.topic_id)) tagsByTopic.set(r.topic_id, []);
+        tagsByTopic.get(r.topic_id).push(r.tag);
+      }
+      const rows = (data?.rows ?? []).map((r) => ({
+        id: r.id,
+        slug: r.slug,
+        title: typeof r.title === 'string' ? r.title : '',
+        tags: tagsByTopic.get(r.id) ?? [],
+        replyCount: Number(r.reply_count),
+        entryCount: Number(r.entry_count),
+        lastTs: Number(r.last_ts),
+        author: typeof r.author === 'string' ? r.author : null,
+      }));
+      return { rows, total: rows.length };
+    },
+
+    async topicEntries(opts = {}) {
+      if (opts.topic === undefined || opts.topic === null || !String(opts.topic).trim()) {
+        throw new ForumError('topicEntries: pass a topic id or slug');
+      }
+      const offset = pagingOffset(opts, 'topicEntries');
+      const limit = opts.limit === undefined ? 200 : pagingLimit(opts, 'topicEntries');
+      await ready();
+      const loc = findTopic(opts.topic);
+      if (!loc) throw new ForumError(`no topic '${String(opts.topic)}'`);
+      const entries = readJsonl(loc.file)
+        .slice()
+        .sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+      const root = entries.find((e) => !isReply(e));
+      const tags = root
+        ? [
+            ...new Set(
+              (Array.isArray(root.tags) ? root.tags : [])
+                .map((t) => String(t).trim().toLowerCase())
+                .filter((t) => TAG_RE.test(t)),
+            ),
+          ]
+        : [];
+      return {
+        topic: {
+          id: loc.id,
+          slug: loc.slug,
+          title: typeof root?.title === 'string' ? root.title : '',
+          tags,
+        },
+        total: entries.length,
+        offset,
+        limit,
+        entries: entries.slice(offset, offset + limit),
+      };
+    },
+
+    async tagCensus() {
+      const data = await readIndex((db) => ({
+        census: db
+          .prepare('SELECT tag AS tag, COUNT(*) AS n FROM topic_tags GROUP BY tag ORDER BY n DESC, tag ASC')
+          .all(),
+        groups: db
+          .prepare('SELECT group_name AS name, tag AS tag FROM tag_groups ORDER BY group_name, tag')
+          .all(),
+      }));
+      const tags = (data?.census ?? []).map((c) => ({ tag: c.tag, count: Number(c.n) }));
+      const byGroup = new Map();
+      for (const g of data?.groups ?? []) {
+        if (!byGroup.has(g.name)) byGroup.set(g.name, []);
+        byGroup.get(g.name).push(g.tag);
+      }
+      const groups = [...byGroup.entries()].map(([name, members]) => ({ name, tags: members }));
+      return { tags, groups };
+    },
+
     async reindex() {
       return enqueueMutation(() =>
         withStoreLock(root, async () => {

@@ -906,6 +906,94 @@ async function boardViewTests(store, p1, r2) {
   report('stats days narrows the window', (await teleStore.stats({ days: '3' })).includes('calls (3d)'));
 }
 
+async function structuredReadTests() {
+  console.log('structured reads');
+  const dir = path.join(TMP, 'reads');
+  const store = createForumStore({ dir });
+  const a = await store.post({
+    title: 'read alpha',
+    body: 'body alpha',
+    tags: ['tool:grep', 'maintainer'],
+    excerpt: 'x',
+    author: 'reader',
+  });
+  const r1 = await store.reply({ id: a.id, body: 'reply one' });
+  const r2 = await store.reply({ id: r1.id, body: 'reply two' });
+  const b = await store.post({ title: 'read beta', body: 'body beta', tags: ['misc'] });
+  await store.tag({ topic: b.id, tags: ['archived'] });
+  const rows = await store.topicRows({});
+  report(
+    'topicRows returns the row shape (tags, counts, author) and excludes archived by default',
+    rows.total === 1 &&
+      Array.isArray(rows.rows) &&
+      rows.rows[0].id === a.id &&
+      rows.rows[0].slug === a.slug &&
+      rows.rows[0].title === 'read alpha' &&
+      [...rows.rows[0].tags].sort().join() === 'maintainer,tool:grep' &&
+      rows.rows[0].replyCount === 2 &&
+      rows.rows[0].entryCount === 3 &&
+      rows.rows[0].lastTs === Math.max(r1.ts, r2.ts) &&
+      rows.rows[0].author === 'reader',
+    JSON.stringify(rows.rows[0] ?? null),
+  );
+  const all = await store.topicRows({ includeArchived: true });
+  report(
+    'topicRows includeArchived lifts the exclusion',
+    all.total === 2 && all.rows.some((r) => r.id === b.id && r.tags.includes('archived')),
+  );
+  const archOnly = await store.topicRows({ filter: 'archived' });
+  report(
+    'topicRows explicit archived mention wins over the implicit exclusion',
+    archOnly.total === 1 && archOnly.rows[0].id === b.id,
+  );
+  const filtered = await store.topicRows({ filter: "'tool:grep' AND 'maintainer'" });
+  report('topicRows applies the filter expression', filtered.total === 1 && filtered.rows[0].id === a.id);
+  report(
+    'topicRows bad filter rejected',
+    (await caught(store.topicRows({ filter: "('foo'" }))) instanceof ForumError,
+  );
+  const page = await store.topicEntries({ topic: a.id });
+  report(
+    'topicEntries returns topic meta, totals and entries in id order',
+    page.topic.id === a.id &&
+      page.topic.slug === a.slug &&
+      page.topic.title === 'read alpha' &&
+      page.topic.tags.join() === 'tool:grep,maintainer' &&
+      page.total === 3 &&
+      page.offset === 0 &&
+      page.limit === 200 &&
+      page.entries.map((e) => e.id).join() === [a.id, r1.id, r2.id].join(),
+    JSON.stringify(page.topic),
+  );
+  const paged = await store.topicEntries({ topic: a.slug, offset: 1, limit: 1 });
+  report(
+    'topicEntries pages by offset and limit',
+    paged.entries.length === 1 &&
+      paged.entries[0].id === r1.id &&
+      paged.total === 3 &&
+      paged.offset === 1 &&
+      paged.limit === 1,
+  );
+  const missing = await caught(store.topicEntries({ topic: 'nope-99' }));
+  report(
+    'topicEntries unknown topic throws the no-topic error',
+    missing instanceof ForumError && /no topic 'nope-99'/.test(missing.message),
+    missing?.message,
+  );
+  await store.group({ group: 'status', tags: ['open', 'done'] });
+  const census = await store.tagCensus();
+  report(
+    'tagCensus returns tag counts and group declarations',
+    Array.isArray(census.tags) &&
+      census.tags.some((t) => t.tag === 'tool:grep' && t.count === 1) &&
+      census.tags.some((t) => t.tag === 'archived' && t.count === 1) &&
+      census.groups.length === 1 &&
+      census.groups[0].name === 'status' &&
+      census.groups[0].tags.join() === 'done,open',
+    JSON.stringify(census),
+  );
+}
+
 async function v1ArchiveTests() {
   console.log('v1 auto-archive');
   const seedV1Dir = (dir, { withRuns = true, withEntries = false } = {}) => {
@@ -1043,6 +1131,7 @@ async function main() {
   await sqliteTests();
   await concurrencyTests();
   await boardViewTests(store, p1, r2);
+  await structuredReadTests();
   await v1ArchiveTests();
   await selftestTests();
 

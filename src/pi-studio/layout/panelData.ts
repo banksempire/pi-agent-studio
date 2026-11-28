@@ -12,7 +12,7 @@ import type { PopupField, PopupValue, PopupValues } from '@sf/types/popup';
 import { computed, reactive, ref, watch } from 'vue';
 import { requestConfirm } from '../confirm';
 import { cronToPattern, describeCron } from '../cronInfo';
-import { ensureTopicsLoaded, focusEntry as focusForumEntry, forum, selectTopic } from '../forum';
+import { ensureTopicsLoaded, forum, selectTopic, setFilterDraft, setForumFilter } from '../forum';
 import { fmtTime as fmtJobTime, fmtRelative } from '../jobText';
 import type { ModelCatalogView, ModelInfo, ModelTierMap } from '../modelInfo';
 import {
@@ -116,13 +116,6 @@ function chatList(pinned: boolean): { items: PanelListItem[]; empty?: string } {
 registerPanelData('chat-pinned', () => chatList(true));
 registerPanelData('chat-history', () => chatList(false));
 
-const FORUM_BADGE_TONES: Record<string, BadgeTone> = {
-  open: 'accent',
-  confirmed: 'err',
-  addressed: 'ok',
-  wontfix: 'muted',
-};
-
 registerPanelData('forum-topics', () => {
   ensureTopicsLoaded();
   if (forum.loading && forum.topics.length === 0) {
@@ -132,66 +125,32 @@ registerPanelData('forum-topics', () => {
     return { items: [], empty: forum.error };
   }
   const items = forum.topics.map((t) => {
-    const open = t.open ?? 0;
-    const confirmed = t.confirmed ?? 0;
-    const unresolved = open + confirmed;
+    const archived = t.archived === true;
     return {
-      id: t.topic,
-      label: t.topic,
-      badge: String(unresolved),
-      badgeTone: (unresolved > 0 ? 'err' : 'muted') as BadgeTone,
-      meta: `${open} open · ${t.total ?? 0} total`,
+      id: t.slug,
+      label: t.title || t.slug,
+      badge: String(t.replyCount),
+      badgeTone: 'muted' as BadgeTone,
+      meta: t.tags.length > 0 ? t.tags.join(' · ') : '-',
       note: typeof t.lastTs === 'number' ? fmtRelative(t.lastTs) : undefined,
-      title: t.archived ? `Open forum topic ${t.topic} (archived)` : `Open forum topic ${t.topic}`,
-      muted: t.archived === true,
-      active: t.topic === forum.selectedTopic,
+      title: `Open forum topic ${t.title || t.slug}${archived ? ' (archived)' : ''}`,
+      muted: archived,
+      active: !!forum.selectedTopic && forum.selectedTopic.slug === t.slug,
       action: 'forum-topic-row',
     };
   });
   return {
     items,
-    empty: forum.error
-      ? forum.error
-      : forum.filter === 'unresolved'
-        ? 'No topics with unresolved roots — switch the filter to see all.'
-        : 'No forum topics yet.',
+    empty: forum.error ? forum.error : forum.filter ? 'No topics match this filter.' : 'No forum topics yet.',
   };
 });
 
-registerPanelData('forum-threads', () => {
-  if (!forum.selectedTopic) {
-    return { items: [], empty: 'Pick a forum topic to list its threads.' };
-  }
-  if (forum.entriesLoading && forum.entries.length === 0) {
-    return { items: [], empty: 'Loading threads…' };
-  }
-  const repliesOf = new Map<number, number>();
-  for (const e of forum.entries) {
-    if (e.parent_id) repliesOf.set(e.parent_id, (repliesOf.get(e.parent_id) ?? 0) + 1);
-  }
-  const items = forum.entries
-    .filter((e) => !e.parent_id)
-    .map((e) => {
-      const status = e.status ?? 'open';
-      const replies = repliesOf.get(e.id) ?? 0;
-      const bits = [e.kind ?? 'note', e.author ?? 'unknown'];
-      if (typeof e.ts === 'number') bits.push(fmtRelative(e.ts));
-      bits.push(`${replies} ${replies === 1 ? 'reply' : 'replies'}`);
-      return {
-        id: String(e.id),
-        label: (e.title ?? '').trim() || (e.kind ?? `#${e.id}`),
-        badge: status,
-        badgeTone: (FORUM_BADGE_TONES[status] ?? 'muted') as BadgeTone,
-        meta: bits.join(' · '),
-        title: `#${e.id} ${status} — ${e.author ?? 'unknown'}`,
-        action: 'forum-thread-row',
-      };
-    });
-  return {
-    items,
-    empty: forum.error ? forum.error : 'No threads match this filter.',
-  };
-});
+registerPanelData('forum-filter', () => ({ value: forum.filterDraft }));
+
+registerPanelData('forum-filter-apply', () => ({
+  label: 'Apply',
+  title: 'Apply the tag filter expression',
+}));
 
 const SESSION_BADGE_TONES: Record<string, BadgeTone> = {
   working: 'ok-blink',
@@ -1102,14 +1061,11 @@ export function handlePanelAction(action: string | undefined, payload: unknown):
         store.openForumTopic(p.id ?? '');
       }
       break;
-    case 'forum-thread-row':
-      if (p.gesture === 'activate' && p.id) {
-        const entryId = Number(p.id);
-        if (Number.isInteger(entryId) && entryId > 0) {
-          focusForumEntry(entryId);
-          store.openForumTopic(forum.selectedTopic, entryId);
-        }
-      }
+    case 'forum-filter-typing':
+      if (typeof p.value === 'string') setFilterDraft(p.value);
+      break;
+    case 'forum-filter-apply':
+      setForumFilter();
       break;
     case 'dir-toggle':
       if (p.id) store.toggleDir(p.id);

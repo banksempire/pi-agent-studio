@@ -15,92 +15,144 @@ export interface ForumAuthorInfo {
   model?: string;
 }
 
-export interface ForumTopicSummary {
-  topic: string;
+export interface ForumTopicRow {
+  id: number;
+  slug: string;
+  title: string;
+  tags: string[];
+  replyCount: number;
+  entryCount: number;
+  lastTs: number;
+  author: string | null;
   archived?: boolean;
-  open?: number;
-  confirmed?: number;
-  total?: number;
-  lastTs?: number | null;
 }
 
 export interface ForumEntry {
   id: number;
-  topic?: string;
-  parent_id?: number | null;
-  kind?: string;
+  slug?: string;
   title?: string;
   body?: string;
   author?: string;
-  status?: string;
   ts?: number;
+  parent_id?: number | null;
+  tags?: string[];
   grounding?: ForumGrounding | null;
   ref?: string | null;
   author_info?: ForumAuthorInfo | null;
 }
 
+export interface ForumTopicMeta {
+  id: number;
+  slug: string;
+  title: string;
+  tags: string[];
+}
+
 export interface ForumTopicPage {
-  topic: string;
-  archived: boolean;
+  topic: ForumTopicMeta;
   total: number;
   offset: number;
   limit: number;
   entries: ForumEntry[];
 }
 
-export const FORUM_STATUSES = ['open', 'confirmed', 'addressed', 'wontfix'] as const;
-export type ForumStatus = (typeof FORUM_STATUSES)[number];
-
-export const FORUM_FILTERS = ['unresolved', 'all', ...FORUM_STATUSES] as const;
-export type ForumFilter = (typeof FORUM_FILTERS)[number];
-
-export const DEFAULT_FORUM_FILTER: ForumFilter = 'unresolved';
-
-export const FORUM_PAGE_SIZE = 200;
-
-function filterQuery(status: ForumFilter): string {
-  return `status=${encodeURIComponent(status)}`;
+export interface ForumTagCount {
+  tag: string;
+  count: number;
 }
 
-export async function loadForumTopics(status: ForumFilter): Promise<ForumTopicSummary[]> {
-  const j = await api<{ topics: ForumTopicSummary[] }>(`/api/forum/topics?${filterQuery(status)}`);
-  return Array.isArray(j.topics) ? j.topics : [];
+export interface ForumTagGroup {
+  name: string;
+  tags: string[];
+}
+
+export interface ForumTagCensus {
+  tags: ForumTagCount[];
+  groups: ForumTagGroup[];
+}
+
+export interface ForumTopicRef {
+  id: number;
+  slug: string;
+  tags: string[];
+}
+
+export const FORUM_PAGE_SIZE = 200;
+export const FORUM_ARCHIVED_TAG = 'archived';
+
+const withArchivedFlag = (row: ForumTopicRow): ForumTopicRow => ({
+  ...row,
+  archived: Array.isArray(row.tags) && row.tags.includes(FORUM_ARCHIVED_TAG),
+});
+
+export async function loadForumTopics(filter: string): Promise<ForumTopicRow[]> {
+  const q = new URLSearchParams();
+  const f = filter.trim();
+  if (f) q.set('filter', f);
+  const j = await api<{ rows?: ForumTopicRow[] }>(`/api/forum/topics?${q.toString()}`);
+  return (Array.isArray(j.rows) ? j.rows : []).map(withArchivedFlag);
 }
 
 export async function loadForumTopic(
-  slug: string,
-  opts: { status?: ForumFilter; offset?: number; limit?: number } = {},
+  topic: string,
+  opts: { offset?: number; limit?: number } = {},
 ): Promise<ForumTopicPage> {
   const q = new URLSearchParams();
-  q.set('status', opts.status ?? 'all');
   q.set('offset', String(Math.max(0, opts.offset ?? 0)));
   q.set('limit', String(Math.max(1, opts.limit ?? FORUM_PAGE_SIZE)));
-  return await api<ForumTopicPage>(`/api/forum/topic/${encodeURIComponent(slug)}?${q.toString()}`);
+  return await api<ForumTopicPage>(`/api/forum/topic/${encodeURIComponent(topic)}?${q.toString()}`);
 }
 
-export async function setForumStatus(id: number, status: ForumStatus): Promise<void> {
-  await api<{ ok: boolean }>('/api/forum/status', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, status }),
-  });
+export async function loadForumCensus(): Promise<ForumTagCensus> {
+  const j = await api<Partial<ForumTagCensus>>('/api/forum/tags');
+  return {
+    tags: Array.isArray(j.tags) ? j.tags : [],
+    groups: Array.isArray(j.groups) ? j.groups : [],
+  };
 }
 
-export async function archiveForumTopic(topic: string): Promise<void> {
-  await api<{ ok: boolean }>('/api/forum/archive', {
+export async function applyForumTags(topic: string, add: string[], remove: string[]): Promise<ForumTopicRef> {
+  const j = await api<{ ok?: boolean; topic?: ForumTopicRef }>('/api/forum/tags', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ topic }),
+    body: JSON.stringify({ topic, add, remove }),
   });
+  return {
+    id: j.topic?.id ?? 0,
+    slug: j.topic?.slug ?? topic,
+    tags: Array.isArray(j.topic?.tags) ? (j.topic?.tags as string[]) : [],
+  };
+}
+
+export async function setForumGroup(
+  group: string,
+  tags: string[],
+  dissolve = false,
+): Promise<ForumTagGroup & { dissolved: boolean }> {
+  const j = await api<{ ok?: boolean; group?: { group?: string; tags?: string[]; dissolved?: boolean } }>(
+    '/api/forum/groups',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ group, tags, dissolve }),
+    },
+  );
+  return {
+    name: j.group?.group ?? group,
+    tags: Array.isArray(j.group?.tags) ? (j.group?.tags as string[]) : [],
+    dissolved: j.group?.dissolved === true,
+  };
 }
 
 interface ForumState {
-  topics: ForumTopicSummary[];
-  filter: ForumFilter;
-  selectedTopic: string;
+  topics: ForumTopicRow[];
+  filter: string;
+  filterDraft: string;
+  selectedTopic: ForumTopicMeta | null;
   entries: ForumEntry[];
   entryTotal: number;
-  archived: boolean;
+  entryOffset: number;
+  census: ForumTagCensus | null;
   error: string;
   loading: boolean;
   entriesLoading: boolean;
@@ -109,11 +161,13 @@ interface ForumState {
 
 export const forum = reactive<ForumState>({
   topics: [],
-  filter: DEFAULT_FORUM_FILTER,
-  selectedTopic: '',
+  filter: '',
+  filterDraft: '',
+  selectedTopic: null,
   entries: [],
   entryTotal: 0,
-  archived: false,
+  entryOffset: 0,
+  census: null,
   error: '',
   loading: false,
   entriesLoading: false,
@@ -128,11 +182,14 @@ function errorMessage(e: unknown): string {
   return raw;
 }
 
-export function setForumFilter(status: string): void {
-  if (!(FORUM_FILTERS as readonly string[]).includes(status)) return;
-  forum.filter = status as ForumFilter;
+export function setFilterDraft(value: string): void {
+  forum.filterDraft = typeof value === 'string' ? value : '';
+}
+
+export function setForumFilter(value?: string): void {
+  forum.filter = typeof value === 'string' ? value.trim() : forum.filterDraft.trim();
+  forum.filterDraft = forum.filter;
   void refreshTopics();
-  if (forum.selectedTopic) void refreshEntries();
 }
 
 let topicsReq = 0;
@@ -147,78 +204,149 @@ export async function refreshTopics(): Promise<void> {
     forum.error = '';
   } catch (e) {
     if (seq !== topicsReq) return;
+    forum.topics = [];
     forum.error = errorMessage(e);
   } finally {
     if (seq === topicsReq) forum.loading = false;
   }
 }
 
-let entriesReq = 0;
+let censusReq = 0;
 
-export async function refreshEntries(): Promise<void> {
-  const slug = forum.selectedTopic;
-  if (!slug) return;
-  const seq = ++entriesReq;
-  forum.entriesLoading = true;
+export async function refreshCensus(): Promise<void> {
+  const seq = ++censusReq;
   try {
-    const page = await loadForumTopic(slug, {
-      status: forum.filter,
-      offset: 0,
-      limit: Math.max(FORUM_PAGE_SIZE, forum.entries.length),
-    });
-    if (forum.selectedTopic !== slug || seq !== entriesReq) return;
-    forum.entries = page.entries ?? [];
-    forum.entryTotal = page.total ?? forum.entries.length;
-    forum.archived = page.archived === true;
-    forum.error = '';
-  } catch (e) {
-    if (forum.selectedTopic !== slug || seq !== entriesReq) return;
-    forum.error = errorMessage(e);
-    forum.entries = [];
-    forum.entryTotal = 0;
-  } finally {
-    if (forum.selectedTopic === slug && seq === entriesReq) forum.entriesLoading = false;
+    const census = await loadForumCensus();
+    if (seq !== censusReq) return;
+    forum.census = census;
+  } catch {
+    if (seq === censusReq) forum.census = null;
   }
 }
 
-export async function selectTopic(slug: string): Promise<void> {
-  const topic = slug.trim();
-  forum.selectedTopic = topic;
-  forum.entries = [];
-  forum.entryTotal = 0;
-  forum.archived = false;
+let entriesReq = 0;
+
+export async function refreshEntries(): Promise<void> {
+  const topic = forum.selectedTopic;
+  if (!topic) return;
+  const ref = topic.slug || String(topic.id);
+  const seq = ++entriesReq;
+  forum.entriesLoading = true;
+  try {
+    const page = await loadForumTopic(ref, {
+      offset: 0,
+      limit: Math.max(FORUM_PAGE_SIZE, forum.entries.length),
+    });
+    if ((forum.selectedTopic?.slug ?? '') !== topic.slug || seq !== entriesReq) return;
+    forum.selectedTopic = page.topic;
+    forum.entries = Array.isArray(page.entries) ? page.entries : [];
+    forum.entryTotal = page.total ?? forum.entries.length;
+    forum.entryOffset = forum.entries.length;
+    forum.error = '';
+  } catch (e) {
+    if ((forum.selectedTopic?.slug ?? '') !== topic.slug || seq !== entriesReq) return;
+    forum.error = errorMessage(e);
+    forum.entries = [];
+    forum.entryTotal = 0;
+    forum.entryOffset = 0;
+  } finally {
+    if ((forum.selectedTopic?.slug ?? '') === topic.slug && seq === entriesReq) {
+      forum.entriesLoading = false;
+    }
+  }
+}
+
+export async function selectTopic(idOrSlug: string | number): Promise<void> {
+  const ref = String(idOrSlug ?? '').trim();
   forum.error = '';
   forum.focusEntryId = null;
-  if (!topic) return;
+  if (!ref) {
+    forum.selectedTopic = null;
+    forum.entries = [];
+    forum.entryTotal = 0;
+    forum.entryOffset = 0;
+    return;
+  }
+  const optimistic: ForumTopicMeta = {
+    id: /^\d+$/.test(ref) ? Number.parseInt(ref, 10) : 0,
+    slug: /^\d+$/.test(ref) ? ref : ref,
+    title: '',
+    tags: [],
+  };
+  forum.selectedTopic = optimistic;
+  forum.entries = [];
+  forum.entryTotal = 0;
+  forum.entryOffset = 0;
   await refreshEntries();
 }
 
 export async function loadMoreEntries(): Promise<void> {
-  const slug = forum.selectedTopic;
-  if (!slug || forum.entriesLoading) return;
+  const topic = forum.selectedTopic;
+  if (!topic || forum.entriesLoading) return;
   if (forum.entries.length >= forum.entryTotal) return;
+  const ref = topic.slug || String(topic.id);
   const seq = entriesReq;
   forum.entriesLoading = true;
   try {
-    const page = await loadForumTopic(slug, {
-      status: forum.filter,
-      offset: forum.entries.length,
-    });
-    if (forum.selectedTopic !== slug || seq !== entriesReq) return;
+    const page = await loadForumTopic(ref, { offset: forum.entries.length });
+    if ((forum.selectedTopic?.slug ?? '') !== topic.slug || seq !== entriesReq) return;
     const known = new Set(forum.entries.map((e) => e.id));
     for (const e of page.entries ?? []) if (!known.has(e.id)) forum.entries.push(e);
     forum.entryTotal = page.total ?? forum.entryTotal;
+    forum.entryOffset = forum.entries.length;
     forum.error = '';
   } catch (e) {
-    if (forum.selectedTopic !== slug || seq !== entriesReq) return;
+    if ((forum.selectedTopic?.slug ?? '') !== topic.slug || seq !== entriesReq) return;
     forum.error = errorMessage(e);
   } finally {
-    if (forum.selectedTopic === slug && seq === entriesReq) forum.entriesLoading = false;
+    if ((forum.selectedTopic?.slug ?? '') === topic.slug && seq === entriesReq) {
+      forum.entriesLoading = false;
+    }
   }
+}
+
+export async function applyTags(
+  topic: string | number,
+  add: string[],
+  remove: string[],
+): Promise<ForumTopicRef | null> {
+  const ref = String(topic ?? '').trim();
+  if (!ref) return null;
+  const result = await applyForumTags(ref, add, remove);
+  if (
+    forum.selectedTopic &&
+    (forum.selectedTopic.slug === result.slug || forum.selectedTopic.id === result.id)
+  ) {
+    forum.selectedTopic = { ...forum.selectedTopic, tags: result.tags };
+  }
+  await refreshEntries();
+  void refreshTopics();
+  void refreshCensus();
+  return result;
+}
+
+export async function setGroup(group: string, tags: string[], dissolve = false): Promise<void> {
+  await setForumGroup(group, tags, dissolve);
+  void refreshCensus();
+  void refreshTopics();
+}
+
+export async function toggleArchive(topic: string | number): Promise<ForumTopicRef | null> {
+  const ref = String(topic ?? '').trim();
+  if (!ref) return null;
+  const current = forum.selectedTopic;
+  const archived =
+    current && (current.slug === ref || String(current.id) === ref)
+      ? current.tags.includes(FORUM_ARCHIVED_TAG)
+      : false;
+  return archived
+    ? await applyTags(ref, [], [FORUM_ARCHIVED_TAG])
+    : await applyTags(ref, [FORUM_ARCHIVED_TAG], []);
 }
 
 export async function refreshAll(): Promise<void> {
   await refreshTopics();
+  void refreshCensus();
   if (forum.selectedTopic) await refreshEntries();
 }
 
@@ -237,10 +365,10 @@ export function focusEntry(id: number | null): void {
 }
 
 export function releaseForum(): void {
-  forum.selectedTopic = '';
+  forum.selectedTopic = null;
   forum.entries = [];
   forum.entryTotal = 0;
-  forum.archived = false;
+  forum.entryOffset = 0;
   forum.focusEntryId = null;
   if (refreshTimer !== null) {
     window.clearTimeout(refreshTimer);
@@ -248,14 +376,13 @@ export function releaseForum(): void {
   }
 }
 
-export function handleForumEvent(): void {
-  scheduleRefresh();
-}
-
 let topicsRequested = false;
 
 export function ensureTopicsLoaded(): void {
   if (topicsRequested || forum.loading) return;
   topicsRequested = true;
-  window.setTimeout(() => void refreshTopics(), 0);
+  window.setTimeout(() => {
+    void refreshTopics();
+    void refreshCensus();
+  }, 0);
 }

@@ -4,46 +4,37 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export const KINDS = [
-  'works',
-  'broken',
-  'confusing',
-  'missing',
-  'workaround',
-  'proposal',
-  'note',
-  'maintainer-note',
-  'plan',
-  'roster',
-  'prompt',
-  'result',
-  'summary',
-  'question',
-  'blocker',
-  'friction',
-  'decision',
-  'fyi',
-];
-export const STATUSES = ['open', 'confirmed', 'addressed', 'wontfix'];
-export const AUTHOR_ROLES = ['main', 'engine', 'child', 'human'];
 export const BODY_LIMIT = 256 * 1024;
-const SEEDED_TOOL_TOPICS = ['tool:workflow', 'tool:forum'];
-const SEEDED_SKILL_TOPICS = ['skill:forum', 'skill:pdca', 'skill:pi-studio-services'];
-const GROUNDED_PREFIXES = ['tool:', 'skill:'];
-const KIND_WEIGHT = {
-  broken: 0,
-  confusing: 1,
-  missing: 1,
-  workaround: 2,
-  proposal: 2,
-  works: 3,
-  note: 3,
-  'maintainer-note': 3,
-};
+
+const AUTHOR_ROLES = ['main', 'engine', 'child', 'human'];
 const AUTHOR_INFO_KEYS = ['role', 'session', 'node', 'item', 'model'];
+const GROUNDED_PREFIXES = ['tool:', 'skill:'];
 const GIT_IDENTITY = { name: 'forum', email: 'forum@sf.local' };
-const GITIGNORE = `${['.lock/', '*.tmp-*', '*.migrated'].join('\n')}\n`;
+const GITIGNORE = `${['.lock/', '*.tmp-*'].join('\n')}\n`;
 const LOCK_STALE_MS = 30000;
+const SCHEMA_VERSION = '2';
+const TAG_RE = /^[a-z0-9][a-z0-9:\-_]*$/;
+const FILTER_OPS = ['AND', 'OR', 'NOT'];
+const SCHEMA_SQL = [
+  'CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);',
+  'CREATE TABLE topics (',
+  '  id INTEGER PRIMARY KEY,',
+  '  slug TEXT NOT NULL UNIQUE,',
+  '  title TEXT NOT NULL,',
+  '  created_ts INTEGER NOT NULL,',
+  '  last_ts INTEGER NOT NULL,',
+  '  entry_count INTEGER NOT NULL,',
+  '  reply_count INTEGER NOT NULL,',
+  '  author TEXT',
+  ');',
+  'CREATE TABLE topic_tags (topic_id INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (topic_id, tag));',
+  'CREATE INDEX idx_topic_tags_tag ON topic_tags(tag);',
+  'CREATE TABLE posts (id INTEGER PRIMARY KEY, topic_id INTEGER NOT NULL, ts INTEGER NOT NULL);',
+  'CREATE INDEX idx_posts_topic ON posts(topic_id);',
+  'CREATE TABLE tag_groups (group_name TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (group_name, tag));',
+  'CREATE INDEX idx_tag_groups_tag ON tag_groups(tag);',
+].join('\n');
+const INDEX_TABLES = ['meta', 'topics', 'topic_tags', 'posts', 'tag_groups'];
 
 export class ForumError extends Error {}
 
@@ -218,40 +209,6 @@ function repliesOf(entries, id) {
   return entries.filter((e) => e.parent_id === id);
 }
 
-function subtreeIds(entries, id) {
-  const out = [];
-  const queue = [id];
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    out.push(cur);
-    for (const r of repliesOf(entries, cur)) queue.push(r.id);
-  }
-  return out;
-}
-
-function unresolvedThreadEntries(entries) {
-  const keep = new Set();
-  for (const root of entries.filter((e) => !e.parent_id)) {
-    if (root.status !== 'open' && root.status !== 'confirmed') continue;
-    for (const i of subtreeIds(entries, root.id)) keep.add(i);
-  }
-  return entries.filter((e) => keep.has(e.id));
-}
-
-function threadHasRef(entries, root) {
-  return subtreeIds(entries, root.id).some((i) => byId(entries, i)?.ref);
-}
-
-function openQuestions(entries) {
-  const out = [];
-  for (const root of entries.filter((e) => !e.parent_id)) {
-    const thread = subtreeIds(entries, root.id).map((i) => byId(entries, i));
-    const last = thread.reduce((a, b) => (b.ts > a.ts ? b : a), root);
-    if (last.kind === 'maintainer-note' && last.body.includes('?')) out.push(root);
-  }
-  return out;
-}
-
 function authorInfoLine(info) {
   return AUTHOR_INFO_KEYS.filter((k) => info[k] !== undefined)
     .map((k) => `${k}: ${info[k]}`)
@@ -259,11 +216,13 @@ function authorInfoLine(info) {
 }
 
 function renderEntry(entries, e, indent = '', levels = Number.POSITIVE_INFINITY) {
-  const head = `${indent}#${e.id} [${e.kind}] [${e.status}] ${e.topic}${e.title ? ` — ${e.title}` : ''}`;
+  const head = `${indent}#${e.id} ${e.slug}${e.title ? ` — ${e.title}` : ''}`;
   const lines = [head];
   lines.push(`${indent}    ${fmtDate(e.ts)} · ${e.author}`);
   if (e.author_info && typeof e.author_info === 'object')
     lines.push(`${indent}    ${authorInfoLine(e.author_info)}`);
+  if (Array.isArray(e.tags) && e.tags.length > 0 && (e.parent_id === null || e.parent_id === undefined))
+    lines.push(`${indent}    tags: ${e.tags.join(', ')}`);
   if (e.grounding?.excerpt) {
     lines.push(`${indent}    cite: ${e.grounding.excerpt}`);
     if (e.grounding.session_file) {
@@ -289,7 +248,7 @@ function previewText(body, limit = 600) {
 
 function renderNeighbor(e, indent, marker) {
   return [
-    `${indent}${marker} #${e.id} [${e.kind}] [${e.status}] ${e.author}${e.title ? ` — ${e.title}` : ''}`,
+    `${indent}${marker} #${e.id} ${e.author}${e.title ? ` — ${e.title}` : ''}`,
     `${indent}${marker}     ${previewText(e.body)}`,
   ];
 }
@@ -328,40 +287,9 @@ function depthLevels(value) {
   return n;
 }
 
-function rootStatusPredicate(status) {
-  if (status === undefined || status === null || status === 'all') return null;
-  if (status === 'unresolved') return (s) => s === 'open' || s === 'confirmed';
-  const want = checkStatus(status);
-  return (s) => s === want;
-}
-
-function statusFilteredRoots(roots, status) {
-  const pred = rootStatusPredicate(status);
-  return pred ? roots.filter((e) => pred(e.status)) : roots;
-}
-
 function requireString(value, message) {
   if (typeof value !== 'string' || !value.trim()) throw new ForumError(message);
   return value.trim();
-}
-
-function checkKind(kind) {
-  if (!KINDS.includes(kind)) throw new ForumError(`invalid kind '${kind}' (one of: ${KINDS.join(', ')})`);
-  return kind;
-}
-
-function checkStatus(status) {
-  if (!STATUSES.includes(status))
-    throw new ForumError(`invalid status '${status}' (one of: ${STATUSES.join(', ')})`);
-  return status;
-}
-
-function normalizeTopic(topic) {
-  const t = topic.trim().toLowerCase().replace(/\s+/g, '-');
-  if (!t || t === '.' || t === '..' || t.startsWith('.') || /[\\/]/.test(t)) {
-    throw new ForumError(`invalid topic '${topic}'`);
-  }
-  return t;
 }
 
 function integerId(value, what) {
@@ -401,14 +329,6 @@ function authorInfoOf(info) {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function maintainerGuard(maintainer, what) {
-  if (maintainer !== true) {
-    throw new ForumError(
-      `${what} is maintainer-only: pass maintainer: true (agents do this only under an explicit human-sanctioned maintenance task)`,
-    );
-  }
-}
-
 function applyBodyCap(body, pointer) {
   if (typeof body !== 'string' || body.length <= BODY_LIMIT) return body;
   let end = BODY_LIMIT;
@@ -417,6 +337,35 @@ function applyBodyCap(body, pointer) {
   if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) end -= 1;
   const ptr = typeof pointer === 'string' && pointer.trim() ? pointer.trim() : '(no pointer supplied)';
   return `${body.slice(0, end)}\n… [truncated — full text: ${ptr}]`;
+}
+
+function normalizeTag(tag) {
+  if (typeof tag !== 'string') throw new ForumError('tags must be an array of strings');
+  const t = tag.trim().toLowerCase();
+  if (!TAG_RE.test(t)) {
+    throw new ForumError(
+      `invalid tag '${tag}' (tags match [a-z0-9][a-z0-9:-_]* after lowercase normalization)`,
+    );
+  }
+  return t;
+}
+
+function normalizeTagList(value, what) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new ForumError(`${what}: tags must be an array of strings`);
+  return [...new Set(value.map((t) => normalizeTag(t)))];
+}
+
+function titleSlug(title) {
+  const s = title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
+    .replace(/-+$/, '')
+    .slice(0, 60)
+    .replace(/-+$/, '');
+  return s || 'topic';
 }
 
 function parseSince(v, now = Date.now()) {
@@ -459,15 +408,297 @@ function telemetryLine(rows, tool) {
 }
 
 function telemetryHeader(days) {
-  return `${'tool'.padEnd(20)}${`calls (${days}d)`.padStart(12)}${'errors'.padStart(8)}${'err%'.padStart(6)}  forum`;
+  return `${'tool'.padEnd(20)}${`calls (${days}d)`.padStart(12)}${'errors'.padStart(8)}${'err%'.padStart(6)}%  forum`;
 }
 
-function statsRow(r, pct, topic, slugs) {
-  return `${r.tool.padEnd(20)}${String(r.calls).padStart(12)}${String(r.errors).padStart(8)}${pct.padStart(6)}%  ${slugs.has(topic) ? topic : '-'}`;
+function filterError(pos, message) {
+  return new ForumError(`filter parse error at position ${pos}: ${message}`);
 }
 
-function assert(cond, msg) {
-  if (!cond) throw new Error(`SELFTEST FAIL: ${msg}`);
+function tokenizeFilter(src) {
+  const tokens = [];
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      tokens.push({ type: 'lparen', pos: i });
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      tokens.push({ type: 'rparen', pos: i });
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      let value = '';
+      let closed = false;
+      while (i < src.length) {
+        if (src[i] === quote) {
+          closed = true;
+          i += 1;
+          break;
+        }
+        value += src[i];
+        i += 1;
+      }
+      if (!closed) throw filterError(start, `unterminated quote (missing closing ${quote})`);
+      tokens.push({ type: 'atom', value, pos: start });
+      continue;
+    }
+    const m = /^[A-Za-z0-9:\-_]+/.exec(src.slice(i));
+    if (!m) throw filterError(i, `unexpected character '${ch}'`);
+    tokens.push({ type: 'word', value: m[0], pos: i });
+    i += m[0].length;
+  }
+  return tokens;
+}
+
+function normalizeFilterAtom(token) {
+  const value = token.value.trim().toLowerCase();
+  if (!TAG_RE.test(value)) {
+    throw filterError(token.pos, `invalid tag '${token.value}' (tags match [a-z0-9][a-z0-9:-_]*)`);
+  }
+  return value;
+}
+
+function parseFilter(src) {
+  const tokens = tokenizeFilter(src);
+  if (tokens.length === 0) return null;
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const isOp = (tok, name) => tok?.type === 'word' && tok.value.toUpperCase() === name;
+  const parseOr = () => {
+    let node = parseAnd();
+    while (isOp(peek(), 'OR')) {
+      pos += 1;
+      node = { or: [node, parseAnd()] };
+    }
+    return node;
+  };
+  const parseAnd = () => {
+    let node = parseNot();
+    while (isOp(peek(), 'AND')) {
+      pos += 1;
+      node = { and: [node, parseNot()] };
+    }
+    return node;
+  };
+  const parseNot = () => {
+    if (isOp(peek(), 'NOT')) {
+      pos += 1;
+      return { not: parseNot() };
+    }
+    return parsePrimary();
+  };
+  const parsePrimary = () => {
+    const tok = peek();
+    if (!tok) throw filterError(src.length, 'unexpected end of expression');
+    if (tok.type === 'lparen') {
+      pos += 1;
+      const node = parseOr();
+      const close = peek();
+      if (close?.type !== 'rparen') throw filterError(tok.pos, 'unbalanced parenthesis');
+      pos += 1;
+      return node;
+    }
+    if (tok.type === 'rparen') throw filterError(tok.pos, 'unexpected )');
+    if (tok.type === 'word' && FILTER_OPS.includes(tok.value.toUpperCase())) {
+      throw filterError(tok.pos, `operator '${tok.value}' where a tag was expected`);
+    }
+    pos += 1;
+    return { tag: normalizeFilterAtom(tok) };
+  };
+  const root = parseOr();
+  if (pos < tokens.length) {
+    const tok = tokens[pos];
+    const what = tok.type === 'rparen' ? ')' : tok.type === 'lparen' ? '(' : tok.value;
+    throw filterError(tok.pos, `unexpected token '${what}'`);
+  }
+  return root;
+}
+
+function compileFilter(ast) {
+  const params = {};
+  const atomParams = new Map();
+  const paramFor = (tag) => {
+    if (!atomParams.has(tag)) {
+      atomParams.set(tag, `t${atomParams.size}`);
+      params[atomParams.get(tag)] = tag;
+    }
+    return atomParams.get(tag);
+  };
+  const walk = (node) => {
+    if (node.tag !== undefined) {
+      return `EXISTS (SELECT 1 FROM topic_tags tt WHERE tt.topic_id = t.id AND tt.tag = :${paramFor(node.tag)})`;
+    }
+    if (node.not !== undefined) return `(NOT ${walk(node.not)})`;
+    if (node.and !== undefined) return `(${node.and.map(walk).join(' AND ')})`;
+    if (node.or !== undefined) return `(${node.or.map(walk).join(' OR ')})`;
+    throw new Error('unreachable filter node');
+  };
+  return { sql: walk(ast), params, atoms: [...atomParams.keys()] };
+}
+
+function filterString(filter) {
+  if (filter === undefined || filter === null) return '';
+  if (typeof filter !== 'string') throw new ForumError('filter must be a string expression');
+  return filter.trim();
+}
+
+function buildTopicQuery(filter, includeArchived) {
+  const echo = filterString(filter);
+  const ast = echo ? parseFilter(echo) : null;
+  const compiled = ast ? compileFilter(ast) : null;
+  const atoms = compiled ? compiled.atoms : [];
+  const mentionsArchived = atoms.includes('archived');
+  const excludeArchived = !includeArchived && !mentionsArchived;
+  let sql = compiled ? compiled.sql : null;
+  if (excludeArchived) {
+    const guard =
+      "NOT EXISTS (SELECT 1 FROM topic_tags tta WHERE tta.topic_id = t.id AND tta.tag = 'archived')";
+    sql = sql ? `(${sql}) AND ${guard}` : guard;
+  }
+  return { sql, params: compiled ? compiled.params : {}, atoms, excludeArchived, filterEcho: echo };
+}
+
+function editDistance(a, b) {
+  const prev = new Array(b.length + 1);
+  const cur = new Array(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    cur[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = cur[j];
+  }
+  return prev[b.length];
+}
+
+function closestTags(atom, known) {
+  const scored = known
+    .map((t) => ({ t, d: editDistance(atom, t) }))
+    .filter((x) => x.d <= 4)
+    .sort((a, b) => a.d - b.d || (a.t < b.t ? -1 : 1));
+  return scored.slice(0, 3).map((x) => x.t);
+}
+
+function zeroMatchWarnings(atoms, census) {
+  if (atoms.length === 0) return [];
+  const counts = new Map(census.map((c) => [c.tag, Number(c.n)]));
+  const known = census.map((c) => c.tag);
+  const out = [];
+  for (const atom of atoms) {
+    if ((counts.get(atom) ?? 0) > 0) continue;
+    const closest = closestTags(atom, known);
+    out.push(
+      `warn: atom '${atom}' matches 0 topics${closest.length > 0 ? ` - closest: ${closest.join(', ')}` : ''}`,
+    );
+  }
+  return out;
+}
+
+function headerLine(command, count, q, extra = []) {
+  const bits = [];
+  if (q.filterEcho) bits.push(`filter: ${q.filterEcho}`);
+  bits.push(q.excludeArchived ? 'archived excluded' : 'archived included');
+  bits.push(...extra);
+  return `${command}: ${count}${bits.length > 0 ? ` (${bits.join('; ')})` : ''}`;
+}
+
+function renderTopicRow(row, tags, now) {
+  return `#${row.id} ${row.title} (${row.reply_count} replies) ${fmtAge(row.last_ts, now)}${
+    tags.length > 0 ? ` [${tags.join(', ')}]` : ''
+  }`;
+}
+
+function runAll(db, sql, params = {}) {
+  const stmt = db.prepare(sql);
+  return Object.keys(params).length > 0 ? stmt.all(params) : stmt.all();
+}
+
+function pagingOffset(opts, command) {
+  if (opts.offset === undefined) return 0;
+  const n = typeof opts.offset === 'number' ? opts.offset : Number.parseInt(String(opts.offset), 10);
+  if (!Number.isInteger(n) || n < 0)
+    throw new ForumError(`${command}: offset must be a non-negative integer`);
+  return n;
+}
+
+function pagingLimit(opts, command) {
+  if (opts.limit === undefined) return Number.POSITIVE_INFINITY;
+  const n = typeof opts.limit === 'number' ? opts.limit : Number.parseInt(String(opts.limit), 10);
+  if (!Number.isInteger(n) || n < 1) throw new ForumError(`${command}: limit must be a positive integer`);
+  return n;
+}
+
+function applyPaging(lines, opts, command) {
+  const offset = pagingOffset(opts, command);
+  const limit = pagingLimit(opts, command);
+  const out = lines.slice(offset, offset + limit);
+  const remaining = lines.length - offset - out.length;
+  if (remaining > 0) out.push(`… ${remaining} more lines (${command} offset=${offset + out.length})`);
+  if (out.length === 0 && lines.length > 0) out.push(`no lines at offset ${offset} (${command} offset=0)`);
+  return out;
+}
+
+function isReply(e) {
+  return e.parent_id !== null && e.parent_id !== undefined;
+}
+
+function indexTopicEntries(db, entries, slug) {
+  const root = entries.find((e) => !isReply(e)) ?? entries[0];
+  const rootId = Number.isInteger(root?.id) ? root.id : Number.parseInt(slug, 10);
+  if (!Number.isInteger(rootId)) return { posts: 0, tags: 0 };
+  const tags = [
+    ...new Set(
+      (Array.isArray(root?.tags) ? root.tags : [])
+        .map((t) => String(t).trim().toLowerCase())
+        .filter((t) => TAG_RE.test(t)),
+    ),
+  ];
+  const lastTs = entries.reduce((m, e) => Math.max(m, Number(e?.ts) || 0), 0);
+  const createdTs = Number(root?.ts) || lastTs;
+  db.prepare(
+    'INSERT OR REPLACE INTO topics (id, slug, title, created_ts, last_ts, entry_count, reply_count, author) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(
+    rootId,
+    slug,
+    typeof root?.title === 'string' ? root.title : '',
+    createdTs,
+    lastTs,
+    entries.length,
+    entries.filter(isReply).length,
+    typeof root?.author === 'string' ? root.author : null,
+  );
+  const tagStmt = db.prepare('INSERT OR REPLACE INTO topic_tags (topic_id, tag) VALUES (?, ?)');
+  for (const t of tags) tagStmt.run(rootId, t);
+  const postStmt = db.prepare('INSERT OR REPLACE INTO posts (id, topic_id, ts) VALUES (?, ?, ?)');
+  let postCount = 0;
+  for (const e of entries) {
+    if (!Number.isInteger(e?.id)) continue;
+    postStmt.run(e.id, rootId, Number(e?.ts) || lastTs);
+    postCount += 1;
+  }
+  return { posts: postCount, tags: tags.length };
+}
+
+const V2_TOPIC_FILE_RE = /^\d+-.+\.jsonl$/;
+
+function looksLikeV1TopicFile(file) {
+  if (!V2_TOPIC_FILE_RE.test(path.basename(file))) return true;
+  const entries = readJsonl(file);
+  const first = entries[0];
+  if (!first || typeof first.slug !== 'string') return true;
+  return first.kind !== undefined || first.status !== undefined || first.topic !== undefined;
 }
 
 export function createForumStore({ dir, telemetryDb = null } = {}) {
@@ -477,81 +708,25 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
   const root = dir;
 
   const topicsDir = () => path.join(root, 'topics');
-  const archiveDir = () => path.join(root, 'archive');
-  const runsDir = () => path.join(root, 'runs');
-  const runsArchiveDir = () => path.join(root, 'runs', 'archive');
   const seqFile = () => path.join(root, 'seq');
-  const legacyFile = () => path.join(root, 'entries.jsonl');
-  const topicFile = (slug, archived = false) =>
-    path.join(archived ? archiveDir() : topicsDir(), `${slug}.jsonl`);
-  const runFile = (slug, archived = false) =>
-    path.join(archived ? runsArchiveDir() : runsDir(), `${slug}.jsonl`);
+  const dbFile = () => path.join(root, 'meta.db');
 
-  const slugsIn = (d) =>
-    fs.existsSync(d)
-      ? fs
-          .readdirSync(d)
-          .filter((f) => f.endsWith('.jsonl'))
-          .map((f) => f.slice(0, -6))
-          .sort()
-      : [];
-  const activeSlugs = () => slugsIn(topicsDir());
-  const archivedSlugs = () => slugsIn(archiveDir());
-  const runSlugs = () => slugsIn(runsDir());
-  const archivedRunSlugs = () => slugsIn(runsArchiveDir());
+  let booted = false;
 
-  const needsInit = () => !fs.existsSync(root) || !fs.existsSync(seqFile());
-
-  const migrateLegacy = async () => {
-    if (!fs.existsSync(legacyFile())) return;
-    const entries = readJsonl(legacyFile());
-    const byTopic = new Map();
-    let max = 0;
-    for (const e of entries) {
-      if (!byTopic.has(e.topic)) byTopic.set(e.topic, []);
-      byTopic.get(e.topic).push(e);
-      max = Math.max(max, e.id || 0);
-    }
-    for (const [slug, list] of byTopic) saveJsonl(topicFile(slug), list);
-    if (!fs.existsSync(seqFile())) fs.writeFileSync(seqFile(), String(max + 1));
-    if (fs.existsSync(legacyFile())) fs.renameSync(legacyFile(), `${legacyFile()}.migrated`);
-    await commitStore(root, `migrate legacy entries.jsonl (${entries.length} entries)`);
-  };
-
-  const ensure = async () => {
-    try {
-      ensureGitRepo(root);
-    } catch (err) {
-      process.stderr.write(`forum-store: git unavailable (${err.message}); continuing without history\n`);
-    }
-    await migrateLegacy();
-  };
-
-  const loadTopic = (slug) => {
-    if (fs.existsSync(topicFile(slug))) return { entries: readJsonl(topicFile(slug)), archived: false };
-    if (fs.existsSync(topicFile(slug, true)))
-      return { entries: readJsonl(topicFile(slug, true)), archived: true };
-    return { entries: [], archived: false };
-  };
-
-  const loadAll = (includeArchive = false) => {
-    const slugs = includeArchive ? [...activeSlugs(), ...archivedSlugs()] : activeSlugs();
-    const out = [];
-    for (const s of slugs) out.push(...readJsonl(topicFile(s, !fs.existsSync(topicFile(s)))));
-    return out;
-  };
-
-  const loadRuns = (includeArchive = false) => {
-    const slugs = includeArchive ? [...runSlugs(), ...archivedRunSlugs()] : runSlugs();
-    const out = [];
-    for (const s of slugs) out.push(...readJsonl(runFile(s, !fs.existsSync(runFile(s)))));
-    return out;
+  const topicFiles = () => {
+    if (!fs.existsSync(topicsDir())) return [];
+    return fs
+      .readdirSync(topicsDir())
+      .filter((f) => f.endsWith('.jsonl'))
+      .map((f) => path.join(topicsDir(), f))
+      .sort();
   };
 
   const scanMaxId = () => {
     let max = 0;
-    for (const e of loadAll(true)) max = Math.max(max, e.id || 0);
-    for (const e of loadRuns(true)) max = Math.max(max, e.id || 0);
+    for (const file of topicFiles()) {
+      for (const e of readJsonl(file)) max = Math.max(max, e.id || 0);
+    }
     return max;
   };
 
@@ -563,107 +738,337 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     return n;
   };
 
-  const findEverywhere = (id) => {
-    for (const slug of activeSlugs()) {
-      const e = byId(readJsonl(topicFile(slug)), id);
-      if (e) return { entry: e, slug, archived: false, run: false };
+  const openDbWrite = () => {
+    fs.mkdirSync(path.dirname(dbFile()), { recursive: true });
+    const db = new DatabaseSync(dbFile());
+    db.exec('PRAGMA journal_mode = DELETE');
+    db.exec('PRAGMA synchronous = FULL');
+    return db;
+  };
+
+  const withDbRead = (fn) => {
+    if (!fs.existsSync(dbFile())) return undefined;
+    const db = new DatabaseSync(dbFile(), { readOnly: true });
+    try {
+      return fn(db);
+    } finally {
+      db.close();
     }
-    for (const slug of archivedSlugs()) {
-      const e = byId(readJsonl(topicFile(slug, true)), id);
-      if (e) return { entry: e, slug, archived: true, run: false };
+  };
+
+  const readGroupsFromDb = () => {
+    try {
+      return (
+        withDbRead((db) => db.prepare('SELECT group_name AS name, tag AS tag FROM tag_groups').all()) ?? []
+      );
+    } catch {
+      return [];
     }
-    for (const slug of runSlugs()) {
-      const e = byId(readJsonl(runFile(slug)), id);
-      if (e) return { entry: e, slug, archived: false, run: true };
+  };
+
+  const readSchemaVersion = () => {
+    try {
+      return (
+        withDbRead((db) => db.prepare('SELECT value AS value FROM meta WHERE key = ?').get('schema_version'))
+          ?.value ?? null
+      );
+    } catch {
+      return null;
     }
-    for (const slug of archivedRunSlugs()) {
-      const e = byId(readJsonl(runFile(slug, true)), id);
-      if (e) return { entry: e, slug, archived: true, run: true };
+  };
+
+  const rebuildIndex = ({ groups }) => {
+    const db = openDbWrite();
+    try {
+      db.exec('BEGIN');
+      for (const table of INDEX_TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
+      db.exec(SCHEMA_SQL);
+      const metaStmt = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)');
+      metaStmt.run('schema_version', SCHEMA_VERSION);
+      metaStmt.run('rebuilt_at', new Date().toISOString());
+      let topicCount = 0;
+      let postCount = 0;
+      let tagCount = 0;
+      for (const file of topicFiles()) {
+        const entries = readJsonl(file);
+        if (entries.length === 0) {
+          process.stderr.write(`forum-store: skipping empty topic file ${path.basename(file)}\n`);
+          continue;
+        }
+        const counts = indexTopicEntries(db, entries, path.basename(file, '.jsonl'));
+        topicCount += 1;
+        postCount += counts.posts;
+        tagCount += counts.tags;
+      }
+      const groupStmt = db.prepare('INSERT OR IGNORE INTO tag_groups (group_name, tag) VALUES (?, ?)');
+      for (const g of groups) groupStmt.run(g.name, g.tag);
+      db.exec('COMMIT');
+      return {
+        topics: topicCount,
+        posts: postCount,
+        tags: tagCount,
+        groups: new Set(groups.map((g) => g.name)).size,
+      };
+    } finally {
+      db.close();
+    }
+  };
+
+  const detectV1Store = (dirToCheck) => {
+    if (!fs.existsSync(dirToCheck) || fs.existsSync(path.join(dirToCheck, 'meta.db'))) return false;
+    if (fs.existsSync(path.join(dirToCheck, 'entries.jsonl'))) return true;
+    const hasJsonl = (sub) => {
+      const p = path.join(dirToCheck, sub);
+      return fs.existsSync(p) && fs.readdirSync(p).some((f) => f.endsWith('.jsonl'));
+    };
+    if (hasJsonl('runs') || hasJsonl('archive')) return true;
+    const topicsPath = path.join(dirToCheck, 'topics');
+    const files = fs.existsSync(topicsPath)
+      ? fs.readdirSync(topicsPath).filter((f) => f.endsWith('.jsonl'))
+      : [];
+    for (const f of files) {
+      if (looksLikeV1TopicFile(path.join(topicsPath, f))) return true;
+    }
+    return false;
+  };
+
+  const archiveV1Store = (dirToArchive) => {
+    const parent = path.dirname(dirToArchive);
+    const base = path.basename(dirToArchive);
+    let target = path.join(parent, `${base}-v1-archive`);
+    for (let n = 2; fs.existsSync(target); n++) target = path.join(parent, `${base}-v1-archive-${n}`);
+    fs.mkdirSync(parent, { recursive: true });
+    fs.renameSync(dirToArchive, target);
+    process.stderr.write(
+      `forum-store: v1 store found at ${dirToArchive} — moved aside to ${target} (git history included); v2 starts fresh at ${dirToArchive}\n`,
+    );
+    return target;
+  };
+
+  const ensure = async () => {
+    try {
+      ensureGitRepo(root);
+    } catch (err) {
+      process.stderr.write(`forum-store: git unavailable (${err.message}); continuing without history\n`);
+    }
+    let note = null;
+    if (!fs.existsSync(dbFile())) {
+      if (detectV1Store(root)) {
+        const target = archiveV1Store(root);
+        try {
+          ensureGitRepo(root);
+        } catch {
+          process.stderr.write(
+            'forum-store: git unavailable for the fresh v2 store; continuing without history\n',
+          );
+        }
+        note = `v1 store moved aside to ${target}`;
+      }
+      const files = topicFiles();
+      if (files.length > 0) {
+        note =
+          'meta.db was missing - index rebuilt from topic files (exclusive groups lost - re-declare them)';
+        process.stderr.write(
+          `forum-store: meta.db missing - rebuilt index from ${files.length} topic file(s); exclusive group declarations were lost (re-declare them with the group op)\n`,
+        );
+      }
+      rebuildIndex({ groups: [] });
+    } else {
+      const version = readSchemaVersion();
+      if (version !== SCHEMA_VERSION) {
+        rebuildIndex({ groups: readGroupsFromDb() });
+        note = 'meta.db schema version mismatch - index rebuilt (groups preserved)';
+      }
+    }
+    fs.mkdirSync(topicsDir(), { recursive: true });
+    if (note) await commitStore(root, `init forum store (${note})`);
+  };
+
+  const ready = async () => {
+    if (booted) return;
+    await enqueueMutation(() => withStoreLock(root, () => ensure()));
+    booted = true;
+  };
+
+  const readIndex = async (fn) => {
+    await ready();
+    let result = withDbRead(fn);
+    if (result === undefined) {
+      booted = false;
+      await ready();
+      result = withDbRead(fn);
+    }
+    return result ?? null;
+  };
+
+  const refreshTopicRows = (db, loc) => {
+    db.prepare('DELETE FROM topics WHERE id = ?').run(loc.topicId);
+    db.prepare('DELETE FROM topic_tags WHERE topic_id = ?').run(loc.topicId);
+    db.prepare('DELETE FROM posts WHERE topic_id = ?').run(loc.topicId);
+    indexTopicEntries(db, readJsonl(loc.file), loc.slug);
+  };
+
+  const locatePost = (id) => {
+    const row = withDbRead((db) =>
+      db
+        .prepare(
+          'SELECT t.id AS topic_id, t.slug AS slug FROM posts p JOIN topics t ON t.id = p.topic_id WHERE p.id = ?',
+        )
+        .get(id),
+    );
+    if (row) {
+      const file = path.join(topicsDir(), `${row.slug}.jsonl`);
+      if (fs.existsSync(file)) return { topicId: row.topic_id, slug: row.slug, file, drift: false };
+    }
+    for (const file of topicFiles()) {
+      const entries = readJsonl(file);
+      if (!entries.some((e) => e.id === id)) continue;
+      const slug = path.basename(file, '.jsonl');
+      const root = entries.find((e) => !isReply(e));
+      const topicId = Number.isInteger(root?.id) ? root.id : Number.parseInt(slug, 10);
+      return { topicId, slug, file, drift: true };
     }
     return null;
   };
 
-  const fileFor = (found) =>
-    found.run ? runFile(found.slug, found.archived) : topicFile(found.slug, found.archived);
-
-  const topicsOverview = () => {
-    const rows = new Map();
-    for (const t of [...SEEDED_TOOL_TOPICS, ...SEEDED_SKILL_TOPICS])
-      rows.set(t, { open: 0, total: 0, last: null });
-    for (const slug of activeSlugs()) {
-      if (!rows.has(slug)) rows.set(slug, { open: 0, total: 0, last: null });
+  const findTopic = (ref) => {
+    const s = String(ref ?? '').trim();
+    if (!s) throw new ForumError('topic reference is required (id or slug)');
+    const numeric = /^\d+$/.test(s) ? Number.parseInt(s, 10) : null;
+    const matches = (slug) =>
+      slug === s ||
+      slug.endsWith(`-${s}`) ||
+      slug.startsWith(`${s}-`) ||
+      (numeric !== null && Number.parseInt(slug, 10) === numeric);
+    const candidates = new Map();
+    for (const row of withDbRead((db) => db.prepare('SELECT id AS id, slug AS slug FROM topics').all()) ??
+      []) {
+      const file = path.join(topicsDir(), `${row.slug}.jsonl`);
+      if (!fs.existsSync(file)) continue;
+      if (matches(row.slug)) candidates.set(row.slug, { id: row.id, slug: row.slug, file, drift: false });
     }
-    for (const slug of activeSlugs()) {
-      const r = rows.get(slug);
-      for (const e of readJsonl(topicFile(slug))) {
-        r.total += 1;
-        if (!e.parent_id && (e.status === 'open' || e.status === 'confirmed')) r.open += 1;
-        if (!r.last || e.ts > r.last) r.last = e.ts;
-      }
+    for (const file of topicFiles()) {
+      const slug = path.basename(file, '.jsonl');
+      if (!matches(slug) || candidates.has(slug)) continue;
+      const entries = readJsonl(file);
+      const root = entries.find((e) => !isReply(e));
+      const id = Number.isInteger(root?.id) ? root.id : Number.parseInt(slug, 10);
+      if (Number.isInteger(id)) candidates.set(slug, { id, slug, file, drift: true });
     }
-    const lines = [`${'topic'.padEnd(28)}open total  last activity`];
-    for (const [t, r] of rows) {
-      lines.push(
-        `${t.padEnd(28)}${String(r.open).padStart(4)}${String(r.total).padStart(6)}  ${r.last ? fmtDate(r.last) : '-'}`,
+    if (candidates.size === 0 && numeric !== null) {
+      const row = withDbRead((db) =>
+        db
+          .prepare(
+            'SELECT t.id AS id, t.slug AS slug FROM posts p JOIN topics t ON t.id = p.topic_id WHERE p.id = ?',
+          )
+          .get(numeric),
       );
+      const file = row ? path.join(topicsDir(), `${row.slug}.jsonl`) : null;
+      if (row && file && fs.existsSync(file)) return { id: row.id, slug: row.slug, file, drift: false };
     }
-    const archived = archivedSlugs();
-    if (archived.length > 0) lines.push(`archived: ${archived.join(', ')}`);
-    return lines.join('\n');
+    const list = [...candidates.values()];
+    if (list.length === 0) return null;
+    if (list.length > 1) {
+      const exact = list.find((c) => c.slug === s || c.id === numeric);
+      if (!exact) throw new ForumError(`ambiguous topic '${s}': ${list.map((c) => c.slug).join(', ')}`);
+      return exact;
+    }
+    return list[0];
+  };
+
+  const groupConflictsInSet = (db, tags) => {
+    if (tags.length < 2) return [];
+    const placeholders = tags.map(() => '?').join(', ');
+    const rows = db
+      .prepare(`SELECT tag AS tag, group_name AS group_name FROM tag_groups WHERE tag IN (${placeholders})`)
+      .all(...tags);
+    const byGroup = new Map();
+    for (const r of rows) {
+      if (!byGroup.has(r.group_name)) byGroup.set(r.group_name, new Set());
+      byGroup.get(r.group_name).add(r.tag);
+    }
+    const conflicts = [];
+    for (const [name, members] of byGroup) {
+      if (members.size >= 2) conflicts.push({ group: name, tags: [...members].sort() });
+    }
+    return conflicts;
   };
 
   const store = {
     dir: root,
 
     async post(opts = {}) {
-      const topic = normalizeTopic(requireString(opts.topic, 'post: missing topic'));
-      const kind = checkKind(requireString(opts.kind, 'post: missing kind'));
       const title = requireString(opts.title, 'post: missing title');
       const body = requireString(opts.body, 'post: missing body');
+      const tags = normalizeTagList(opts.tags, 'post');
       const grounding = groundingOf(opts);
-      const groundedPrefix = GROUNDED_PREFIXES.find((p) => topic.startsWith(p));
-      if (groundedPrefix && !grounding?.excerpt) {
-        const what =
-          groundedPrefix === 'skill:'
-            ? 'the relevant SKILL.md passage or instruction text that misled you'
-            : 'the relevant tool args and/or result text';
-        throw new ForumError(`grounding required on ${topic}: pass excerpt quoting ${what}`);
+      const grounded = tags.some((t) => GROUNDED_PREFIXES.some((p) => t.startsWith(p)));
+      if (grounded && !grounding?.excerpt) {
+        throw new ForumError(
+          'grounding required when tags include tool:* or skill:* tags: pass excerpt quoting the relevant tool args/result or skill passage',
+        );
       }
       const author = authorOf(opts.author);
       const authorInfo = authorInfoOf(opts.authorInfo);
+      const ref = typeof opts.ref === 'string' && opts.ref.trim() ? opts.ref.trim() : null;
       return enqueueMutation(() =>
         withStoreLock(root, async () => {
           await ensure();
-          const created = {
-            id: nextGlobalId(),
-            topic,
-            kind,
-            title,
-            body: applyBodyCap(body, opts.truncatePointer),
-            author,
-            status: 'open',
-            ts: Date.now(),
-          };
-          if (grounding) created.grounding = grounding;
-          if (authorInfo) created.author_info = authorInfo;
-          const file = topicFile(topic);
-          fs.mkdirSync(path.dirname(file), { recursive: true });
-          fs.appendFileSync(file, `${JSON.stringify(created)}\n`);
-          if (!readJsonl(file).some((e) => e.id === created.id)) {
-            throw new ForumError(
-              `post #${created.id} missing from ${file} right after write - store inconsistent; retry the post`,
-            );
+          const db = openDbWrite();
+          try {
+            const conflicts = groupConflictsInSet(db, tags);
+            if (conflicts.length > 0) {
+              throw new ForumError(
+                `post tags conflict within exclusive group(s): ${conflicts
+                  .map((c) => `${c.group} (${c.tags.join(', ')})`)
+                  .join('; ')}`,
+              );
+            }
+            const id = nextGlobalId();
+            const slug = `${id}-${titleSlug(title)}`;
+            const entry = {
+              id,
+              slug,
+              title,
+              body: applyBodyCap(body, opts.truncatePointer),
+              author,
+              ts: Date.now(),
+              parent_id: null,
+              tags,
+            };
+            if (grounding) entry.grounding = grounding;
+            if (authorInfo) entry.author_info = authorInfo;
+            if (ref) entry.ref = ref;
+            const file = path.join(topicsDir(), `${slug}.jsonl`);
+            fs.mkdirSync(topicsDir(), { recursive: true });
+            fs.appendFileSync(file, `${JSON.stringify(entry)}\n`);
+            if (!readJsonl(file).some((e) => e.id === id)) {
+              throw new ForumError(
+                `post #${id} missing from ${file} right after write - store inconsistent; retry the post`,
+              );
+            }
+            db.exec('BEGIN');
+            indexTopicEntries(db, [entry], slug);
+            db.exec('COMMIT');
+            await commitStore(root, `post #${id}: ${title.slice(0, 60)}`);
+            return entry;
+          } finally {
+            db.close();
           }
-          await commitStore(root, `post #${created.id} to ${topic}: ${title.slice(0, 60)}`);
-          return created;
         }),
       );
     },
 
     async reply(opts = {}) {
-      const id = integerId(opts.id, 'reply');
+      const parentId = integerId(opts.id, 'reply');
       const body = requireString(opts.body, 'reply: missing body');
-      const kind = opts.kind !== undefined ? checkKind(opts.kind) : 'note';
+      if (
+        opts.tags !== undefined &&
+        opts.tags !== null &&
+        (!Array.isArray(opts.tags) || opts.tags.length > 0)
+      ) {
+        throw new ForumError('reply: tags are only allowed on the topic root post');
+      }
       const grounding = groundingOf(opts);
       const author = authorOf(opts.author);
       const authorInfo = authorInfoOf(opts.authorInfo);
@@ -671,356 +1076,391 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       return enqueueMutation(() =>
         withStoreLock(root, async () => {
           await ensure();
-          const found = findEverywhere(id);
-          if (!found) throw new ForumError(`no entry #${id}`);
-          const file = fileFor(found);
-          const entries = readJsonl(file);
-          const created = {
-            id: nextGlobalId(),
-            topic: found.slug,
-            parent_id: id,
-            kind,
+          const found = locatePost(parentId);
+          if (!found) throw new ForumError(`no entry #${parentId}`);
+          const entries = readJsonl(found.file);
+          if (!byId(entries, parentId)) throw new ForumError(`no entry #${parentId}`);
+          const id = nextGlobalId();
+          const entry = {
+            id,
+            slug: found.slug,
             title: '',
             body: applyBodyCap(body, opts.truncatePointer),
             author,
-            status: found.entry.status,
             ts: Date.now(),
-          };
-          if (grounding) created.grounding = grounding;
-          if (ref) created.ref = ref;
-          if (authorInfo) created.author_info = authorInfo;
-          saveJsonl(file, [...entries, created]);
-          if (!readJsonl(file).some((e) => e.id === created.id)) {
-            throw new ForumError(
-              `reply #${created.id} missing from ${file} right after write - store inconsistent; retry the reply`,
-            );
-          }
-          await commitStore(root, `reply #${created.id} to #${id} in ${found.slug}`);
-          return created;
-        }),
-      );
-    },
-
-    async startRun(opts = {}) {
-      const title = requireString(opts.title, 'startRun: missing title');
-      const body = typeof opts.body === 'string' && opts.body ? opts.body : '';
-      const kind = opts.kind !== undefined ? checkKind(opts.kind) : 'plan';
-      const author = authorOf(opts.author);
-      const authorInfo = authorInfoOf(opts.authorInfo);
-      return enqueueMutation(() =>
-        withStoreLock(root, async () => {
-          await ensure();
-          const id = nextGlobalId();
-          const slug = `run-${id}`;
-          const created = {
-            id,
-            topic: slug,
-            kind,
-            title,
-            body: applyBodyCap(body, opts.truncatePointer),
-            author,
-            status: 'open',
-            ts: Date.now(),
-            run: id,
-          };
-          if (authorInfo) created.author_info = authorInfo;
-          const file = runFile(slug);
-          fs.mkdirSync(path.dirname(file), { recursive: true });
-          fs.appendFileSync(file, `${JSON.stringify(created)}\n`);
-          if (!readJsonl(file).some((e) => e.id === created.id)) {
-            throw new ForumError(
-              `run root #${id} missing from ${file} right after write - store inconsistent; retry startRun`,
-            );
-          }
-          await commitStore(root, `run start #${id} in ${slug}: ${title.slice(0, 60)}`);
-          return created;
-        }),
-      );
-    },
-
-    async runPost(opts = {}) {
-      const runRoot = integerId(opts.run, 'runPost');
-      const body = requireString(opts.body, 'runPost: missing body');
-      const kind = opts.kind !== undefined ? checkKind(opts.kind) : 'note';
-      const title = typeof opts.title === 'string' ? opts.title.trim() : '';
-      const grounding = groundingOf(opts);
-      const author = authorOf(opts.author);
-      const authorInfo = authorInfoOf(opts.authorInfo);
-      const ref = typeof opts.ref === 'string' && opts.ref.trim() ? opts.ref.trim() : null;
-      return enqueueMutation(() =>
-        withStoreLock(root, async () => {
-          await ensure();
-          const found = findEverywhere(runRoot);
-          if (!found?.run) throw new ForumError(`no run thread #${runRoot}`);
-          const file = fileFor(found);
-          const entries = readJsonl(file);
-          const parentId = opts.replyTo !== undefined ? integerId(opts.replyTo, 'runPost') : runRoot;
-          const parent = byId(entries, parentId);
-          if (!parent) throw new ForumError(`no entry #${parentId} in run ${found.slug}`);
-          const created = {
-            id: nextGlobalId(),
-            topic: found.slug,
             parent_id: parentId,
-            kind,
-            title,
-            body: applyBodyCap(body, opts.truncatePointer),
-            author,
-            status: parent.status,
-            ts: Date.now(),
-            run: runRoot,
           };
-          if (grounding) created.grounding = grounding;
-          if (ref) created.ref = ref;
-          if (authorInfo) created.author_info = authorInfo;
-          saveJsonl(file, [...entries, created]);
-          if (!readJsonl(file).some((e) => e.id === created.id)) {
+          if (grounding) entry.grounding = grounding;
+          if (ref) entry.ref = ref;
+          if (authorInfo) entry.author_info = authorInfo;
+          saveJsonl(found.file, [...entries, entry]);
+          if (!readJsonl(found.file).some((e) => e.id === id)) {
             throw new ForumError(
-              `run post #${created.id} missing from ${file} right after write - store inconsistent; retry runPost`,
+              `reply #${id} missing from ${found.file} right after write - store inconsistent; retry the reply`,
             );
           }
-          await commitStore(root, `run post #${created.id} to #${parentId} in ${found.slug}`);
-          return created;
+          const db = openDbWrite();
+          try {
+            db.exec('BEGIN');
+            if (found.drift) {
+              refreshTopicRows(db, found);
+            } else {
+              const updated = db
+                .prepare(
+                  'UPDATE topics SET entry_count = entry_count + 1, reply_count = reply_count + 1, last_ts = ? WHERE id = ?',
+                )
+                .run(entry.ts, found.topicId);
+              if (updated.changes === 0) refreshTopicRows(db, found);
+            }
+            db.prepare('INSERT OR REPLACE INTO posts (id, topic_id, ts) VALUES (?, ?, ?)').run(
+              id,
+              found.topicId,
+              entry.ts,
+            );
+            db.exec('COMMIT');
+          } finally {
+            db.close();
+          }
+          await commitStore(root, `reply #${id} to #${parentId} in ${found.slug}`);
+          return entry;
         }),
       );
     },
 
-    async runThread(rootId) {
-      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
-      const id = integerId(rootId, 'runThread');
-      const found = findEverywhere(id);
-      if (!found?.run) throw new ForumError(`no run thread #${id}`);
-      const entries = readJsonl(fileFor(found));
-      const rootEntry = byId(entries, id);
-      if (!rootEntry || rootEntry.parent_id) throw new ForumError(`entry #${id} is not a run root`);
-      return { root: rootEntry, entries, slug: found.slug, archived: found.archived };
-    },
-
-    async getEntry(id) {
-      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
-      const found = findEverywhere(integerId(id, 'getEntry'));
-      if (!found) throw new ForumError(`no entry #${id}`);
-      return { entry: found.entry, slug: found.slug, archived: found.archived, run: found.run };
-    },
-
-    async archiveRun(rootId) {
-      const id = integerId(rootId, 'archiveRun');
+    async tag(opts = {}) {
+      const add = normalizeTagList(opts.tags, 'tag');
+      if (add.length === 0) throw new ForumError('tag: pass a non-empty tags array');
+      if (opts.topic === undefined || opts.topic === null || !String(opts.topic).trim()) {
+        throw new ForumError('tag: pass a topic id or slug');
+      }
       return enqueueMutation(() =>
         withStoreLock(root, async () => {
           await ensure();
-          const found = findEverywhere(id);
-          if (!found?.run) throw new ForumError(`no run thread #${id}`);
-          if (found.archived) throw new ForumError(`run ${found.slug} is already archived`);
-          const count = readJsonl(runFile(found.slug)).length;
-          fs.mkdirSync(runsArchiveDir(), { recursive: true });
-          fs.renameSync(runFile(found.slug), runFile(found.slug, true));
-          await commitStore(root, `archive run ${found.slug} (${count} entries)`);
-          return { slug: found.slug, entries: count };
+          const loc = findTopic(opts.topic);
+          if (!loc) throw new ForumError(`no topic '${String(opts.topic)}'`);
+          const entries = readJsonl(loc.file);
+          const rootEntry = entries.find((e) => !isReply(e));
+          if (!rootEntry) throw new ForumError(`topic file ${loc.slug} has no root post - run reindex`);
+          const current = [
+            ...new Set(
+              (Array.isArray(rootEntry.tags) ? rootEntry.tags : []).map((t) =>
+                String(t).trim().toLowerCase(),
+              ),
+            ),
+          ].filter((t) => TAG_RE.test(t));
+          const db = openDbWrite();
+          try {
+            db.exec('BEGIN');
+            const conflicts = groupConflictsInSet(db, add);
+            if (conflicts.length > 0) {
+              throw new ForumError(
+                `tag: cannot add ${conflicts
+                  .map((c) => `${c.tags.join(' + ')} (both in group '${c.group}')`)
+                  .join('; ')}`,
+              );
+            }
+            const groupRows = db.prepare('SELECT group_name AS name, tag AS tag FROM tag_groups').all();
+            const groupsOfTag = new Map();
+            const membersOf = new Map();
+            for (const g of groupRows) {
+              if (!groupsOfTag.has(g.tag)) groupsOfTag.set(g.tag, []);
+              groupsOfTag.get(g.tag).push(g.name);
+              if (!membersOf.has(g.name)) membersOf.set(g.name, new Set());
+              membersOf.get(g.name).add(g.tag);
+            }
+            const next = new Set(current);
+            const removed = [];
+            for (const t of add) {
+              for (const g of groupsOfTag.get(t) ?? []) {
+                for (const member of membersOf.get(g) ?? []) {
+                  if (member !== t && next.has(member)) {
+                    next.delete(member);
+                    removed.push(member);
+                  }
+                }
+              }
+              next.add(t);
+            }
+            const final = [...next];
+            rootEntry.tags = final;
+            saveJsonl(loc.file, entries);
+            const persisted = readJsonl(loc.file).find((e) => e.id === rootEntry.id);
+            if (!persisted || JSON.stringify(persisted.tags) !== JSON.stringify(final)) {
+              throw new ForumError(`tag rewrite of #${rootEntry.id} did not land in ${loc.slug} - retry`);
+            }
+            db.prepare('DELETE FROM topic_tags WHERE topic_id = ?').run(loc.id);
+            const tagStmt = db.prepare('INSERT INTO topic_tags (topic_id, tag) VALUES (?, ?)');
+            for (const t of final) tagStmt.run(loc.id, t);
+            if (db.prepare('SELECT id AS id FROM topics WHERE id = ?').get(loc.id) === undefined) {
+              indexTopicEntries(db, readJsonl(loc.file), loc.slug);
+            }
+            db.exec('COMMIT');
+            await commitStore(
+              root,
+              `tag #${loc.id}: +${add.join(', ')}${removed.length > 0 ? ` (-${removed.join(', ')})` : ''}`,
+            );
+            return { id: loc.id, slug: loc.slug, tags: final, removed };
+          } finally {
+            db.close();
+          }
         }),
       );
     },
 
-    async setStatus(id, status, opts = {}) {
-      maintainerGuard(opts.maintainer, 'status');
-      const target = integerId(id, 'status');
-      const next = checkStatus(status);
+    async untag(opts = {}) {
+      const remove = normalizeTagList(opts.tags, 'untag');
+      if (remove.length === 0) throw new ForumError('untag: pass a non-empty tags array');
+      if (opts.topic === undefined || opts.topic === null || !String(opts.topic).trim()) {
+        throw new ForumError('untag: pass a topic id or slug');
+      }
       return enqueueMutation(() =>
         withStoreLock(root, async () => {
           await ensure();
-          const found = findEverywhere(target);
-          if (!found) throw new ForumError(`no entry #${target}`);
-          const file = fileFor(found);
-          const entries = readJsonl(file);
-          byId(entries, target).status = next;
-          saveJsonl(file, entries);
-          await commitStore(root, `status #${target} -> ${next}`);
-          return { id: target, status: next, topic: found.slug };
+          const loc = findTopic(opts.topic);
+          if (!loc) throw new ForumError(`no topic '${String(opts.topic)}'`);
+          const entries = readJsonl(loc.file);
+          const rootEntry = entries.find((e) => !isReply(e));
+          if (!rootEntry) throw new ForumError(`topic file ${loc.slug} has no root post - run reindex`);
+          const current = [
+            ...new Set(
+              (Array.isArray(rootEntry.tags) ? rootEntry.tags : []).map((t) =>
+                String(t).trim().toLowerCase(),
+              ),
+            ),
+          ].filter((t) => TAG_RE.test(t));
+          const missing = remove.filter((t) => !current.includes(t));
+          if (missing.length > 0) {
+            throw new ForumError(`topic #${loc.id} does not carry tag(s): ${missing.join(', ')}`);
+          }
+          const final = current.filter((t) => !remove.includes(t));
+          rootEntry.tags = final;
+          saveJsonl(loc.file, entries);
+          const persisted = readJsonl(loc.file).find((e) => e.id === rootEntry.id);
+          if (!persisted || JSON.stringify(persisted.tags) !== JSON.stringify(final)) {
+            throw new ForumError(`untag rewrite of #${rootEntry.id} did not land in ${loc.slug} - retry`);
+          }
+          const db = openDbWrite();
+          try {
+            db.exec('BEGIN');
+            db.prepare('DELETE FROM topic_tags WHERE topic_id = ?').run(loc.id);
+            const tagStmt = db.prepare('INSERT INTO topic_tags (topic_id, tag) VALUES (?, ?)');
+            for (const t of final) tagStmt.run(loc.id, t);
+            if (db.prepare('SELECT id AS id FROM topics WHERE id = ?').get(loc.id) === undefined) {
+              indexTopicEntries(db, readJsonl(loc.file), loc.slug);
+            }
+            db.exec('COMMIT');
+            await commitStore(root, `untag #${loc.id}: -${remove.join(', ')}`);
+            return { id: loc.id, slug: loc.slug, tags: final, removed: remove };
+          } finally {
+            db.close();
+          }
         }),
       );
     },
 
-    async archiveTopic(slug, opts = {}) {
-      maintainerGuard(opts.maintainer, 'archive');
-      const topic = normalizeTopic(requireString(slug, 'archive: pass a topic slug'));
+    async group(opts = {}) {
+      const name = normalizeTag(requireString(opts.group, 'group: missing group name'));
+      const dissolve = opts.dissolve === true;
+      const tags = dissolve ? [] : normalizeTagList(opts.tags, 'group');
+      if (!dissolve && tags.length === 0) throw new ForumError('group: pass a non-empty tags array');
       return enqueueMutation(() =>
         withStoreLock(root, async () => {
           await ensure();
-          if (!fs.existsSync(topicFile(topic))) throw new ForumError(`no active topic '${topic}'`);
-          const count = readJsonl(topicFile(topic)).length;
-          fs.mkdirSync(archiveDir(), { recursive: true });
-          fs.renameSync(topicFile(topic), topicFile(topic, true));
-          await commitStore(root, `archive ${topic} (${count} entries)`);
-          return { topic, entries: count };
+          const db = openDbWrite();
+          try {
+            const existing = db
+              .prepare('SELECT tag AS tag FROM tag_groups WHERE group_name = ? ORDER BY tag')
+              .all(name);
+            if (dissolve) {
+              if (existing.length === 0) throw new ForumError(`no group '${name}'`);
+              db.exec('BEGIN');
+              db.prepare('DELETE FROM tag_groups WHERE group_name = ?').run(name);
+              db.exec('COMMIT');
+              await commitStore(root, `group ${name}: dissolve (${existing.length} tags)`);
+              return { group: name, tags: [], dissolved: true };
+            }
+            const union = [...new Set([...existing.map((r) => r.tag), ...tags])];
+            const fresh = tags.filter((t) => !existing.includes(t));
+            if (union.length >= 2) {
+              const placeholders = union.map(() => '?').join(', ');
+              const violators = db
+                .prepare(
+                  `SELECT tt.topic_id AS id FROM topic_tags tt WHERE tt.tag IN (${placeholders}) GROUP BY tt.topic_id HAVING COUNT(DISTINCT tt.tag) >= 2`,
+                )
+                .all(...union);
+              if (violators.length > 0) {
+                const details = [];
+                for (const v of violators) {
+                  const row = db.prepare('SELECT slug AS slug FROM topics WHERE id = ?').get(v.id);
+                  const carried = union.filter(
+                    (t) =>
+                      db
+                        .prepare('SELECT 1 AS one FROM topic_tags WHERE topic_id = ? AND tag = ?')
+                        .get(v.id, t) !== undefined,
+                  );
+                  details.push(`#${v.id} ${row?.slug ?? `topic-${v.id}`} (${carried.join(', ')})`);
+                }
+                throw new ForumError(
+                  `group '${name}' conflicts with existing topics: ${details.join('; ')} — untag first`,
+                );
+              }
+            }
+            db.exec('BEGIN');
+            const stmt = db.prepare('INSERT OR IGNORE INTO tag_groups (group_name, tag) VALUES (?, ?)');
+            for (const t of fresh) stmt.run(name, t);
+            db.exec('COMMIT');
+            await commitStore(
+              root,
+              `group ${name}: ${existing.length > 0 ? 'extend' : 'declare'} (${fresh.join(', ')})`,
+            );
+            return { group: name, tags: union, dissolved: false };
+          } finally {
+            db.close();
+          }
         }),
       );
+    },
+
+    async topics(opts = {}) {
+      const q = buildTopicQuery(opts.filter, opts.includeArchived === true);
+      await ready();
+      const data = await readIndex((db) => {
+        let sql =
+          'SELECT t.id AS id, t.slug AS slug, t.title AS title, t.last_ts AS last_ts, t.reply_count AS reply_count FROM topics t';
+        if (q.sql) sql += ` WHERE ${q.sql}`;
+        sql += ' ORDER BY t.last_ts DESC, t.id DESC';
+        return {
+          rows: runAll(db, sql, q.params),
+          census: db.prepare('SELECT tag AS tag, COUNT(*) AS n FROM topic_tags GROUP BY tag').all(),
+          tagRows: db.prepare('SELECT topic_id AS topic_id, tag AS tag FROM topic_tags').all(),
+        };
+      });
+      const rows = data?.rows ?? [];
+      const tagsByTopic = new Map();
+      for (const r of data?.tagRows ?? []) {
+        if (!tagsByTopic.has(r.topic_id)) tagsByTopic.set(r.topic_id, []);
+        tagsByTopic.get(r.topic_id).push(r.tag);
+      }
+      const now = Date.now();
+      const lines = [headerLine('topics', rows.length, q)];
+      lines.push(...zeroMatchWarnings(q.atoms, data?.census ?? []));
+      const offset = pagingOffset(opts, 'topics');
+      const limit = pagingLimit(opts, 'topics');
+      const visible = rows.slice(offset, offset + limit);
+      for (const r of visible) lines.push(renderTopicRow(r, tagsByTopic.get(r.id) ?? [], now));
+      const remaining = rows.length - offset - visible.length;
+      if (remaining > 0) lines.push(`… ${remaining} more topics (topics offset=${offset + visible.length})`);
+      return `${lines.join('\n')}\n`;
     },
 
     async show(opts = {}) {
-      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
       if (opts.id !== undefined) {
+        await ready();
         const id = integerId(opts.id, 'show');
-        const found = findEverywhere(id);
+        const found = locatePost(id);
         if (!found) throw new ForumError(`no entry #${id}`);
-        const entries = readJsonl(fileFor(found));
+        const entries = readJsonl(found.file);
+        const entry = byId(entries, id);
+        if (!entry) throw new ForumError(`no entry #${id}`);
         const depth = depthLevels(opts.depth);
-        if (!Number.isFinite(depth)) return `${renderEntry(entries, found.entry).join('\n')}\n`;
-        if (depth === 0) return `${renderEntry(entries, found.entry, '', 0).join('\n')}\n`;
-        return `${renderNeighborhood(entries, found.entry, depth).join('\n')}\n`;
+        let lines;
+        if (!Number.isFinite(depth)) lines = renderEntry(entries, entry);
+        else if (depth === 0) lines = renderEntry(entries, entry, '', 0);
+        else lines = renderNeighborhood(entries, entry, depth);
+        return `${applyPaging(lines, opts, 'show').join('\n')}\n`;
       }
-      const topic = normalizeTopic(requireString(opts.topic, 'show: pass a topic slug or post id'));
-      const { entries, archived } = loadTopic(topic);
-      if (entries.length === 0) return `no entries on ${topic} yet\n`;
-      const roots = statusFilteredRoots(
-        entries.filter((x) => !x.parent_id),
-        opts.status,
-      );
-      if (roots.length === 0 && opts.status !== undefined && opts.status !== 'all') {
-        return `no ${opts.status} threads on ${topic}\n`;
+      if (opts.topic === undefined || opts.topic === null || !String(opts.topic).trim()) {
+        throw new ForumError('show: pass a topic id or slug (or a post id)');
       }
-      const lines = [`== ${topic}${archived ? ' (archived)' : ''} ==`, ''];
-      for (const e of roots) lines.push(...renderEntry(entries, e), '');
-      return `${lines.join('\n')}\n`;
-    },
-
-    async list(opts = {}) {
-      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
-      const entries = loadAll(false);
-      const status = opts.status !== undefined ? checkStatus(opts.status) : null;
-      const kind = opts.kind !== undefined ? checkKind(opts.kind) : null;
-      const openOnly = opts.open === true;
-      const filtered = entries.filter((e) => {
-        if (status && e.status !== status) return false;
-        if (openOnly && e.status !== 'open' && e.status !== 'confirmed') return false;
-        if (kind && e.kind !== kind) return false;
-        if (!kind && e.parent_id) return false;
-        return true;
-      });
-      if (filtered.length === 0) return 'no matching entries\n';
-      const lines = filtered
-        .slice()
-        .sort((a, b) => b.ts - a.ts)
-        .map(
-          (e) =>
-            `#${e.id} [${e.kind}] [${e.status}] ${e.topic} — ${e.title} (${repliesOf(entries, e.id).length} replies)`,
-        );
-      return `${lines.join('\n')}\n`;
-    },
-
-    async topics() {
-      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
-      return `${topicsOverview()}\n`;
-    },
-
-    async digest(opts = {}) {
-      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
-      const since = opts.since !== undefined ? parseSince(String(opts.since)) : 0;
-      const statusFilter = opts.status !== undefined ? checkStatus(opts.status) : null;
-      const onlyTopic = opts.topic !== undefined ? normalizeTopic(String(opts.topic)) : null;
-      const days = daysWindow(opts.days);
-      const groups = new Map();
-      for (const slug of activeSlugs()) {
-        if (onlyTopic && slug !== onlyTopic) continue;
-        const entries = readJsonl(topicFile(slug));
-        const roots = entries.filter((e) => !e.parent_id);
-        const picked = roots.filter((e) => e.ts >= since && (!statusFilter || e.status === statusFilter));
-        if (picked.length === 0) continue;
-        picked.sort((a, b) => {
-          const sa = a.status === 'confirmed' ? 0 : 1;
-          const sb = b.status === 'confirmed' ? 0 : 1;
-          if (sa !== sb) return sa - sb;
-          const ka = KIND_WEIGHT[a.kind] ?? 9;
-          const kb = KIND_WEIGHT[b.kind] ?? 9;
-          if (ka !== kb) return ka - kb;
-          const ra = repliesOf(entries, a.id).length;
-          const rb = repliesOf(entries, b.id).length;
-          if (ra !== rb) return rb - ra;
-          return b.ts - a.ts;
-        });
-        groups.set(slug, { entries, picked });
+      await ready();
+      const loc = findTopic(opts.topic);
+      if (!loc) throw new ForumError(`no topic '${String(opts.topic)}'`);
+      const entries = readJsonl(loc.file);
+      if (entries.length === 0) return `no entries on ${loc.slug} yet\n`;
+      const depth = depthLevels(opts.depth);
+      const lines = [`== ${loc.slug} ==`, ''];
+      for (const r of entries.filter((e) => !isReply(e))) {
+        lines.push(...renderEntry(entries, r, '', depth), '');
       }
-      if (groups.size === 0) {
-        return opts.since !== undefined ? `nothing new since ${opts.since}\n` : 'nothing on the board\n';
-      }
-      const now = Date.now();
-      const lines = [];
-      const telemetry = telemetryDb ? loadTelemetry(telemetryDb, days) : null;
-      for (const [slug, { entries, picked }] of groups) {
-        lines.push(`== ${slug} ==`);
-        if (slug.startsWith('tool:')) {
-          const tl = telemetryLine(telemetry, slug.slice(5));
-          if (tl) lines.push(`  ${tl}`);
-        }
-        for (const e of picked) {
-          const refs = threadHasRef(entries, e) ? ' →fix-logged' : '';
-          lines.push(
-            `  #${e.id} [${e.kind}] [${e.status}] ${repliesOf(entries, e.id).length} replies ${fmtAge(e.ts, now)}${refs} ${e.title}`,
-          );
-        }
-        const unresolved = picked.filter((e) => e.status === 'confirmed' && !threadHasRef(entries, e)).length;
-        if (unresolved > 0) lines.push(`  worklist: ${unresolved} confirmed without fix ref`);
-        lines.push('');
-      }
-      const questions = [];
-      for (const { entries } of groups.values()) questions.push(...openQuestions(entries));
-      if (questions.length > 0) {
-        lines.push('== open maintainer questions ==');
-        for (const e of questions) lines.push(`  #${e.id} ${e.title}`);
-      }
-      return `${lines.join('\n')}\n`;
+      return `${applyPaging(lines, opts, 'show').join('\n')}\n`;
     },
 
     async search(opts = {}) {
-      const q = requireString(opts.query, 'search: pass a query').toLowerCase();
-      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
-      const entries = loadAll(opts.all === true);
-      const statusPred = rootStatusPredicate(opts.status);
-      const byId = new Map(entries.map((e) => [e.id, e]));
-      const threadRootStatusOf = (e) => {
-        let cur = e;
-        const seen = new Set();
-        while (cur.parent_id && !seen.has(cur.id)) {
-          seen.add(cur.id);
-          const parent = byId.get(cur.parent_id);
-          if (!parent) break;
-          cur = parent;
-        }
-        return cur.status;
-      };
-      const hits = entries.filter((e) => {
-        if (statusPred && !statusPred(threadRootStatusOf(e))) return false;
-        return [e.title, e.body, e.topic, e.grounding?.excerpt]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase()
-          .includes(q);
+      const query = requireString(opts.query, 'search: pass a query');
+      const q = buildTopicQuery(opts.filter, opts.includeArchived === true);
+      await ready();
+      const data = await readIndex((db) => {
+        let sql = 'SELECT t.slug AS slug FROM topics t';
+        if (q.sql) sql += ` WHERE ${q.sql}`;
+        return {
+          rows: runAll(db, sql, q.params),
+          census: db.prepare('SELECT tag AS tag, COUNT(*) AS n FROM topic_tags GROUP BY tag').all(),
+        };
       });
-      if (hits.length === 0) return 'no matches\n';
-      const lines = hits.map(
-        (e) => `#${e.id} [${e.kind}] [${e.status}] ${e.topic} — ${e.title || e.body.slice(0, 60)}`,
-      );
+      const needle = query.toLowerCase();
+      const hits = [];
+      for (const r of data?.rows ?? []) {
+        for (const e of readJsonl(path.join(topicsDir(), `${r.slug}.jsonl`))) {
+          const hay = [e.title, e.body, e.slug, e.grounding?.excerpt].filter(Boolean).join(' ').toLowerCase();
+          if (hay.includes(needle)) hits.push(`#${e.id} ${e.slug} — ${e.title || previewText(e.body, 60)}`);
+        }
+      }
+      const lines = [headerLine('search', hits.length, q)];
+      lines.push(...zeroMatchWarnings(q.atoms, data?.census ?? []));
+      if (hits.length === 0) lines.push('no matches');
+      else lines.push(...hits);
       return `${lines.join('\n')}\n`;
     },
 
-    async exportTopic(opts = {}) {
-      const slug = normalizeTopic(requireString(opts.topic, 'export: pass a topic slug'));
-      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
-      const includeArchived = opts.all === true;
-      const hasActive = fs.existsSync(topicFile(slug));
-      const hasArchived = fs.existsSync(topicFile(slug, true));
-      if (!hasActive && !hasArchived) throw new ForumError(`no topic '${slug}'`);
-      const file = hasActive ? topicFile(slug) : topicFile(slug, true);
-      let entries = readJsonl(file);
-      if (includeArchived && hasArchived && hasActive)
-        entries = entries.concat(readJsonl(topicFile(slug, true)));
-      const statusFilter = opts.status !== undefined ? checkStatus(opts.status) : null;
-      if (statusFilter) entries = entries.filter((e) => e.status === statusFilter);
-      if (opts.open === true) entries = unresolvedThreadEntries(entries);
-      if (opts.json === true) return entries;
-      const lines = [
-        `# forum export: ${slug}${!hasActive ? ' (archived)' : ''}`,
-        `entries: ${entries.length}`,
-        '',
-      ];
-      for (const e of entries.filter((x) => !x.parent_id)) lines.push(...renderEntry(entries, e), '');
+    async digest(opts = {}) {
+      const q = buildTopicQuery(opts.filter, opts.includeArchived === true);
+      const sinceTs = opts.since !== undefined ? parseSince(String(opts.since)) : null;
+      const days = daysWindow(opts.days);
+      await ready();
+      const data = await readIndex((db) => {
+        let sql =
+          'SELECT t.id AS id, t.slug AS slug, t.title AS title, t.last_ts AS last_ts, t.reply_count AS reply_count FROM topics t';
+        const conds = [];
+        const params = { ...q.params };
+        if (q.sql) conds.push(`(${q.sql})`);
+        if (sinceTs !== null) {
+          conds.push('t.last_ts >= :sinceTs');
+          params.sinceTs = sinceTs;
+        }
+        if (conds.length > 0) sql += ` WHERE ${conds.join(' AND ')}`;
+        sql += ' ORDER BY t.last_ts DESC, t.reply_count DESC';
+        return {
+          rows: runAll(db, sql, params),
+          census: db.prepare('SELECT tag AS tag, COUNT(*) AS n FROM topic_tags GROUP BY tag').all(),
+          tagRows: db.prepare('SELECT topic_id AS topic_id, tag AS tag FROM topic_tags').all(),
+        };
+      });
+      const rows = data?.rows ?? [];
+      const tagsByTopic = new Map();
+      for (const r of data?.tagRows ?? []) {
+        if (!tagsByTopic.has(r.topic_id)) tagsByTopic.set(r.topic_id, []);
+        tagsByTopic.get(r.topic_id).push(r.tag);
+      }
+      const tele = telemetryDb ? loadTelemetry(telemetryDb, days) : null;
+      const extra = [];
+      if (opts.since !== undefined) extra.push(`since ${opts.since}`);
+      if (tele) extra.push(`days ${days}`);
+      const now = Date.now();
+      const lines = [headerLine('digest', rows.length, q, extra)];
+      lines.push(...zeroMatchWarnings(q.atoms, data?.census ?? []));
+      if (rows.length === 0) {
+        lines.push(opts.since !== undefined ? `nothing new since ${opts.since}` : 'nothing on the board');
+      } else {
+        for (const r of rows) {
+          const tags = tagsByTopic.get(r.id) ?? [];
+          lines.push(renderTopicRow(r, tags, now));
+          for (const t of tags) {
+            if (!t.startsWith('tool:')) continue;
+            const tl = telemetryLine(tele, t.slice(5));
+            if (tl) lines.push(`  ${tl}`);
+          }
+        }
+      }
       return `${lines.join('\n')}\n`;
     },
 
@@ -1031,15 +1471,59 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
         return `telemetry unavailable (no readable studio.db at ${telemetryDb ?? 'telemetry db not configured'})\n`;
       }
       if (rows.length === 0) return `no tool usage in the last ${days} day(s)\n`;
-      if (needsInit()) await enqueueMutation(() => withStoreLock(root, () => ensure()));
-      const slugs = new Set(activeSlugs());
+      const counts = await readIndex((db) =>
+        db.prepare('SELECT tag AS tag, COUNT(*) AS n FROM topic_tags GROUP BY tag').all(),
+      );
+      const byTag = new Map((counts ?? []).map((c) => [c.tag, Number(c.n)]));
       const lines = [telemetryHeader(days)];
       for (const r of rows) {
         const pct = r.calls > 0 ? ((r.errors / r.calls) * 100).toFixed(1) : '0.0';
-        const topic = `tool:${r.tool}`;
-        lines.push(statsRow(r, pct, topic, slugs));
+        const n = byTag.get(`tool:${r.tool}`);
+        lines.push(
+          `${r.tool.padEnd(20)}${String(r.calls).padStart(12)}${String(r.errors).padStart(8)}${pct.padStart(6)}%  ${
+            n ? `${n} topics` : '-'
+          }`,
+        );
       }
       return `${lines.join('\n')}\n`;
+    },
+
+    async tags() {
+      await ready();
+      const data = await readIndex((db) => ({
+        census: db
+          .prepare('SELECT tag AS tag, COUNT(*) AS n FROM topic_tags GROUP BY tag ORDER BY n DESC, tag ASC')
+          .all(),
+        groups: db
+          .prepare('SELECT group_name AS name, tag AS tag FROM tag_groups ORDER BY group_name, tag')
+          .all(),
+      }));
+      const census = data?.census ?? [];
+      const groups = data?.groups ?? [];
+      const lines = [];
+      lines.push(census.length > 0 ? `tags in use (${census.length}):` : 'no tags in use yet');
+      for (const c of census) lines.push(`  ${c.tag} × ${Number(c.n)}`);
+      const byGroup = new Map();
+      for (const g of groups) {
+        if (!byGroup.has(g.name)) byGroup.set(g.name, []);
+        byGroup.get(g.name).push(g.tag);
+      }
+      lines.push('');
+      lines.push(byGroup.size > 0 ? `exclusive groups (${byGroup.size}):` : 'no exclusive groups declared');
+      for (const [name, tags] of byGroup) lines.push(`  ${name}: ${tags.join(' | ')}`);
+      return `${lines.join('\n')}\n`;
+    },
+
+    async reindex() {
+      return enqueueMutation(() =>
+        withStoreLock(root, async () => {
+          await ensure();
+          const groups = readGroupsFromDb();
+          const stats = rebuildIndex({ groups });
+          await commitStore(root, `reindex forum index (${stats.topics} topics, ${stats.posts} posts)`);
+          return stats;
+        }),
+      );
     },
   };
   return store;
@@ -1048,425 +1532,300 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
 export async function runSelftest({ dir } = {}) {
   const ownsBase = !dir;
   const base = dir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'forum-selftest-'));
-  const legacyRoot = path.join(base, 'legacy');
+  const v1Root = path.join(base, 'v1seed');
   const freshRoot = path.join(base, 'fresh');
-  const teleDb = path.join(base, 'telemetry.db');
   const prevGit = process.env.FORUM_GIT;
-  const prevMaint = process.env.FORUM_MAINTAINER;
   const caught = (p) =>
     p.then(
       () => null,
       (e) => e,
     );
   const gitLog = (d) => runGit(d, ['log', '--oneline']);
-  const idsUnder = (...dirs) => {
+  const allIds = () => {
     const ids = [];
-    for (const d of dirs) {
-      if (!fs.existsSync(d)) continue;
-      for (const f of fs.readdirSync(d).filter((x) => x.endsWith('.jsonl'))) {
-        ids.push(...readJsonl(path.join(d, f)).map((e) => e.id));
-      }
+    for (const file of fs.readdirSync(path.join(freshRoot, 'topics')).filter((f) => f.endsWith('.jsonl'))) {
+      ids.push(...readJsonl(path.join(freshRoot, 'topics', file)).map((e) => e.id));
     }
     return ids;
   };
   try {
-    fs.mkdirSync(legacyRoot, { recursive: true });
+    fs.mkdirSync(path.join(v1Root, 'topics'), { recursive: true });
+    fs.writeFileSync(path.join(v1Root, 'seq'), '5');
     fs.writeFileSync(
-      path.join(legacyRoot, 'entries.jsonl'),
-      `${[
-        JSON.stringify({
-          id: 1,
-          topic: 'tool:grep',
-          kind: 'broken',
-          title: 'legacy1',
-          body: 'b',
-          author: 'a',
-          status: 'open',
-          ts: 1,
-        }),
-        JSON.stringify({
-          id: 2,
-          topic: 'misc',
-          kind: 'note',
-          title: 'legacy2',
-          body: 'b',
-          author: 'a',
-          status: 'open',
-          ts: 2,
-        }),
-      ].join('\n')}\n`,
+      path.join(v1Root, 'topics', 'foo.jsonl'),
+      `${JSON.stringify({
+        id: 1,
+        topic: 'foo',
+        kind: 'note',
+        title: 'legacy',
+        body: 'b',
+        author: 'a',
+        status: 'open',
+        ts: 1,
+      })}\n`,
     );
-    const legacy = createForumStore({ dir: legacyRoot });
-    await legacy.list({});
-    assert(fs.existsSync(path.join(legacyRoot, 'topics', 'tool:grep.jsonl')), 'legacy split into topic file');
-    assert(fs.existsSync(path.join(legacyRoot, 'entries.jsonl.migrated')), 'legacy file renamed');
-    const legacyGrep = await legacy.exportTopic({ topic: 'tool:grep', json: true });
-    const legacyMisc = await legacy.exportTopic({ topic: 'misc', json: true });
-    assert(legacyGrep.length === 1 && legacyMisc.length === 1, 'legacy entries loaded after migration');
+    const v1Store = createForumStore({ dir: v1Root });
+    await v1Store.topics();
     assert(
-      fs.readFileSync(path.join(legacyRoot, 'seq'), 'utf8').trim() === '3',
-      'seq initialized from legacy max',
+      fs.existsSync(path.join(base, 'v1seed-v1-archive', 'topics', 'foo.jsonl')),
+      'v1 store moved aside',
     );
-    assert(gitLog(legacyRoot).includes('migrate legacy entries.jsonl (2 entries)'), 'migration committed');
-    const legacyShow = await legacy.show({ topic: 'tool:grep' });
-    assert(legacyShow.includes('legacy1'), 'legacy entry renders');
-    fs.rmSync(legacyRoot, { recursive: true, force: true });
+    assert(!fs.existsSync(path.join(v1Root, 'topics', 'foo.jsonl')), 'live dir no longer holds the v1 topic');
+    assert(fs.existsSync(path.join(v1Root, 'meta.db')), 'fresh v2 meta.db initialized');
+    assert(
+      (await v1Store.post({ title: 'fresh start', body: 'b' })).id === 1,
+      'ids restart at 1 after v1 archive',
+    );
 
     const fresh = createForumStore({ dir: freshRoot });
-    const first = await fresh.post({
-      topic: 'tool:grep',
-      kind: 'broken',
-      title: 't1',
-      body: 'b1',
+    const p1 = await fresh.post({
+      title: 'Grep drops matches!',
+      body: 'call failed with X',
+      tags: ['Tool:Grep', 'maintainer'],
       excerpt: 'call failed: X',
-    });
-    assert(fs.existsSync(path.join(freshRoot, '.git')), 'store is a git repo');
-    assert(gitLog(freshRoot).includes('post #1 to tool:grep'), 'post committed');
-    assert(runGit(freshRoot, ['status', '--porcelain']).trim() === '', 'tree clean after post commit');
-    assert(
-      (await caught(
-        fresh.post({ topic: 'tool:workflow', kind: 'broken', title: 'ng', body: 'b' }),
-      )) instanceof ForumError,
-      'tool topic without excerpt must fail',
-    );
-    assert(
-      (await caught(
-        fresh.post({ topic: 'skill:pdca', kind: 'confusing', title: 'sk', body: 'b' }),
-      )) instanceof ForumError,
-      'skill topic without excerpt must fail',
-    );
-    const skillPost = await fresh.post({
-      topic: 'skill:pdca',
-      kind: 'confusing',
-      title: 'sk1',
-      body: 'b',
-      excerpt: 'SKILL.md step 2 says X',
-    });
-    await fresh.post({ topic: 'conventions', kind: 'note', title: 't2', body: 'b2' });
-
-    const conventionsBefore = await fresh.exportTopic({ topic: 'conventions', json: true });
-    const conventionsId = conventionsBefore[0].id;
-    const jobs = [];
-    for (let i = 0; i < 4; i++) {
-      jobs.push(
-        fresh.post({ topic: 'conventions', kind: 'note', title: `conc-${i}`, body: `concurrent body ${i}` }),
-      );
-    }
-    jobs.push(fresh.reply({ id: conventionsId, body: 'concurrent reply A' }));
-    jobs.push(fresh.reply({ id: conventionsId, body: 'concurrent reply B' }));
-    const results = await Promise.all(jobs);
-    const failedRuns = results.filter((r) => r instanceof ForumError);
-    assert(
-      failedRuns.length === 0,
-      `all concurrent mutations succeed (${failedRuns.map((r) => r.message).join('; ')})`,
-    );
-    const concEntries = await fresh.exportTopic({ topic: 'conventions', json: true });
-    const concIds = concEntries.map((e) => e.id);
-    const maxId = Math.max(...concIds);
-    const missing = [];
-    for (let i = conventionsId + 1; i <= maxId; i++) if (!concIds.includes(i)) missing.push(i);
-    assert(missing.length === 0, `no id gaps after concurrent mutations (missing: ${missing.join(',')})`);
-    assert(
-      concEntries.filter((e) => String(e.body).startsWith('concurrent ')).length === 6,
-      'all 6 concurrent entries persisted',
-    );
-    assert(
-      runGit(freshRoot, ['status', '--porcelain']).trim() === '',
-      'tree clean after concurrent mutations',
-    );
-    const repliesToRoot = concEntries.filter((e) => e.parent_id === conventionsId);
-    assert(repliesToRoot.length === 2, `both concurrent replies on the root (${repliesToRoot.length})`);
-    const nestedReply = await fresh.reply({
-      id: repliesToRoot[0].id,
-      body: 'nested reply verdict: persists',
-    });
-    assert(
-      (await fresh.exportTopic({ topic: 'conventions', json: true })).some(
-        (e) => e.id === nestedReply.id && e.parent_id === repliesToRoot[0].id,
-      ),
-      'reply to a reply persists',
-    );
-    assert(
-      gitLog(freshRoot).includes(`reply #${nestedReply.id} to #${repliesToRoot[0].id}`),
-      'nested reply committed',
-    );
-
-    await fresh.reply({ id: first.id, body: 'same happens for me', kind: 'works' });
-    const withRef = await fresh.reply({
-      id: first.id,
-      body: 'fixed on branch forum',
-      kind: 'proposal',
-      ref: 'abc1234',
-    });
-    assert(withRef.ref === 'abc1234', 'reply ref stored');
-    const grepEntries = await fresh.exportTopic({ topic: 'tool:grep', json: true });
-    assert(grepEntries.length === 3, `grep topic entry count ${grepEntries.length}`);
-    const allIds = idsUnder(path.join(freshRoot, 'topics'));
-    assert(new Set(allIds).size === allIds.length, 'ids globally unique across topic files');
-    const pdcaEntries = await fresh.exportTopic({ topic: 'skill:pdca', json: true });
-    assert(
-      pdcaEntries.find((e) => e.id === skillPost.id)?.grounding?.excerpt === 'SKILL.md step 2 says X',
-      'skill grounding stored',
-    );
-    const pdcaDigest = await fresh.digest({ topic: 'skill:pdca' });
-    assert(pdcaDigest.includes('sk1'), 'digest renders');
-    const grepDigest = await fresh.digest({ topic: 'tool:grep' });
-    assert(grepDigest.includes('fix-logged'), 'thread ref detected in digest');
-    assert(
-      (await caught(fresh.setStatus(first.id, 'confirmed'))) instanceof ForumError,
-      'status without maintainer must fail',
-    );
-    assert(
-      (await caught(fresh.setStatus(first.id, 'confirmed', {}))) instanceof ForumError,
-      'status with empty opts must fail',
-    );
-    process.env.FORUM_MAINTAINER = '1';
-    assert(
-      (await caught(fresh.setStatus(first.id, 'confirmed'))) instanceof ForumError,
-      'status must stay gated even with maintainer env set',
-    );
-    delete process.env.FORUM_MAINTAINER;
-    await fresh.setStatus(first.id, 'confirmed', { maintainer: true });
-    assert(gitLog(freshRoot).includes(`status #${first.id} -> confirmed`), 'status committed');
-    assert(
-      (await caught(fresh.archiveTopic('conventions'))) instanceof ForumError,
-      'archive without maintainer must fail',
-    );
-    await fresh.setStatus(skillPost.id, 'addressed', { maintainer: true });
-    const openPdca = await fresh.exportTopic({ topic: 'skill:pdca', json: true, open: true });
-    assert(
-      Array.isArray(openPdca) && openPdca.length === 0,
-      'export --open drops addressed root with its replies',
-    );
-    const openGrep = await fresh.exportTopic({ topic: 'tool:grep', json: true, open: true });
-    assert(
-      Array.isArray(openGrep) && openGrep.length === 3,
-      'export --open keeps confirmed root with full subtree',
-    );
-    assert(
-      openGrep.some((e) => e.id === first.id) &&
-        openGrep.every((e) => e.parent_id === undefined || e.parent_id === first.id),
-      'export --open threads are self-contained',
-    );
-    const openList = await fresh.list({ open: true });
-    assert(openList.includes('t1') && !openList.includes('sk1'), 'list --open shows unresolved roots only');
-    const overview1 = await fresh.topics();
-    const grepRow = overview1.match(/^tool:grep\s+(\d+)\s+(\d+)/m);
-    assert(
-      grepRow && grepRow[1] === '1' && grepRow[2] === '3',
-      'topics overview counts unresolved roots only',
-    );
-    assert(overview1.includes('tool:forum'), 'seeded tool topic listed');
-    assert(overview1.includes('skill:pdca'), 'seeded skill topic listed');
-    await fresh.digest({});
-    await fresh.digest({ since: '7d' });
-
-    {
-      const db = new DatabaseSync(teleDb);
-      db.exec(
-        'CREATE TABLE tool_usage (tool_name TEXT, day TEXT, calls INTEGER, errors INTEGER, PRIMARY KEY (tool_name, day))',
-      );
-      db.prepare("INSERT INTO tool_usage VALUES ('grep', date('now'), 10, 2)").run();
-      db.prepare("INSERT INTO tool_usage VALUES ('grep', date('now', '-21 days'), 5, 1)").run();
-      db.close();
-    }
-    const tele = createForumStore({ dir: freshRoot, telemetryDb: teleDb });
-    const digestOut = await tele.digest({ topic: 'tool:grep' });
-    assert(
-      digestOut.includes('telemetry: 10 calls, 2 errors (20%)'),
-      'digest joins telemetry over the default 7d window',
-    );
-    const digestDaysOut = await tele.digest({ topic: 'tool:grep', days: '30' });
-    assert(
-      digestDaysOut.includes('telemetry: 15 calls, 3 errors (20%)'),
-      'digest days param widens the telemetry window',
-    );
-
-    process.env.FORUM_GIT = '0';
-    await fresh.post({ topic: 'gitoff', kind: 'note', title: 'g1', body: 'b' });
-    if (prevGit === undefined) delete process.env.FORUM_GIT;
-    else process.env.FORUM_GIT = prevGit;
-    assert(!gitLog(freshRoot).includes('gitoff'), 'FORUM_GIT=0 skips commits');
-
-    await fresh.archiveTopic('conventions', { maintainer: true });
-    assert(
-      !fs.existsSync(path.join(freshRoot, 'topics', 'conventions.jsonl')) &&
-        fs.existsSync(path.join(freshRoot, 'archive', 'conventions.jsonl')),
-      'archive moved file',
-    );
-    assert(gitLog(freshRoot).includes('archive conventions'), 'archive committed');
-    assert(runGit(freshRoot, ['status', '--porcelain']).trim() === '', 'tree clean at end');
-    const overview = await fresh.topics();
-    assert(!/^conventions\s/m.test(overview), 'archived topic out of overview rows');
-    assert(overview.includes('archived: conventions'), 'archived topics summarized in footer');
-    const archivedShow = await fresh.show({ topic: 'conventions' });
-    assert(
-      archivedShow.includes('(archived)') && archivedShow.includes('t2'),
-      'archived topic still renders',
-    );
-    assert((await fresh.search({ query: 't2' })).includes('no matches'), 'search active excludes archived');
-    const allExport = await fresh.exportTopic({ topic: 'conventions', json: true, all: true });
-    assert(allExport.length === 8, 'archived topic reachable via export');
-
-    const runRoot = await fresh.startRun({
-      title: 'upgrade job',
-      body: JSON.stringify({ name: 'upgrade' }),
-      authorInfo: { role: 'engine', session: 'main-session' },
-    });
-    assert(runRoot.run === runRoot.id && runRoot.kind === 'plan', 'run root carries run field and plan kind');
-    assert(runRoot.topic === `run-${runRoot.id}`, 'run root topic is its slug');
-    const roster = await fresh.runPost({
-      run: runRoot.id,
-      kind: 'roster',
-      body: 'node build',
-      authorInfo: { role: 'engine', node: 'build', item: 'a', model: 'm1' },
-    });
-    const promptEntry = await fresh.runPost({
-      run: runRoot.id,
-      kind: 'prompt',
-      body: 'do the thing',
-      authorInfo: { role: 'child', node: 'build', session: 'child-1' },
-    });
-    const note = await fresh.runPost({
-      run: runRoot.id,
-      kind: 'question',
-      body: 'which port?',
-      replyTo: promptEntry.id,
-      authorInfo: { role: 'child', node: 'build' },
-    });
-    const resultEntry = await fresh.runPost({ run: runRoot.id, kind: 'result', body: 'all green' });
-    const summaryEntry = await fresh.runPost({ run: runRoot.id, kind: 'summary', body: 'done' });
-    assert(
-      note.parent_id === promptEntry.id && note.run === runRoot.id,
-      'run note replies within its thread',
-    );
-    assert(
-      resultEntry.kind === 'result' && summaryEntry.kind === 'summary',
-      'engine kinds stored on run posts',
-    );
-    assert(
-      roster.author_info.role === 'engine' && promptEntry.author_info.role === 'child',
-      'author_info stored on run posts',
-    );
-    const thread = await fresh.runThread(runRoot.id);
-    assert(thread.entries.length === 6 && thread.archived === false, 'run thread flat read');
-    const runShow0 = await fresh.show({ id: runRoot.id });
-    assert(
-      runShow0.includes('upgrade job') &&
-        runShow0.includes('role: engine') &&
-        runShow0.includes('which port?'),
-      'show {id} without depth renders the full subtree (additive store default)',
-    );
-    const runShow1 = await fresh.show({ id: runRoot.id, depth: 1 });
-    assert(
-      runShow1.includes('node build') && !runShow1.includes('which port?'),
-      'show {id, depth:1} renders run children but not grandchildren',
-    );
-    const runShow = await fresh.show({ id: runRoot.id, depth: 2 });
-    assert(
-      runShow.includes('node build') && runShow.includes('which port?') && runShow.includes('all green'),
-      'show {id, depth} renders the run neighborhood across levels',
-    );
-
-    const runToken = 'RUNTOKEN-xyzzy';
-    await fresh.runPost({ run: runRoot.id, kind: 'fyi', body: `secret ${runToken} body` });
-    assert(!(await fresh.list({})).includes(runToken), 'run entries invisible to list');
-    assert(!(await fresh.topics()).includes(runToken), 'run entries invisible to topics');
-    assert(!(await fresh.digest({})).includes(runToken), 'run entries invisible to digest');
-    assert(!(await fresh.search({ query: runToken })).includes(runToken), 'run entries invisible to search');
-    assert(
-      !(await fresh.search({ query: runToken, all: true })).includes(runToken),
-      'run entries invisible to search --all',
-    );
-
-    const otherRun = await fresh.startRun({ title: 'second run', body: 'b' });
-    await fresh.archiveRun(runRoot.id);
-    assert(
-      !fs.existsSync(path.join(freshRoot, 'runs', `run-${runRoot.id}.jsonl`)) &&
-        fs.existsSync(path.join(freshRoot, 'runs', 'archive', `run-${runRoot.id}.jsonl`)),
-      'run archive moved the file',
-    );
-    const archivedThread = await fresh.runThread(runRoot.id);
-    assert(
-      archivedThread.archived === true && archivedThread.entries.length === 7,
-      'archived run still readable',
-    );
-    assert(gitLog(freshRoot).includes(`archive run run-${runRoot.id}`), 'run archive committed');
-    assert(otherRun.id > runRoot.id, 'run ids come from the global sequence');
-
-    const afterArchive = await fresh.post({ topic: 'postruns', kind: 'note', title: 'after', body: 'b' });
-    const allDirs = [
-      path.join(freshRoot, 'topics'),
-      path.join(freshRoot, 'archive'),
-      path.join(freshRoot, 'runs'),
-      path.join(freshRoot, 'runs', 'archive'),
-    ];
-    const universe = idsUnder(...allDirs);
-    assert(
-      new Set(universe).size === universe.length,
-      'ids unique across topics + archive + runs + runs/archive',
-    );
-    const maxAll = Math.max(...universe);
-    const gapIds = [];
-    for (let i = 1; i <= maxAll; i++) if (!universe.includes(i)) gapIds.push(i);
-    assert(gapIds.length === 0, `no id gaps across namespaces (missing: ${gapIds.join(',')})`);
-    assert(afterArchive.id === maxAll, 'global sequence counts runs');
-    const seqValue = Number.parseInt(fs.readFileSync(path.join(freshRoot, 'seq'), 'utf8').trim(), 10);
-    assert(seqValue === maxAll, 'seq file tracks the global max');
-
-    const big = 'x'.repeat(BODY_LIMIT + 4321);
-    const truncated = await fresh.post({
-      topic: 'bigpost',
-      kind: 'note',
-      title: 'big',
-      body: big,
-      truncatePointer: '/tmp/forum-full-body.txt',
-    });
-    assert(truncated.body.length < big.length, 'oversized body truncated');
-    assert(
-      truncated.body.endsWith('… [truncated — full text: /tmp/forum-full-body.txt]'),
-      'truncation names the pointer',
-    );
-    const small = await fresh.post({ topic: 'bigpost', kind: 'note', title: 'small', body: 'tiny' });
-    assert(small.body === 'tiny', 'small bodies untouched');
-
-    assert(
-      (await caught(fresh.post({ topic: 'bad', kind: 'nope', title: 'x', body: 'b' }))) instanceof ForumError,
-      'invalid kind rejected',
-    );
-    assert(
-      (await caught(fresh.setStatus(1, 'nope', { maintainer: true }))) instanceof ForumError,
-      'invalid status rejected',
-    );
-    assert(
-      (await caught(
-        fresh.post({ topic: 'ok', kind: 'note', title: 'x', body: 'b', authorInfo: { role: 'root' } }),
-      )) instanceof ForumError,
-      'invalid author_info role rejected',
-    );
-    const infoPost = await fresh.post({
-      topic: 'ok',
-      kind: 'note',
-      title: 'with info',
-      body: 'b',
       author: 'main session',
       authorInfo: { role: 'main', session: 's1' },
     });
+    assert(p1.id === 1 && p1.slug === '1-grep-drops-matches', 'post gets id and derived slug');
     assert(
-      infoPost.author_info.role === 'main' &&
-        infoPost.author_info.session === 's1' &&
-        infoPost.author_info.node === undefined,
-      'author_info keeps only supplied keys',
+      fs.existsSync(path.join(freshRoot, 'topics', '1-grep-drops-matches.jsonl')),
+      'one jsonl file per topic',
+    );
+    assert(
+      p1.parent_id === null && p1.tags.join() === 'tool:grep,maintainer' && p1.author_info?.role === 'main',
+      'root line carries the v2 schema',
+    );
+    assert(
+      p1.kind === undefined && p1.status === undefined && p1.topic === undefined,
+      'v1 kind/status/topic fields are gone',
+    );
+    assert(
+      (await caught(fresh.post({ title: 'ng', body: 'b', tags: ['tool:x'] }))) instanceof ForumError,
+      'tool: tag without grounding rejected',
+    );
+    assert(
+      (await caught(fresh.post({ title: 'ng', body: 'b', tags: ['Bad Tag!'] }))) instanceof ForumError,
+      'invalid tag syntax rejected',
+    );
+    const r1 = await fresh.reply({ id: p1.id, body: 'repro on 26.9' });
+    assert(
+      r1.title === '' && r1.parent_id === p1.id && r1.tags === undefined,
+      'reply carries no tags and empty title',
+    );
+    assert(
+      (await caught(fresh.reply({ id: p1.id, body: 'b', tags: ['x'] }))) instanceof ForumError,
+      'tags on replies rejected',
+    );
+    const r2 = await fresh.reply({ id: r1.id, body: 'nested verdict', ref: 'abc1234' });
+    assert(r2.parent_id === r1.id, 'reply to a reply nests');
+    const shown = await fresh.show({ topic: p1.id });
+    assert(
+      shown.includes('nested verdict') &&
+        shown.includes('tags: tool:grep, maintainer') &&
+        shown.includes('cite: call failed: X') &&
+        shown.includes('ref: abc1234'),
+      'show renders tags, grounding, ref',
     );
 
-    fs.rmSync(freshRoot, { recursive: true, force: true });
+    const declared = await fresh.group({
+      group: 'status',
+      tags: ['open', 'confirmed', 'wip', 'done', 'wontfix'],
+    });
+    assert(declared.tags.length === 5, 'group declared with members');
+    await fresh.tag({ topic: p1.id, tags: ['open'] });
+    const swapped = await fresh.tag({ topic: p1.id, tags: ['done'] });
+    assert(
+      swapped.tags.includes('done') && !swapped.tags.includes('open') && swapped.removed.join() === 'open',
+      'group exclusivity swaps siblings in one op',
+    );
+    assert(
+      (await caught(fresh.post({ title: 'ng', body: 'b', tags: ['open', 'done'] }))) instanceof ForumError,
+      'post with two same-group tags rejected',
+    );
+    const mixed = await fresh.post({ title: 'mixed free tags', body: 'b', tags: ['open', 'other'] });
+    assert(mixed.tags.length === 2, 'free tags coexist without a group');
+    assert(
+      (await caught(fresh.group({ group: 'status2', tags: ['open', 'other'] }))) instanceof ForumError,
+      'declare over violated topics fails loud',
+    );
+    assert(!(await fresh.tags()).includes('status2:'), 'failed declare left no group behind');
+    await fresh.untag({ topic: mixed.id, tags: ['other'] });
+    await fresh.group({ group: 'status2', tags: ['open', 'other'] });
+    const extended = await fresh.group({ group: 'status', tags: ['parked'] });
+    assert(extended.tags.includes('parked') && extended.tags.length === 6, 'group extended');
+    const dissolved = await fresh.group({ group: 'status2', dissolve: true });
+    assert(dissolved.dissolved === true, 'group dissolved');
+    const both = await fresh.tag({ topic: mixed.id, tags: ['other'] });
+    assert(both.tags.includes('open') && both.tags.includes('other'), 'dissolved group no longer exclusive');
+    assert(
+      (await caught(fresh.untag({ topic: mixed.id, tags: ['nosuch'] }))) instanceof ForumError,
+      'untag of an absent tag rejected',
+    );
+
+    await fresh.post({
+      title: 'wf friction',
+      body: 'a',
+      tags: ['tool:workflow', 'maintainer'],
+      excerpt: 'x',
+    });
+    await fresh.post({
+      title: 'ff done',
+      body: 'b',
+      tags: ['tool:forum', 'maintainer', 'done'],
+      excerpt: 'x',
+    });
+    await fresh.post({ title: 'ff open', body: 'c', tags: ['tool:forum'], excerpt: 'c' });
+    const userFilter = "('tool:workflow' OR 'tool:forum') AND 'maintainer' AND NOT ('done' OR 'wip')";
+    const filtered = await fresh.topics({ filter: userFilter });
+    assert(
+      filtered.includes('wf friction') && !filtered.includes('ff done') && !filtered.includes('ff open'),
+      'user example filter matches exactly the right topics',
+    );
+    assert(
+      filtered.includes(userFilter) && filtered.includes('archived excluded'),
+      'filter echoed in the header',
+    );
+    const warned = await fresh.topics({ filter: "'tool:lforum' OR 'tool:workflow'" });
+    assert(
+      warned.includes("warn: atom 'tool:lforum' matches 0 topics - closest: tool:forum"),
+      'zero-match atom warns with closest hint',
+    );
+    assert(
+      (await caught(fresh.topics({ filter: "('foo'" }))) instanceof ForumError,
+      'unbalanced filter is a hard error',
+    );
+    assert(
+      (await caught(fresh.topics({ filter: 'foo bar' }))) instanceof ForumError,
+      'juxtaposed atoms are a parse error',
+    );
+    const ci = await fresh.topics({ filter: "('Tool:Workflow' or 'MAINTAINER') and not ('DONE' or 'wip')" });
+    assert(ci.includes('wf friction') && !ci.includes('ff done'), 'operators and atoms are case-insensitive');
+    await fresh.post({ title: 'archived thing', body: 'z', tags: ['archived'] });
+    assert(!(await fresh.topics()).includes('archived thing'), 'archived topics hidden by default');
+    assert(
+      (await fresh.topics({ includeArchived: true })).includes('archived thing'),
+      'includeArchived surfaces archived',
+    );
+    assert(
+      (await fresh.topics({ filter: 'archived' })).includes('archived thing'),
+      'explicit archived mention wins',
+    );
+
+    const dbPath = path.join(freshRoot, 'meta.db');
+    {
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      const t = db.prepare('SELECT entry_count, reply_count, last_ts FROM topics WHERE id = ?').get(p1.id);
+      assert(t.entry_count === 3 && t.reply_count === 2, 'sqlite index syncs entry and reply counts');
+      const tagCount = db.prepare('SELECT COUNT(*) AS c FROM topic_tags WHERE topic_id = ?').get(p1.id);
+      assert(tagCount.c === 3, 'sqlite index syncs tags');
+      const postCount = db.prepare('SELECT COUNT(*) AS c FROM posts WHERE topic_id = ?').get(p1.id);
+      assert(postCount.c === 3, 'sqlite index syncs posts');
+      db.close();
+    }
+    fs.rmSync(dbPath);
+    const rebooted = createForumStore({ dir: freshRoot });
+    const rebuilt = await rebooted.topics();
+    assert(
+      rebuilt.includes('wf friction') && rebuilt.includes('Grep drops matches'),
+      'boot rebuilds the index from files',
+    );
+    assert(!(await rebooted.tags()).includes('status:'), 'lost db loses group declarations');
+    await rebooted.group({ group: 'status', tags: ['open', 'done'] });
+    {
+      const db = new DatabaseSync(dbPath);
+      db.prepare("UPDATE meta SET value = '999' WHERE key = 'schema_version'").run();
+      db.close();
+    }
+    const migrated = createForumStore({ dir: freshRoot });
+    await migrated.topics();
+    assert((await migrated.tags()).includes('status:'), 'version-mismatch rebuild preserves groups');
+    {
+      const db = new DatabaseSync(dbPath);
+      db.prepare("DELETE FROM topic_tags WHERE tag = 'maintainer'").run();
+      db.close();
+    }
+    const reindexed = await migrated.reindex();
+    assert(reindexed.topics > 0 && reindexed.groups === 1, 'reindex rebuilds rows and reports counts');
+    assert(
+      (await migrated.tags()).includes('maintainer') && (await migrated.tags()).includes('status:'),
+      'reindex restores drifted rows and keeps groups',
+    );
+
+    const jobs = [];
+    for (let i = 0; i < 4; i++) {
+      jobs.push(migrated.post({ title: `conc ${i}`, body: `concurrent body ${i}`, tags: ['conc'] }));
+    }
+    jobs.push(migrated.reply({ id: p1.id, body: 'concurrent reply A' }));
+    jobs.push(migrated.reply({ id: p1.id, body: 'concurrent reply B' }));
+    jobs.push(migrated.tag({ topic: p1.id, tags: ['urgent'] }));
+    jobs.push(migrated.group({ group: 'priority', tags: ['urgent', 'low'] }));
+    const settled = await Promise.all(
+      jobs.map((j) =>
+        j.then(
+          () => null,
+          (e) => e,
+        ),
+      ),
+    );
+    assert(
+      settled.every((e) => e === null),
+      `concurrent mutations all succeed (${settled
+        .filter(Boolean)
+        .map((e) => e.message)
+        .join('; ')})`,
+    );
+    const ids = allIds();
+    const maxId = Math.max(...ids);
+    const gaps = [];
+    for (let i = 1; i <= maxId; i++) if (!ids.includes(i)) gaps.push(i);
+    assert(gaps.length === 0, `no id gaps under concurrency (missing: ${gaps.join(',')})`);
+    assert(new Set(ids).size === ids.length, 'ids unique across topic files');
+    assert(
+      Number.parseInt(fs.readFileSync(path.join(freshRoot, 'seq'), 'utf8').trim(), 10) === maxId,
+      'seq tracks the global max',
+    );
+    assert(runGit(freshRoot, ['status', '--porcelain']).trim() === '', 'git tree clean after mutations');
+
+    const big = 'x'.repeat(BODY_LIMIT + 4321);
+    const truncated = await migrated.post({
+      title: 'big body',
+      body: big,
+      truncatePointer: '/tmp/forum-full-body.txt',
+      tags: ['conc'],
+    });
+    assert(
+      truncated.body.length < big.length &&
+        truncated.body.endsWith('… [truncated — full text: /tmp/forum-full-body.txt]'),
+      'body cap truncates with pointer',
+    );
+    const surrogate = await migrated.post({
+      title: 'surrogate',
+      body: `${'x'.repeat(BODY_LIMIT - 1)}😀`,
+      truncatePointer: 'p',
+      tags: ['conc'],
+    });
+    assert(
+      !/[\uD800-\uDFFF]/.test(surrogate.body.split('\n… [truncated')[0]),
+      'truncation never splits a surrogate pair',
+    );
+
+    process.env.FORUM_GIT = '0';
+    const gitless = await migrated.post({ title: 'gitoff', body: 'b', tags: ['conc'] });
+    if (prevGit === undefined) delete process.env.FORUM_GIT;
+    else process.env.FORUM_GIT = prevGit;
+    assert(!gitLog(freshRoot).includes('gitoff') && gitless.id > 0, 'FORUM_GIT=0 skips commits');
+    assert(gitLog(freshRoot).includes('post #1:'), 'mutations are git-committed');
   } finally {
-    for (const d of [legacyRoot, freshRoot]) fs.rmSync(d, { recursive: true, force: true });
+    for (const d of [v1Root, freshRoot, path.join(base, 'v1seed-v1-archive')]) {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
     if (ownsBase) fs.rmSync(base, { recursive: true, force: true });
     if (prevGit === undefined) delete process.env.FORUM_GIT;
     else process.env.FORUM_GIT = prevGit;
-    if (prevMaint === undefined) delete process.env.FORUM_MAINTAINER;
-    else process.env.FORUM_MAINTAINER = prevMaint;
   }
   process.stdout.write('SELFTEST PASS\n');
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(`SELFTEST FAIL: ${msg}`);
 }

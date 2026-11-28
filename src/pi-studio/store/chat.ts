@@ -4,8 +4,12 @@ import type { WorkspaceTabDef } from '@sf/types/layout';
 import { readUiValue, removeUiValue, uiEpoch, writeUiValue } from '@sf/uiState';
 import { collectAllTabs, firstTile } from '@sf/workspace/tree';
 import { reactive, ref, watch } from 'vue';
+import { api } from '../api';
+import { scheduleRefresh as scheduleForumRefresh } from '../forum';
 import type { ModelCatalogView, ModelInfo } from '../modelInfo';
 import { loadPeakHours, type PeakHourEntry } from '../peakHours';
+
+export { api };
 
 export interface ToolCallView {
   id: string;
@@ -179,6 +183,8 @@ const MODEL_CATALOG_TAB_ID = 'model-catalog';
 const MODEL_CATALOG_CONTENT = 'model-catalog';
 const PEAK_HOURS_TAB_ID = 'peak-hours';
 const PEAK_HOURS_CONTENT = 'peak-hours';
+const FORUM_TAB_ID = 'forum-view';
+const FORUM_CONTENT = 'forum';
 
 interface ChatState {
   sessions: ChatSession[];
@@ -663,23 +669,6 @@ export const CHAT_DROP_TYPE = 'application/x-sf-chat-session';
 
 const NEW_CHAT_CWD = '/workspace/sf';
 
-class ConnectivityError extends TypeError {}
-
-export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    try {
-      const j = await res.json();
-      if (j?.error) msg = j.error;
-    } catch {
-      throw new ConnectivityError(msg);
-    }
-    throw new Error(msg);
-  }
-  return res.json() as Promise<T>;
-}
-
 interface SessionInfo {
   file: string;
   id: string | null;
@@ -957,6 +946,26 @@ function openPeakHours(placement?: Placement) {
     icon: '🕒',
     content: PEAK_HOURS_CONTENT,
     props: {},
+  });
+}
+
+export function openForumTopic(topic: string, entryId?: number, placement?: Placement) {
+  const props: { topic: string; entryId?: number } = { topic };
+  if (typeof entryId === 'number' && Number.isFinite(entryId)) props.entryId = entryId;
+  if (!ws) return;
+  const existing = ws.findTabGlobal(FORUM_TAB_ID);
+  if (existing) {
+    const def = ws.tabDefs[FORUM_TAB_ID];
+    if (def) def.props = props;
+    ws.ops.activateTab(existing.id, FORUM_TAB_ID);
+    return;
+  }
+  openTabPlaced(placement, {
+    id: FORUM_TAB_ID,
+    label: 'Forum',
+    icon: 'forum',
+    content: FORUM_CONTENT,
+    props,
   });
 }
 
@@ -1481,6 +1490,10 @@ function handleEvent(ev: any) {
     }
     case 'job_event': {
       scheduleJobsRefresh();
+      break;
+    }
+    case 'forum_changed': {
+      scheduleForumRefresh();
       break;
     }
     case 'queue_update': {
@@ -3016,6 +3029,7 @@ export const store = {
   openJobs,
   openModelCatalog,
   openPeakHours,
+  openForumTopic,
   refreshPeakHours,
   requestModelDetail,
   applyModelDefault,

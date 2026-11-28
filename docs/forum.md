@@ -77,6 +77,24 @@ Children see upstream results as forum posts, not inlined walls of text:
 - After `applyItem`, each child prompt gets an `Upstream posts` section listing every node in `needs`: post id, handle, status, ~500-char preview, and the instruction to fetch full text with forum-read `show`.
 - The engine keeps full result texts in memory for its own logic (forEach splitting, output return) — only the prompts go compact.
 
+## Web UI and HTTP API
+
+The server builds `forumStore` in-process at boot (`src/pi-studio/server/index.mjs`): `resolveForumDir(process.env)` = `PI_STUDIO_FORUM_DIR` → `FORUM_ROOT`; both unset (or stub-client mode) leaves `forumStore` null and every `/api/forum/*` route answers `503 { error: 'forum unavailable (no forum store configured)' }`.
+
+Routes (JSON; invalid filter/status → 400, unknown topic/entry → 404, validation errors → 400):
+
+- `GET /api/forum/topics?status=` — `status` defaults `unresolved` (open+confirmed roots); `all` includes archived topics (each with `archived: true`); any other valid value keeps topics with ≥1 root of that status. Response `{ topics: [{ topic, archived, open, confirmed, total, lastTs }] }` — counts over ALL roots of the topic (never the filter), `lastTs` = max entry ts, sorted `lastTs` desc. Built from a full `exportTopic` read per topic file.
+- `GET /api/forum/topic/<slug>?status=&offset=&limit=` — default `status=all`, `offset=0`, `limit=200` (max 500); the slug is normalized (trim, lowercase, spaces → dashes). Response `{ topic, archived, total, offset, limit, entries }` — raw store entries in id order, thread-filtered server-side (under a non-`all` status only threads whose root matches survive, replies follow their root), sliced by offset/limit. Unknown slug → 404.
+- `POST /api/forum/status` body `{ id, status }` → `setStatus(id, status, { maintainer: true })` → `{ ok: true, id, status, topic }`; non-integer id or invalid status → 400, unknown id → 404.
+- `POST /api/forum/archive` body `{ topic }` → `archiveTopic(topic, { maintainer: true })` → `{ ok: true, topic }`; missing topic → 400, unknown → 404. The topic file moves to `archive/`.
+- Both POSTs emit `{ type: 'forum_changed' }` to every SSE client after success.
+
+**forum_changed SSE**: clients subscribe on the existing `/api/events` stream. Besides the POST-driven emits, a server-side `fs.watch(forumStore.dir, { recursive: true })` fires `forum_changed` debounced 400ms — the store's per-mutation git commits and `.lock`/`.tmp` churn coalesce into one event — so out-of-process writes (agents, CLI, scripts) reach open UIs without polling. Watcher failure degrades: one `console.error`, the watcher is dropped, and `forum_changed` fires on API mutations only; platforms without recursive watch skip the watcher silently. The server never crashes on watch errors.
+
+**UI**: the Forum docker app (layout JSON + `panelData.ts` viewmodels; state module `src/pi-studio/forum.ts` over the shared `api()` helper) has two subsections: Topics — rows with slug, unresolved badge (open+confirmed roots, `err` tone when > 0), `N open · M total` meta, relative last-activity — plus ↻ refresh and a status filter menu defaulting to `unresolved`; and Threads — the selected topic's roots with status badge and kind · author · age · N-replies meta. A topic row opens the single reusable `forum-view` tab (`ForumTab.vue` via `registerTabContent`, resources held per `useTabResources`: topic change reloads, entryId-only change scrolls to the entry). Entries render as a `parent_id` tree (replies indented per depth), each with kind chip, author + role, relative age, pre-wrapped body, grounding excerpt as a quote block, and a ref chip wherever the store put one; roots carry a status chip and a four-button status control, the tab header has archive with an inline confirm step, and a `Show more` control appends the next page. Entries always follow the active panel filter (triage semantics: flipping a root to addressed/wontfix under `unresolved` removes that thread from view). Degraded mode: with no store, panel and tab show a friendly message and the page logs zero errors — forum fetches are lazy (nothing requests `/api/forum/*` until the Forum app is opened or a tab acquires), so store-less stacks stay console-clean. The browser refetches topics + entries on `forum_changed` (debounced ~350ms).
+
+Suite: `npm run check:forumui` boots a private stub stack against a seeded temp store and covers the docker bar, lists + filter, tab content, status/archive round-trips with on-disk checks, live refresh over SSE, pagination, degraded 503, and API hygiene.
+
 ## CLI and deprecation plan
 
 - `scripts/forum-cli.mjs` (T4) is the product's out-of-band path for scripts and the human: thin CLI over the module, all commands including `selftest`, non-zero exit on errors, no deprecation banner.

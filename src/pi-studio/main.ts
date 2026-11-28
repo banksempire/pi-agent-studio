@@ -5,6 +5,7 @@ import './styles/app.css';
 import { registerStatusComponent, registerTabContent } from '@sf/registry';
 import BackendStatus from './components/BackendStatus.vue';
 import ChatWindow from './components/ChatWindow.vue';
+import ForumTab from './components/ForumTab.vue';
 import JobsTab from './components/JobsTab.vue';
 import ModelCatalog from './components/ModelCatalog.vue';
 import PeakHoursTab from './components/PeakHoursTab.vue';
@@ -17,6 +18,7 @@ registerTabContent('chat-window', ChatWindow);
 registerTabContent('jobs', JobsTab);
 registerTabContent('model-catalog', ModelCatalog);
 registerTabContent('peak-hours', PeakHoursTab);
+registerTabContent('forum', ForumTab);
 
 registerStatusComponent('backend-status', BackendStatus);
 

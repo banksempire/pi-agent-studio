@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
-import { createForumStore, resolveForumDir } from '../../pi-nest/src/forum-store.mjs';
+import { createForumStore, ForumError, resolveForumDir, STATUSES } from '../../pi-nest/src/forum-store.mjs';
 import { SlotGovernor } from '../../pi-nest/src/governor.mjs';
 import { openJournal } from '../../pi-nest/src/journal.mjs';
 import { createLocalClient } from '../../pi-nest/src/local-client.mjs';
@@ -56,6 +56,7 @@ configureSessionPaths({ sessionsRoot: SESSIONS_ROOT, newChatCwd: NEW_CHAT_CWD })
 let registry = null;
 let journal = null;
 let subagents = null;
+let forumStore = null;
 let client;
 if (process.env.PI_STUDIO_CLIENT_MODULE) {
   const mod = await import(pathToFileURL(process.env.PI_STUDIO_CLIENT_MODULE).href);
@@ -69,7 +70,7 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
   const schedulerLimits = journal.loadSchedulerConfig();
   const governor = new SlotGovernor(schedulerLimits);
   const forumDir = resolveForumDir(process.env);
-  const forumStore = forumDir ? createForumStore({ dir: forumDir, telemetryDb: DB_PATH }) : null;
+  forumStore = forumDir ? createForumStore({ dir: forumDir, telemetryDb: DB_PATH }) : null;
   subagents = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => registry.liveSession(id),
@@ -1315,6 +1316,93 @@ function readBody(req) {
   });
 }
 
+function forumSlugOf(raw) {
+  let slug = raw;
+  try {
+    slug = decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+  return slug.trim().toLowerCase().replace(/\s+/g, '-');
+}
+
+function forumRootPredicate(status) {
+  if (status === 'all') return null;
+  if (status === 'unresolved') return (s) => s === 'open' || s === 'confirmed';
+  return (s) => s === status;
+}
+
+function forumFilterValid(status) {
+  return status === 'all' || status === 'unresolved' || STATUSES.includes(status);
+}
+
+function forumFilterError(status) {
+  return `invalid status '${String(status)}' (one of: all, unresolved, ${STATUSES.join(', ')})`;
+}
+
+function forumErrorStatus(e) {
+  return String(e?.message ?? '').startsWith('no ') ? 404 : 400;
+}
+
+function forumThreadEntries(entries, status) {
+  const pred = forumRootPredicate(status);
+  if (!pred) return entries;
+  const keep = new Set();
+  const queue = entries.filter((e) => !e.parent_id && pred(e.status)).map((e) => e.id);
+  while (queue.length > 0) {
+    const id = queue.shift();
+    if (keep.has(id)) continue;
+    keep.add(id);
+    for (const e of entries) if (e.parent_id === id) queue.push(e.id);
+  }
+  return entries.filter((e) => keep.has(e.id));
+}
+
+async function forumTopicRows(store, status) {
+  const slugs = new Map();
+  for (const dirName of ['topics', 'archive']) {
+    let names = [];
+    try {
+      names = await readdir(path.join(store.dir, dirName));
+    } catch {
+      continue;
+    }
+    for (const f of names) {
+      if (!f.endsWith('.jsonl')) continue;
+      const slug = f.slice(0, -6);
+      if (!slugs.has(slug)) slugs.set(slug, dirName === 'archive');
+    }
+  }
+  const pred = forumRootPredicate(status);
+  const rows = [];
+  for (const [slug, archived] of slugs) {
+    if (archived && pred) continue;
+    let entries = [];
+    try {
+      entries = await store.exportTopic({ topic: slug, json: true });
+    } catch (e) {
+      console.error(`[backend] forum topic "${slug}" export failed:`, e?.message ?? e);
+      continue;
+    }
+    const roots = entries.filter((e) => !e.parent_id);
+    if (pred && !roots.some((e) => pred(e.status))) continue;
+    let lastTs = null;
+    for (const e of entries) {
+      if (typeof e.ts === 'number' && (lastTs === null || e.ts > lastTs)) lastTs = e.ts;
+    }
+    rows.push({
+      topic: slug,
+      archived,
+      open: roots.filter((e) => e.status === 'open').length,
+      confirmed: roots.filter((e) => e.status === 'confirmed').length,
+      total: roots.length,
+      lastTs,
+    });
+  }
+  rows.sort((a, b) => (b.lastTs ?? 0) - (a.lastTs ?? 0));
+  return rows;
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const p = url.pathname;
@@ -2168,6 +2256,76 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    if (p === '/api/forum/topics' && req.method === 'GET') {
+      if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
+      const status = url.searchParams.get('status') ?? 'unresolved';
+      if (!forumFilterValid(status)) return sendJson(res, 400, { error: forumFilterError(status) });
+      sendJson(res, 200, { topics: await forumTopicRows(forumStore, status) });
+      return;
+    }
+
+    if (p.startsWith('/api/forum/topic/') && req.method === 'GET') {
+      if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
+      const status = url.searchParams.get('status') ?? 'all';
+      if (!forumFilterValid(status)) return sendJson(res, 400, { error: forumFilterError(status) });
+      const slug = forumSlugOf(p.slice('/api/forum/topic/'.length));
+      let all;
+      try {
+        all = await forumStore.exportTopic({ topic: slug, json: true });
+      } catch (e) {
+        if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
+        throw e;
+      }
+      const ordered = [...all].sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+      const entries = forumThreadEntries(ordered, status);
+      const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+      const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 200));
+      sendJson(res, 200, {
+        topic: slug,
+        archived: !existsSync(path.join(forumStore.dir, 'topics', `${slug}.jsonl`)),
+        total: entries.length,
+        offset,
+        limit,
+        entries: entries.slice(offset, offset + limit),
+      });
+      return;
+    }
+
+    if (p === '/api/forum/status' && req.method === 'POST') {
+      if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
+      const { id, status } = await readBody(req);
+      if (!Number.isInteger(id)) return sendJson(res, 400, { error: 'id must be an integer' });
+      if (!STATUSES.includes(status)) {
+        return sendJson(res, 400, {
+          error: `invalid status '${String(status)}' (one of: ${STATUSES.join(', ')})`,
+        });
+      }
+      try {
+        const r = await forumStore.setStatus(id, status, { maintainer: true });
+        emit({ type: 'forum_changed' });
+        sendJson(res, 200, { ok: true, id: r.id, status: r.status, topic: r.topic });
+      } catch (e) {
+        if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
+        throw e;
+      }
+      return;
+    }
+
+    if (p === '/api/forum/archive' && req.method === 'POST') {
+      if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
+      const { topic } = await readBody(req);
+      if (typeof topic !== 'string' || !topic.trim()) return sendJson(res, 400, { error: 'topic required' });
+      try {
+        const r = await forumStore.archiveTopic(topic, { maintainer: true });
+        emit({ type: 'forum_changed' });
+        sendJson(res, 200, { ok: true, topic: r.topic });
+      } catch (e) {
+        if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
+        throw e;
+      }
+      return;
+    }
+
     sendJson(res, 404, { error: 'not found' });
   } catch (e) {
     console.error('handler error:', e);
@@ -2552,6 +2710,42 @@ async function syncSessionDirs() {
   }
 }
 
+const FORUM_CHANGED_DEBOUNCE_MS = 400;
+let forumWatcher = null;
+let forumWatchBroken = false;
+let forumChangedTimer = null;
+
+function emitForumChanged() {
+  if (forumChangedTimer) return;
+  forumChangedTimer = setTimeout(() => {
+    forumChangedTimer = null;
+    emit({ type: 'forum_changed' });
+  }, FORUM_CHANGED_DEBOUNCE_MS);
+}
+
+function watchForumDir() {
+  if (!forumStore || forumWatcher || forumWatchBroken) return;
+  let w;
+  try {
+    w = watch(forumStore.dir, { recursive: true }, () => emitForumChanged());
+  } catch {
+    return;
+  }
+  forumWatcher = w;
+  w.on('error', () => {
+    if (forumWatcher === w) forumWatcher = null;
+    if (forumWatchBroken) return;
+    forumWatchBroken = true;
+    try {
+      w.close();
+    } catch {}
+    console.error('[backend] forum fs.watch failed — forum_changed now fires on API mutations only');
+  });
+  w.on('close', () => {
+    if (forumWatcher === w) forumWatcher = null;
+  });
+}
+
 if (registry) setInterval(() => registry.scanStaleRuns(), WATCHDOG_INTERVAL_MS).unref();
 
 let scheduler = null;
@@ -2576,6 +2770,7 @@ void watchSessionFiles().then(() => {
   startSessionScan(SESSION_SCAN_FALLBACK_MS);
   void syncSessionDirs();
 });
+watchForumDir();
 
 server.listen(PORT, HOST, () => {
   logMemoryState('boot');

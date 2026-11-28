@@ -7,6 +7,13 @@ import { computed, nextTick, ref, watch } from 'vue';
 import PeakHoursDialog from '../components/PeakHoursDialog.vue';
 import '../workspaceStorage';
 import { confirmDocument, confirmState, settleConfirm } from '../confirm';
+import {
+  FORUM_FILTERS,
+  type ForumFilter,
+  forum,
+  refreshAll as refreshForumAll,
+  setForumFilter,
+} from '../forum';
 import { layout } from '../layout/loadLayout';
 import { handlePanelAction, usePanelDialogs } from '../layout/panelData';
 import { refreshModelCatalog } from '../modelInfo';
@@ -22,6 +29,15 @@ registerUtilityMenu('session-filter', () =>
     label: s,
     iconKind: 'check' as const,
     selected: store.stateFilter[s],
+  })),
+);
+
+registerUtilityMenu('forum-filter', () =>
+  FORUM_FILTERS.map((f) => ({
+    id: f,
+    label: f,
+    iconKind: 'check' as const,
+    selected: forum.filter === f,
   })),
 );
 
@@ -51,6 +67,12 @@ function onAction(e: FrameworkAction) {
       break;
     case 'session-filter':
       if (typeof e.payload === 'string') store.toggleStateFilter(e.payload as SessionSyncState);
+      break;
+    case 'forum-refresh':
+      void refreshForumAll();
+      break;
+    case 'forum-filter':
+      if (typeof e.payload === 'string') setForumFilter(e.payload as ForumFilter);
       break;
     case 'session-read-all':
       store.markAllRead();

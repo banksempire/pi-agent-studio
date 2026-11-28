@@ -135,36 +135,45 @@ export function setForumFilter(status: string): void {
   if (forum.selectedTopic) void refreshEntries();
 }
 
+let topicsReq = 0;
+
 export async function refreshTopics(): Promise<void> {
+  const seq = ++topicsReq;
   forum.loading = true;
   try {
-    forum.topics = await loadForumTopics(forum.filter);
+    const topics = await loadForumTopics(forum.filter);
+    if (seq !== topicsReq) return;
+    forum.topics = topics;
     forum.error = '';
   } catch (e) {
+    if (seq !== topicsReq) return;
     forum.error = errorMessage(e);
   } finally {
-    forum.loading = false;
+    if (seq === topicsReq) forum.loading = false;
   }
 }
+
+let entriesReq = 0;
 
 export async function refreshEntries(): Promise<void> {
   const slug = forum.selectedTopic;
   if (!slug) return;
+  const seq = ++entriesReq;
   forum.entriesLoading = true;
   try {
     const page = await loadForumTopic(slug, { status: forum.filter, offset: 0 });
-    if (forum.selectedTopic !== slug) return;
+    if (forum.selectedTopic !== slug || seq !== entriesReq) return;
     forum.entries = page.entries ?? [];
     forum.entryTotal = page.total ?? forum.entries.length;
     forum.archived = page.archived === true;
     forum.error = '';
   } catch (e) {
-    if (forum.selectedTopic !== slug) return;
+    if (forum.selectedTopic !== slug || seq !== entriesReq) return;
     forum.error = errorMessage(e);
     forum.entries = [];
     forum.entryTotal = 0;
   } finally {
-    if (forum.selectedTopic === slug) forum.entriesLoading = false;
+    if (forum.selectedTopic === slug && seq === entriesReq) forum.entriesLoading = false;
   }
 }
 

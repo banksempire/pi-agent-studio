@@ -167,7 +167,7 @@ function waitHttp(url, label, tries = 40) {
           };
         }),
       );
-      report(`${tag} docker renders all 2 apps`, apps.length === 2, apps.map((a) => a.title).join(','));
+      report(`${tag} docker renders all 3 apps`, apps.length === 3, apps.map((a) => a.title).join(','));
       report(
         `${tag} every docker app icon renders an SVG (no emoji-text fallback)`,
         apps.length > 0 && apps.every((a) => a.svg && !a.textFallback),

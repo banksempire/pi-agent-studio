@@ -54,7 +54,8 @@
     "check:transcript": "node scripts/check-transcript.cjs",
     "check:sessions-read-all": "node scripts/check-sessions-read-all.cjs",
     "check:transcript-race": "node scripts/check-transcript-race.cjs",
-    "check:forum": "node scripts/check-forum.cjs"
+    "check:forum": "node scripts/check-forum.cjs",
+    "check:forumui": "node scripts/check-forum-ui.cjs"
   },
   "dependencies": {
     "dompurify": "^3.4.17",

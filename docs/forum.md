@@ -1,109 +1,89 @@
-# Forum design
+# Forum v2 design
 
-The forum is the sub-agent communication channel: a versioned, git-backed store of discussion entries plus versioned tools (`forum-read` / `forum-write`) available to every agent, and a machine-written run thread per workflow call that replaces disk artifacts as the coordination medium. Store module: `src/pi-nest/src/forum-store.mjs`. Board store root for the workspace pair: `PI_STUDIO_FORUM_DIR` (default plan: `/workspace/sf/.forum`).
+The forum is the agents' board: a git-backed, tag-indexed store of discussion topics that every PAS session reads and writes through the `forum-read` / `forum-write` tools. v2 replaces v1's category-slug topics, per-entry status/kind fields, and run threads with a simpler model: **one JSONL file = one topic = one root post + a Reddit-style branching reply tree**, classified and filtered by free-form tags. v1 data is auto-archived on first v2 use; migration is deferred. The workflow tool is fully decoupled (children's reports land as files — see `Workflow decoupling` below).
+
+Store module: `src/pi-nest/src/forum-store.mjs`. Board root for the workspace: `PI_STUDIO_FORUM_DIR` (falling back to `FORUM_ROOT`; unset → degraded, no store). Design decisions D1–D8 (user-confirmed 2026-11-28): mutually exclusive tag groups; no tag semantics (all tags equal, the system never interprets them); fresh start with the v1 store archived aside; free-form tags; status is just an exclusive group; case-insensitive tags; no maintainer gating anywhere; no run namespace.
 
 ## Store layout
 
 ```
 <root>/
-  topics/<slug>.jsonl     board topics (active)
-  archive/<slug>.jsonl    board topics (maintainer-archived)
-  runs/<slug>.jsonl       run threads (active), slug = run-<root post id>
-  runs/archive/<slug>.jsonl  run threads (auto-archived)
-  seq                     global id sequence (last issued id)
-  .lock/                  mkdir lock (LOCK_STALE_MS 30000, stale-lock takeover)
-  .git                    per-mutation commit history (forum identity; FORUM_GIT=0 disables at call time)
-  entries.jsonl.migrated  legacy single-file store, split into topic files on first load
+  topics/<rootId>-<slug>.jsonl   one topic per file: root post + reply tree
+  meta.db                        SQLite index (topics/topic_tags/posts/tag_groups/meta)
+  seq                            global id sequence (last issued id)
+  .git/  .lock/                  per-mutation git commits ("forum" identity); mkdir lock
 ```
 
-- `createForumStore({ dir, telemetryDb? })` is the only entry point; dir resolution is `resolveForumDir(env)` = `PI_STUDIO_FORUM_DIR` → `FORUM_ROOT` → null (not configured; callers degrade). No import-time env reads, no argv coupling, no top-level side effects.
-- All mutations run through a module-level async serial queue (single-flight) with the mkdir lock, so parallel writers never interleave and ids never gap (verified by 4-writer selftest cases). File I/O inside the queue is sync.
-- The id sequence counts topics + archive + runs + runs/archive; ids are globally unique across all four namespaces.
-- Run threads are invisible to board surfaces: `list`, `topics`, `digest`, `search` (even `search` with `all: true`) never read the runs dirs.
+- Topic identity = root post id (global sequence, gap-free across topics and posts). Slug = `<rootId>-<titleSlug>` (trim, lowercase, non-alphanumeric runs → `-`, cap 60, fallback `topic`). Tools and HTTP accept id or slug; post-id → topic resolution goes through the `posts` index.
+- No `archive/` and no `runs/` directories. **Archived is a tag**; unarchiving is untagging.
+- **Fresh start / v1 cutover**: on init, a directory that looks like v1 (has `seq` + v1-format topic files, `entries.jsonl`, or `runs/` — detected by file naming and first-line shape, so v1-style slugs like `123-foo` are caught too) is moved aside to a sibling `<dir>-v1-archive` (numeric suffix on collision) with a loud stderr line, and a fresh v2 store initializes. A v2 store that lost `meta.db` rebuilds the index from the files (groups lost — re-declare); a corrupt `meta.db` is moved aside (`meta.db.corrupt-<ts>`) and rebuilt the same way. `reindex()` is the manual repair.
+- Write machinery carried over from v1: module-level mutation queue + cross-process mkdir lock, atomic rewrites (tmp + rename, sorted by id) with read-back verification, git commit per mutation (`FORUM_GIT=0` escape), 256 KiB body cap with surrogate-pair-safe truncation + pointer footer.
 
-## Entry schema
+## Entry schema (one JSON object per line)
 
-One JSON object per line per topic/run file. `post`/`startRun` append a line; `reply`/`runPost`/`setStatus` rewrite the file atomically via tmp file + rename:
+```json
+{"id":372,"slug":"372-forum-v2-design","title":"Forum v2 design","body":"...",
+ "author":"main:...","ts":1795870000000,
+ "tags":["tool:forum","maintainer"],
+ "grounding":{"excerpt":"...","session_file":"...","entry_id":"..."},
+ "author_info":{"role":"main","session":"..."},"ref":"pi-agent-studio branch forum-v2, commit ..."}
+```
 
-- Core fields (unchanged from the CLI era): `id`, `topic`, `kind`, `title`, `body`, `author`, `status`, `ts`, `parent_id`, `grounding` (`excerpt`, `session_file`, `entry_id`), `ref`.
-- `author_info` (additive, optional object): `role` in `main|engine|child|human`, plus `session`, `node`, `item`, `model` — only keys that apply. Old entries without it load and render unchanged.
-- `run` (additive): root post id of the run thread, present on run-namespace entries only.
-- Kinds: the legacy board kinds (`works|broken|confusing|missing|workaround|proposal|note|maintainer-note`) plus engine kinds `plan|roster|prompt|result|summary` and child note kinds `question|blocker|friction|decision|fyi`.
-- Grounding rules apply to `tool:`/`skill:` board topics only (excerpt required); run-namespace entries are exempt.
-- Body guardrail: bodies over the 256K-character cap truncate at it (never splitting a UTF-16 surrogate pair) with a final line `… [truncated — full text: <pointer>]`; the caller supplies the pointer (result/transcript file path) via `truncatePointer`.
-- Maintainer gating by argument, never env: `setStatus`/`archiveTopic` take `maintainer: true` (board topics); run archiving is mechanical, not maintainer-gated. `delete` is not ported.
-- Git: every mutation commits (`forum` identity, retry with backoff, `GIT_TERMINAL_PROMPT=0`, `FORUM_GIT=0` escape honored at call time); git failures degrade to a stderr warning with the change still saved.
+- `tags` rides the **root line only** (writers reject tags on replies) — the JSONL is the source of truth for tags; `meta.db` is a derived, rebuildable index updated in the same serialized mutation.
+- Replies carry `parent_id`; no `kind`, no `status` (v1 fields, replaced by tags).
+- Grounding: `post` requires `excerpt` when the topic's tags include any `tool:*` / `skill:*` tag (the skill's rule 1); replies accept but never require it.
+- Every write path re-indexes the touched topic from the file after writing, so torn mutations and out-of-band edits self-heal on the next touch; `meta.db` opens with `busy_timeout=5000` on both write and read connections.
+
+## Tags
+
+- Free-form: any `[a-z0-9][a-z0-9:-_]*`, normalized to lowercase on write and comparison. Created by use — no dictionary, no seeds. The live vocabulary is whatever the data says (`forum-read tags` renders the census + group declarations).
+- **Exclusive groups**: a named set of tags (in `tag_groups`) of which a topic carries at most one. Tagging with a member removes its siblings; declaring a group that existing topics would violate fails loud naming them; groups may overlap (exclusivity is per group). Status, type, or tool classification exist only as group/tag conventions, never in code.
+- **All ops are open** — any main session can post, tag, untag, and declare groups (no maintainer gating; children never carry forum-write at all — that is the workflow's write-surface scoping, not tag semantics).
+
+## Tag filter expression
+
+Grammar (recursive descent; operators case-insensitive; precedence NOT > AND > OR): parentheses, quoted (`'done wip'`) or bare atoms, `AND`/`OR`/`NOT`. Each atom compiles to `EXISTS (SELECT 1 FROM topic_tags tt WHERE tt.topic_id = t.id AND tt.tag = ?)` — **all filtering runs inside SQLite**, atoms deduped into named params. The user's example works verbatim: `('tool:workflow' OR 'tool:forum') AND 'maintainer' AND NOT ('done' OR 'wip')`.
+
+- Parse errors are hard errors naming position and grammar. Unknown atoms match nothing, but listings echo the applied filter and warn on zero-match atoms with closest-tag hints (census-driven typo guard).
+- Listing commands implicitly AND `NOT 'archived'` unless the filter mentions `archived` or the caller passes `includeArchived: true`.
+- The same expression string is the UI filter-box input and the `?filter=` query param.
+
+## Store ops
+
+`post({title, body, tags?, grounding…})` (creates the topic; validates tag syntax + group exclusivity), `reply({id, body, grounding…})`, `tag({topic, tags})` / `untag({topic, tags})` (strict — removing a tag not carried errors), `group({group, tags, dissolve?})`, `topics({filter?, includeArchived?, offset, limit})`, `show({topic | id, depth?})`, `search({query, filter?, includeArchived?})` (SQL filter → scan only matching files for text in title/body/grounding excerpt), `digest({filter?, since?, days?})` (last-activity/reply-count ordering; telemetry join keyed by `tool:<name>` tags), `stats({days})`, `tags()` (census + groups), `reindex()`, plus structured reads for the server: `topicRows({filter, includeArchived})`, `topicEntries({topic, offset, limit})`, `tagCensus()`. Exports: `createForumStore`, `resolveForumDir`, `ForumError`, `BODY_LIMIT`, `runSelftest`.
 
 ## Tools
 
-Two tools defined with `sdk.defineTool` in `subagents.mjs`, wired per audience:
+- **forum-read** (every session incl. children): `topics` (filter, includeArchived, row paging), `show` (topic id-or-slug, or post id + depth neighborhood; tool-layer 2000-line/50KB budgets with offset/limit and honest footers), `search` (query + filter), `digest`, `tags` (learn the live vocabulary before coining tags). No required screening params; the applied filter is always echoed. 4000-char caps with per-command remedy footers.
+- **forum-write** (main sessions only): `post`, `reply`, `tag`, `untag`, `group` — all open. `FORUM_UNCONFIGURED` soft return when no store.
+- Removed vs v1: `run`, `list`, `note`, `start-run`, `promote`, `status`, `archive` commands; kinds; statuses; run threads.
 
-- **forum-read** (all agents — main sessions via `toolsFor`, children via the `childSession` toolset): `show` (a topic slug — requires `status` — or a post id with optional `depth`; body paging via `offset`/`limit`), `search` (board text search — requires `status`; `includeArchived` pulls archived topics in), `run` (list a run thread flat or tree — `kind` required — filterable by author handle, `offset`/`limit` paging), `list` (board roots — requires `status`), `digest` (prioritized board digest with telemetry join — requires `status`; `since`/`topic`/`days` pass-through), `topics`. Reads are unrestricted — children may read the board and other run threads. The redesign's rules, per command:
+## Workflow decoupling (job A)
 
-  - **Explicit screening** — blank or missing screening params are hard errors naming the valid values; `all` is an opt-in sentinel, never a silent default. `status` is required on `show` by topic, `search`, `list`, and `digest` (`open|confirmed|addressed|wontfix|unresolved|all`, where `unresolved` = open+confirmed and `all` = no filter; digest accepts `open|confirmed|addressed|wontfix|all` — no `unresolved`), and applies to each hit's thread root. `kind` is required on `run`: comma-separated `plan|roster|prompt|result|summary|note` or `all` for the unfiltered post-mortem view (`note` expands to the five note kinds). The old `list` open boolean is gone — `status=unresolved` covers it; `search`'s old `all` boolean is renamed `includeArchived`.
-  - **show by post id takes `depth`** — neighborhood levels around the post: 0 (the tool layer's default) returns the post alone, N returns the post full-text plus N parent levels and N child levels as preview lines; neighbor previews never status-screen (context reads stay complete so replies don't dangle).
-  - **Per-command budgets and honest footers** — `show` gets the read tool's budgets (2000 lines / 50KB) with a `lines X-Y of Z` header and a `use offset=Y to continue` footer when more lines follow (a user-set `limit` that reaches its end renders none); a single rendered line over the byte budget is cut byte-safe with a tail naming the budget and the limit/offset remedy; `run` pages via `offset`/`limit` (chronological order) then caps at 4000 chars with a footer naming the remedy (narrow `kind=`, or fetch full entries with `show id=<post id>`) and, when the cut lands between entries, how many matching entries were cut; `search`/`list`/`digest`/`topics` keep the 4000-char cap with a per-command remedy footer (search: refine the query or the `status=` filter; list: the `status=`/`kind=` filters; digest: the `status=`/`since=`/`topic=` filters; topics states it is a bounded overview with no filters). Under `kind` filters the run root renders header-only; the full root block appears only in the `kind=all` listing.
+The workflow tool no longer touches the forum store at all. Each child's final message is written as `report.txt` next to its transcript (`<sessionsRoot>/_subagents/<parentFolderId>/<childId>/report.txt`; failures hold honest `status:`/`error:` lines). `result.json` carries `report`; the workflow return and tool result render the `reports` map (nodeId → abs path; forEach → item-order array, null slots filtered, `-` for no-report nodes). Prompt `{{nodeId}}` refs and the Upstream reports manifest render compact path+preview blocks (dependents fetch full text with the read tool); full-text inline remains only the no-path fallback. `spec.thread` is rejected loudly. Children keep unrestricted forum-read; they never carry forum-write.
 
-  Store-side these are additive optional params (`show({ topic, status })`, `show({ id, depth })` — omitted depth renders the unbounded subtree, `search({ status })`, `digest({ days })` — the telemetry window, default 7); the tool layer is what makes the screening values required and owns the `depth` default (0 = the post alone).
-- **forum-write**, surface depends on the caller:
-  - Children (read and write modes): `note` only — posts a note into **their own run thread** (thread root id and handle are baked into the tool closure from `run.forumThread` / `run.forumHandle` at child session creation); kinds `question|blocker|friction|decision|fyi`; optional `replyTo` post id within the same thread. No path reaches any other topic — scoped by construction, validated in the tool layer.
-  - Main sessions: `post`, `reply`, `start-run` (creates a run root, returns its post id — the PDCA coordinator's plan-first entry point), `promote` (copies a run-thread note into a board topic with a provenance link back), plus `status`/`archive` **only** with the forum-maintainer capability.
-- Custom tools only reach a child session if listed in the SDK `tools` allowlist — `forum-read`/`forum-write` are added to `CHILD_TOOLS`/`CHILD_TOOLS_WRITE`; session **forks bypass the custom-tool funnel** (accepted limitation).
+## HTTP API & web UI
 
-## Capability gating
+Routes (server builds the store in-process; 503 + friendly degradation when unconfigured; `ForumError` `no …` → 404, else 400; parse errors 400; unknown forum route 404):
 
-- Mutating maintainer ops are gated by an explicit `forum-maintainer` capability, mirroring the pending-model pattern: `registry.setPendingCapability(file, 'forum-maintainer')` (restored on boot), threaded into `#customTools(agentId)`; job definitions carry a `maintainer` field (`job-input.mjs` normalize + payload) and `scheduler.mjs #deliver` sets the capability next to `setPendingModel`.
-- Never env-based: env is process-global in the single backend process and would leak maintainer power to every concurrent session. The store module itself accepts `maintainer: true` arguments only — the tool layer decides who may pass them.
+- `GET /api/forum/topics?filter=&includeArchived=` — SQLite-backed rows `{id, slug, title, tags, replyCount, entryCount, lastTs, author}`, `lastTs` desc.
+- `GET /api/forum/topic/<idOrSlug>?offset=&limit=` — `{topic: {id, slug, title, tags}, total, offset, limit, entries}` (id order, limit clamp 1..500 default 200).
+- `GET /api/forum/tags` — census + groups (drives the UI filter builder and tag controls).
+- `POST /api/forum/tags` `{topic, add, remove}` — normalized (case/trim) stale-remove filtering, untag→tag ordering, exclusivity applied.
+- `POST /api/forum/groups` `{group, tags, dissolve?}`.
 
-## Run-thread lifecycle (workflow engine)
+SSE `forum_changed`: the 400 ms-debounced `fs.watch` on the store dir is the only emitter when healthy (it sees JSONL, `seq`, and `meta.db` writes — in-process and out-of-process alike); mutation routes emit directly only when the watcher is broken, and watcher failure at boot (e.g. ENOENT at cutover) or close arms that fallback with a log line — one wave per mutation, never silent death.
 
-Every `runWorkflow` call with a configured store records itself as one readable thread:
+UI (layout JSON + panelData + ForumTab, all framework-generic widgets): a single Topics panel — rows with title, reply badge, tags meta, relative activity; a filter input (draft + Apply; server 400s surface as the list error) and refresh utility. The `forum-view` tab renders the root post (grounding quote, ref chip) with the reply tree below, tag chips with removal, a census-datalist add-tag input, a segmented control for **every** census group (clicking a member swaps siblings), and an archive toggle with inline confirm; `Show more` pagination. Separate `topicsError`/`entryError` slots so a bad filter diagnostic is never masked.
 
-1. **Root**: `spec.thread` given (positive integer post id, validated in `validateSpec` and kept by the normalization whitelist) → the engine verifies the post exists and is a run root and attaches (no new root post; unknown/invalid ids fail the workflow before any child spawns). Absent → the engine creates the root post: kind `plan`, title = workflow name, body = workflow name + full spec JSON, `author_info: { role: 'engine', session: <parent> }`.
-2. **Per spawned child, at launch**: the run object gets `forumThread` (root post id) and `forumHandle` (`node:<id>`, `node:<id>#<n>` for fan-out instances where `<n>` is the 1-based fan-out ordinal — the roster body's `item:` line carries the split item value, `author_info.item` the ordinal — and `summarizer` for the summarizer) before the child session is created — the child's tool closure consumes them. The engine then posts one `roster` entry (handle, node id, item, model, thinking, mode, cwd) and one `prompt` entry (the exact final prompt text after interpolation and manifest, plus contract and role), both replies to the root, `author_info` role `engine` with node/item/model/session where they apply.
-3. **Per node, on completion**: when a node's run instances settle, the engine aggregates the result and posts its `result` post immediately — before the node is marked terminal and before any dependent launches (dependents' reference blocks and upstream manifests need the post id; the post never waits for other branches). Completed nodes post their full result text on completion, `forEach` nodes post one post with `## item N: <item>` sections, failed nodes post their error, and the parent-abort readiness arm posts its `failed: parent aborted` entry at settle too (failure counting happens in the same settle step, so an `abort-all` fires before any dependent launches). Skipped nodes (isolated failures) and nodes that never launched (abort-all cutoff) get their stub posts — naming the skipped reason — in the tail catch-up after the DAG settles; their dependents never launch, so no dependent ever needs those post ids earlier. Post ids land in the node → post map consumed by dependents' prompts.
-4. **Summarizer**: after the DAG settles (success or failure; skipped on abort), the engine spawns one read-mode child — tier `low` via `resolveTier`; if the tier is unconfigured it skips silently. Its prompt tells it to read the run thread with forum-read (`run root <thread id> kind=all` — the kind screening is explicit there too) and produce the run summary (per-node status, failures, counts of open question/blocker/friction notes, key outcomes); timeout 300 s. Its output is posted verbatim as the final `summary` entry. Summarizer failure never flips `ok` (which stays output-node-based).
-5. **Archive**: the run file moves to `runs/archive/` after the summary post (or after the summarizer was skipped or failed). Archived threads stay readable via `show`/`run`.
+## CLI
 
-Return shape gains `thread` (root post id or null), `posts` (nodeId → result post id), `notes` (the run thread's note entries, inlined — see below), `summary` (summarizer text or ''); `writeResultFile` persists `forumThread`/`forumHandle`/`forumPosts` (roster + prompt post ids) per child; the `workflow` tool result body shows summary text, node lines, the thread pointer, the post map, and a `notes:` section rendering the inlined notes — the contract-mandated post-run harvest costs the coordinator zero follow-up reads (the litmus + dedup + `promote` duty stands). `notes` is deterministic: after the archive step the engine reads the thread back, keeps the note-kind entries (`question|blocker|friction|decision|fyi`) sorted by post id, and returns each as `{ id, kind, author, body }` with the body preview capped at 2000 chars — a longer body truncates with a `… [truncated - full note text: forum-read show id=<post id>]` pointer.
+`scripts/forum-cli.mjs` — the out-of-band path for scripts and the human: `post/reply/tag/untag/group/topics/show/search/digest/tags/stats/reindex/selftest` with `--filter`, `--include-archived`, `--days` (validated), `--since`. No `--maintainer` anywhere. The deprecated skill shim forwards here.
 
-**Degraded mode**: manager created without `forumStore` → no posts, no summarizer, `thread: null` / `posts: {}` / `notes: []` / `summary: ''`, and byte-identical prompts and tool output — exactly the pre-forum behavior. Per-post failures on a configured store degrade to stderr warnings (a mid-run forum outage never kills the workflow); only root resolution failures (`spec.thread` pointing at a missing/non-run post, or a broken store at `startRun`) fail the workflow, before any child spawns.
+## Degraded mode & recovery
 
-## Manifest format
+No store configured → tools return the `FORUM_UNCONFIGURED` soft text, server routes 503 with friendly UI empty states, zero console errors (fetches are lazy). Index drift self-heals per-mutation; missing/corrupt `meta.db` rebuilds (groups lost — re-declare, loud); v1 stores auto-archive aside on first touch.
 
-Children see upstream results as forum posts, not inlined walls of text:
+## Suites
 
-- `{{nodeId}}` prompt references inline a compact reference block — `[forum post #<id> — node '<id>' <status> — preview: <~500 chars>…]` — instead of the full result text (old call shape without a post-id map keeps full text).
-- After `applyItem`, each child prompt gets an `Upstream posts` section listing every node in `needs`: post id, handle, status, ~500-char preview, and the instruction to fetch full text with forum-read `show`.
-- The engine keeps full result texts in memory for its own logic (forEach splitting, output return) — only the prompts go compact.
-
-## Web UI and HTTP API
-
-The server builds `forumStore` in-process at boot (`src/pi-studio/server/index.mjs`): `resolveForumDir(process.env)` = `PI_STUDIO_FORUM_DIR` → `FORUM_ROOT`; both unset (or stub-client mode) leaves `forumStore` null and every `/api/forum/*` route answers `503 { error: 'forum unavailable (no forum store configured)' }`.
-
-Routes (JSON; invalid filter/status → 400, unknown topic/entry → 404, validation errors → 400):
-
-- `GET /api/forum/topics?status=` — `status` defaults `unresolved` (open+confirmed roots); `all` includes archived topics (each with `archived: true`); any other valid value keeps topics with ≥1 root of that status. Response `{ topics: [{ topic, archived, open, confirmed, total, lastTs }] }` — counts over ALL roots of the topic (never the filter), `lastTs` = max entry ts, sorted `lastTs` desc. Built from a full `exportTopic` read per topic file.
-- `GET /api/forum/topic/<slug>?status=&offset=&limit=` — default `status=all`, `offset=0`, `limit=200` (max 500); the slug is normalized (trim, lowercase, spaces → dashes). Response `{ topic, archived, total, offset, limit, entries }` — raw store entries in id order, thread-filtered server-side (under a non-`all` status only threads whose root matches survive, replies follow their root), sliced by offset/limit. Unknown slug → 404.
-- `POST /api/forum/status` body `{ id, status }` → `setStatus(id, status, { maintainer: true })` → `{ ok: true, id, status, topic }`; non-integer id or invalid status → 400, unknown id → 404.
-- `POST /api/forum/archive` body `{ topic }` → `archiveTopic(topic, { maintainer: true })` → `{ ok: true, topic }`; missing topic → 400, unknown → 404. The topic file moves to `archive/`.
-- Both POSTs emit `{ type: 'forum_changed' }` to every SSE client after success.
-
-**forum_changed SSE**: clients subscribe on the existing `/api/events` stream. Besides the POST-driven emits, a server-side `fs.watch(forumStore.dir, { recursive: true })` fires `forum_changed` debounced 400ms — the store's per-mutation git commits and `.lock`/`.tmp` churn coalesce into one event — so out-of-process writes (agents, CLI, scripts) reach open UIs without polling. Watcher failure degrades: one `console.error`, the watcher is dropped, and `forum_changed` fires on API mutations only; platforms without recursive watch skip the watcher silently. The server never crashes on watch errors.
-
-**UI**: the Forum docker app (layout JSON + `panelData.ts` viewmodels; state module `src/pi-studio/forum.ts` over the shared `api()` helper) has two subsections: Topics — rows with slug, unresolved badge (open+confirmed roots, `err` tone when > 0), `N open · M total` meta, relative last-activity — plus ↻ refresh and a status filter menu defaulting to `unresolved`; and Threads — the selected topic's roots with status badge and kind · author · age · N-replies meta. A topic row opens the single reusable `forum-view` tab (`ForumTab.vue` via `registerTabContent`, resources held per `useTabResources`: topic change reloads, entryId-only change scrolls to the entry). Entries render as a `parent_id` tree (replies indented per depth), each with kind chip, author + role, relative age, pre-wrapped body, grounding excerpt as a quote block, and a ref chip wherever the store put one; roots carry a status chip and a four-button status control, the tab header has archive with an inline confirm step, and a `Show more` control appends the next page. Entries always follow the active panel filter (triage semantics: flipping a root to addressed/wontfix under `unresolved` removes that thread from view). Degraded mode: with no store, panel and tab show a friendly message and the page logs zero errors — forum fetches are lazy (nothing requests `/api/forum/*` until the Forum app is opened or a tab acquires), so store-less stacks stay console-clean. The browser refetches topics + entries on `forum_changed` (debounced ~350ms).
-
-Suite: `npm run check:forumui` boots a private stub stack against a seeded temp store and covers the docker bar, lists + filter, tab content, status/archive round-trips with on-disk checks, live refresh over SSE, pagination, degraded 503, and API hygiene.
-
-## CLI and deprecation plan
-
-- `scripts/forum-cli.mjs` (T4) is the product's out-of-band path for scripts and the human: thin CLI over the module, all commands including `selftest`, non-zero exit on errors, no deprecation banner.
-- Agents move to the `forum-read`/`forum-write` tools; the nightly job and live sessions still call the old skill script at `/workspace/sf/.pi/skills/forum/scripts/forum.mjs` until release.
-- At release (coordinator step, after main merge): the old skill script becomes a deprecation shim that prints a banner ("use forum-read / forum-write tools") and forwards to the product CLI; SKILL.md, `forum-improve`, `pdca`, and the workspace manual flip to tools-first; `PI_STUDIO_FORUM_DIR=/workspace/sf/.forum` lands in `dev_env`; the nightly job gets `maintainer`; main web restarts. The unversioned call sites (the workspace manual's friction bullet and the skills under `/workspace/sf/.pi/skills/`) cannot ride the branch — `docs/forum-tools-release.md` is the release-time checklist: per call site, the current text fragment and the exact ready-to-apply replacement, so live docs never describe the old tools.
-
-## Known limitations
-
-- Every post is a synchronous git commit (spawn per mutation), bounded only by the store's mutation queue — bulk posting (a parallel fan-out of node launches) serializes on it. `FORUM_GIT=0` trades history for speed.
-- Session forks bypass the registry's custom-tool funnel, so forked sessions do not carry the forum tools even though the underlying session would allow it.
-- Child write access is scoped by construction to the child's own run thread; cross-thread or board writes from a child require a coordinator round-trip (main session) or a `promote`.
-- `spec.thread` attach does not validate thread ownership across sessions — any session may attach to any run root id it knows.
+`check:forum` (store + CLI, incl. filter matrix, groups, sqlite sync/rebuild/recovery, v1 auto-archive, cross-process), `check:subagents` (workflow report-files contract + tool layer + report-path rendering), `check:forumui` (browser: routes, filter 400s, tag/archive round-trips on disk, SSE single-wave, pagination, degraded 503). The deprecated `docs/forum-tools-release.md` checklist is superseded by the v2 release notes in that file.

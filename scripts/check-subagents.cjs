@@ -7,6 +7,7 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { pathToFileURL } = require('node:url');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -629,31 +630,50 @@ async function managerTests() {
   const writeTool = tools.find((t) => t.name === 'forum-write');
   const readTool = tools.find((t) => t.name === 'forum-read');
   report(
-    'main forum-write exposes board commands without maintainer ops or start-run',
-    commandUnion(writeTool) === 'post,reply,promote' &&
-      !writeTool.description.includes('forum-maintainer capability') &&
-      !writeTool.description.includes('start-run'),
+    'main forum-write exposes the v2 board commands with no maintainer gating',
+    commandUnion(writeTool) === 'post,reply,tag,untag,group' &&
+      !writeTool.description.includes('forum-maintainer') &&
+      !writeTool.description.includes('capability') &&
+      !writeTool.promptSnippet.includes('promote'),
     commandUnion(writeTool),
+  );
+  report(
+    'forum-write schema has no status/archive/start-run/promote/note commands and no v1 params',
+    ['status', 'archive', 'start-run', 'promote', 'note'].every(
+      (c) => !commandUnion(writeTool).includes(c),
+    ) &&
+      writeTool.parameters.properties.status === undefined &&
+      writeTool.parameters.properties.kind === undefined &&
+      writeTool.parameters.properties.tags !== undefined &&
+      writeTool.parameters.properties.group !== undefined,
+    JSON.stringify(Object.keys(writeTool.parameters.properties)),
   );
   const capWrite = manager
     .toolsFor(parentId, { capability: FORUM_MAINTAINER_CAPABILITY })
     .find((t) => t.name === 'forum-write');
   report(
-    'forum-maintainer capability adds status + archive to the write surface',
-    commandUnion(capWrite) === 'post,reply,promote,status,archive' &&
-      capWrite.description.includes('forum-maintainer capability'),
+    'forum-maintainer capability no longer changes the write surface (open tag ops)',
+    commandUnion(capWrite) === 'post,reply,tag,untag,group' &&
+      JSON.stringify(capWrite.parameters) === JSON.stringify(writeTool.parameters),
     commandUnion(capWrite),
   );
   report(
     'non-maintainer capability leaves the write surface untouched',
     commandUnion(
       manager.toolsFor(parentId, { capability: 'other-cap' }).find((t) => t.name === 'forum-write'),
-    ) === 'post,reply,promote',
+    ) === 'post,reply,tag,untag,group',
   );
   report(
-    'forum-read exposes the unrestricted read surface',
-    commandUnion(readTool) === 'show,search,run,list,digest,topics',
+    'forum-read exposes the v2 board read surface (run and list are gone)',
+    commandUnion(readTool) === 'topics,show,search,digest,tags',
     commandUnion(readTool),
+  );
+  report(
+    'forum-read schema drops screening and run-thread params, gains the filter param',
+    ['status', 'kind', 'root', 'author', 'tree'].every(
+      (p) => readTool.parameters.properties[p] === undefined,
+    ) && readTool.parameters.properties.filter !== undefined,
+    JSON.stringify(Object.keys(readTool.parameters.properties)),
   );
   report(
     'degraded forum-read reports the unconfigured store',
@@ -667,10 +687,9 @@ async function managerTests() {
       (
         await writeTool.execute('deg-2', {
           command: 'post',
-          topic: 'misc',
-          kind: 'note',
           title: 't',
           body: 'b',
+          tags: ['misc'],
         })
       )?.content?.[0]?.text ?? '',
     ).includes('forum store is not configured'),
@@ -2346,13 +2365,9 @@ async function managerTests() {
       JSON.stringify(childCustomTools().map((s) => s.customTools.map((t) => t.name))),
     );
     report(
-      'child forum-read is the main-shaped tool (run root required, no own-thread default)',
-      childCustomTools().every(
-        (s) => s.customTools[0].parameters.properties.root.description === 'run root post id (run)',
-      ),
-      JSON.stringify(
-        childCustomTools().map((s) => s.customTools[0]?.parameters?.properties?.root?.description),
-      ),
+      'child forum-read is the main-shaped board tool (no run-thread params)',
+      childCustomTools().every((s) => commandUnion(s.customTools[0]) === 'topics,show,search,digest,tags'),
+      JSON.stringify(childCustomTools().map((s) => commandUnion(s.customTools[0]))),
     );
     report(
       'write-mode child without a store carries no custom tools',
@@ -2451,98 +2466,185 @@ async function managerTests() {
         listLine.endsWith('report.txt'),
       `${fanLine} | ${listLine}`,
     );
-    console.log('forum board surface (main tools, promote from a store run fixture)');
+    console.log('forum board surface (main tools over the v2 store)');
     const plainWrite = reportManager.toolsFor(parentId).find((t) => t.name === 'forum-write');
     const storeCapWrite = reportManager
       .toolsFor(parentId, { capability: FORUM_MAINTAINER_CAPABILITY })
       .find((t) => t.name === 'forum-write');
     report(
-      'store-backed main forum-write carries board commands only (start-run is gone)',
-      commandUnion(plainWrite) === 'post,reply,promote' &&
-        commandUnion(storeCapWrite) === 'post,reply,promote,status,archive',
+      'store-backed main forum-write carries the v2 board commands regardless of capability',
+      commandUnion(plainWrite) === 'post,reply,tag,untag,group' &&
+        commandUnion(storeCapWrite) === 'post,reply,tag,untag,group',
       `${commandUnion(plainWrite)} | ${commandUnion(storeCapWrite)}`,
+    );
+    let groundErr = '';
+    try {
+      await plainWrite.execute('gr-0', {
+        command: 'post',
+        title: 'grounding probe',
+        body: 'b',
+        tags: ['tool:banana'],
+      });
+    } catch (e) {
+      groundErr = String(e?.message ?? e);
+    }
+    report(
+      'post with a tool: tag but no excerpt is rejected with the grounding error',
+      groundErr.includes('forum-write post failed') && groundErr.includes('grounding required'),
+      groundErr,
     );
     const posted = await plainWrite.execute('board-1', {
       command: 'post',
-      topic: 'probe-topic',
-      kind: 'note',
       title: 'board probe',
       body: 'board body',
+      tags: ['probe', 'tool:workflow'],
+      excerpt: 'board probe excerpt',
+      ref: 'b9eaa4c',
     });
-    const boardId = Number(String(posted?.content?.[0]?.text ?? '').match(/posted #(\d+)/)?.[1] ?? 0);
-    report('main forum-write posts to a board topic', boardId > 0, String(posted?.content?.[0]?.text ?? ''));
-    const boardEntry = boardId > 0 ? (await forumStore.getEntry(boardId)).entry : null;
+    const postedText = String(posted?.content?.[0]?.text ?? '');
+    const boardId = Number(postedText.match(/posted #(\d+)/)?.[1] ?? 0);
+    const boardSlug = boardId > 0 ? `${boardId}-board-probe` : '';
+    const boardFile = path.join(forumDir, 'topics', `${boardSlug}.jsonl`);
+    const rootLine = () =>
+      fs.existsSync(boardFile) ? JSON.parse(fs.readFileSync(boardFile, 'utf8').split('\n')[0]) : null;
+    const boardLines = () =>
+      fs.existsSync(boardFile)
+        ? fs
+            .readFileSync(boardFile, 'utf8')
+            .split('\n')
+            .filter(Boolean)
+            .map((l) => JSON.parse(l))
+        : [];
+    const dbTags = (topicId) => {
+      const db = new DatabaseSync(path.join(forumDir, 'meta.db'), { readOnly: true });
+      try {
+        return db
+          .prepare('SELECT tag AS tag FROM topic_tags WHERE topic_id = ? ORDER BY tag')
+          .all(topicId)
+          .map((r) => r.tag);
+      } finally {
+        db.close();
+      }
+    };
     report(
-      'board post carries main role + session author_info',
-      boardEntry?.author_info?.role === 'main' && boardEntry?.author_info?.session === parentId,
-      JSON.stringify(boardEntry?.author_info),
+      'main forum-write posts a tagged topic and reports id, slug and tags',
+      boardId > 0 && postedText.includes(boardSlug) && postedText.includes('probe, tool:workflow'),
+      postedText,
     );
-    let capErr = '';
+    report(
+      'the board post lands as the jsonl root line with tags, grounding, author_info and ref',
+      rootLine()?.tags?.join(',') === 'probe,tool:workflow' &&
+        rootLine()?.author_info?.role === 'main' &&
+        rootLine()?.author_info?.session === parentId &&
+        rootLine()?.grounding?.excerpt === 'board probe excerpt' &&
+        rootLine()?.ref === 'b9eaa4c',
+      JSON.stringify(rootLine()),
+    );
+    report(
+      'meta.db mirrors the topic tags',
+      dbTags(boardId).join(',') === 'probe,tool:workflow',
+      dbTags(boardId).join(','),
+    );
+    const replied = await plainWrite.execute('rp-1', {
+      command: 'reply',
+      id: boardId,
+      body: 'board reply body',
+      excerpt: 'reply cite',
+    });
+    const repliedText = String(replied?.content?.[0]?.text ?? '');
+    const replyId = Number(repliedText.match(/replied #(\d+)/)?.[1] ?? 0);
+    report(
+      'reply lands under the topic root and reports both ids',
+      replyId > 0 &&
+        repliedText.includes(`to #${boardId}`) &&
+        repliedText.includes(boardSlug) &&
+        boardLines()[1]?.id === replyId &&
+        boardLines()[1]?.parent_id === boardId,
+      `${repliedText} | ${JSON.stringify(boardLines().map((l) => [l.id, l.parent_id]))}`,
+    );
+    report(
+      'reply lines carry no tags',
+      boardLines()[1]?.tags === undefined,
+      JSON.stringify(boardLines()[1]?.tags ?? null),
+    );
+    const tagged = await plainWrite.execute('tg-1', {
+      command: 'tag',
+      topic: String(boardId),
+      tags: ['open'],
+    });
+    const taggedText = String(tagged?.content?.[0]?.text ?? '');
+    report(
+      'tag via the tool echoes the resulting tags',
+      taggedText.includes(`#${boardId} ${boardSlug}`) && taggedText.includes('open'),
+      taggedText,
+    );
+    report(
+      'the tag lands in the jsonl root line and meta.db',
+      rootLine().tags.includes('open') && dbTags(boardId).includes('open'),
+      JSON.stringify([rootLine()?.tags, dbTags(boardId)]),
+    );
+    await plainWrite.execute('gp-1', { command: 'group', group: 'status', tags: ['open', 'done', 'wip'] });
+    const swapped = await plainWrite.execute('tg-2', {
+      command: 'tag',
+      topic: boardSlug,
+      tags: ['done'],
+    });
+    const swappedText = String(swapped?.content?.[0]?.text ?? '');
+    report(
+      'tagging an exclusive-group member swaps siblings through the tool',
+      swappedText.includes('replaced: open') &&
+        rootLine().tags.includes('done') &&
+        !rootLine().tags.includes('open') &&
+        !dbTags(boardId).includes('open'),
+      `${swappedText} | ${JSON.stringify(rootLine()?.tags)}`,
+    );
+    const untagged = await plainWrite.execute('ut-1', {
+      command: 'untag',
+      topic: boardSlug,
+      tags: ['done'],
+    });
+    const untaggedText = String(untagged?.content?.[0]?.text ?? '');
+    report(
+      'untag via the tool echoes the resulting tags and clears jsonl + meta.db',
+      untaggedText.includes(`#${boardId} ${boardSlug}`) &&
+        !rootLine().tags.includes('done') &&
+        !dbTags(boardId).includes('done'),
+      `${untaggedText} | ${JSON.stringify(rootLine()?.tags)}`,
+    );
+    await plainWrite.execute('gp-2', {
+      command: 'post',
+      title: 'group conflict probe',
+      body: 'b',
+      tags: ['xgroup', 'ygroup'],
+    });
+    let groupErr = '';
     try {
-      await plainWrite.execute('st-1', { command: 'status', id: boardId, status: 'confirmed' });
+      await plainWrite.execute('gp-3', { command: 'group', group: 'conflicter', tags: ['xgroup', 'ygroup'] });
     } catch (e) {
-      capErr = String(e?.message ?? e);
+      groupErr = String(e?.message ?? e);
     }
     report(
-      'status without the capability is refused in the tool layer',
-      capErr.includes('requires the forum-maintainer capability'),
-      capErr,
+      'declaring a group over conflicting topics fails loud through the tool',
+      groupErr.includes('forum-write group failed') &&
+        groupErr.includes('conflicts with existing topics') &&
+        groupErr.includes('untag first'),
+      groupErr,
     );
-    const st = await storeCapWrite.execute('st-2', { command: 'status', id: boardId, status: 'confirmed' });
+    const dissolved = await plainWrite.execute('gp-4', { command: 'group', group: 'status', dissolve: true });
     report(
-      'status with the capability lands in the store',
-      String(st?.content?.[0]?.text ?? '').includes('status -> confirmed') &&
-        (await forumStore.getEntry(boardId)).entry.status === 'confirmed',
-      String(st?.content?.[0]?.text ?? ''),
+      'group dissolve reports through the tool',
+      String(dissolved?.content?.[0]?.text ?? '').includes('dissolved group status'),
+      String(dissolved?.content?.[0]?.text ?? ''),
     );
-    await storeCapWrite.execute('ar-1', { command: 'archive', topic: 'probe-topic' });
-    report(
-      'archive with the capability moves the topic file',
-      !fs.existsSync(path.join(forumDir, 'topics', 'probe-topic.jsonl')) &&
-        fs.existsSync(path.join(forumDir, 'archive', 'probe-topic.jsonl')),
-    );
-    const runFixture = await forumStore.startRun({
-      title: 'promote fixture',
-      body: 'fixture run root body',
-      author: 'main:fixture',
-      authorInfo: { role: 'main', session: parentId },
+    const capTagged = await storeCapWrite.execute('tg-3', {
+      command: 'tag',
+      topic: boardSlug,
+      tags: ['probed'],
     });
-    const fixtureNote = await forumStore.runPost({
-      run: runFixture.id,
-      kind: 'blocker',
-      title: 'fixture blocker',
-      body: 'fixture blocker body for promote',
-      author: 'node:audit',
-      authorInfo: { role: 'child', node: 'audit' },
-    });
-    const promoted = await plainWrite.execute('pr-1', {
-      command: 'promote',
-      id: fixtureNote.id,
-      topic: 'probe-topic-2',
-    });
-    const promotedText = String(promoted?.content?.[0]?.text ?? '');
-    const promotedId = Number(promotedText.match(/board post #(\d+)/)?.[1] ?? 0);
-    const promotedEntry = promotedId > 0 ? (await forumStore.getEntry(promotedId)).entry : null;
     report(
-      'promote copies the store-fixture run note to the board with provenance',
-      promotedText.includes(`promoted run post #${fixtureNote.id}`) &&
-        promotedEntry?.topic === 'probe-topic-2' &&
-        promotedEntry?.body.includes(
-          `promoted from run post #${fixtureNote.id} (run thread #${runFixture.id})`,
-        ) &&
-        promotedEntry?.body.includes('fixture blocker body for promote'),
-      promotedText,
-    );
-    let promoteErr = '';
-    try {
-      await plainWrite.execute('pr-2', { command: 'promote', id: boardId, topic: 'probe-topic-3' });
-    } catch (e) {
-      promoteErr = String(e?.message ?? e);
-    }
-    report(
-      'promote refuses a board post id',
-      promoteErr.includes('is a board post, not a run-thread post'),
-      promoteErr,
+      'tag ops need no capability: the capability-carrying surface is the same open tool',
+      String(capTagged?.content?.[0]?.text ?? '').includes('probed') && rootLine().tags.includes('probed'),
+      String(capTagged?.content?.[0]?.text ?? ''),
     );
     appendChildRule({
       match: 'unlisted tool probe',
@@ -2560,32 +2662,156 @@ async function managerTests() {
       !unlisted.ok && String(unlisted.error).includes("no custom tool 'edit'"),
       JSON.stringify([unlisted.ok, unlisted.error]),
     );
-    console.log('forum-read screening, budgets, and run-thread fixtures');
-    const probeThread = await forumStore.startRun({
-      title: 'probe run',
-      body: 'probe run root body',
-      author: 'main:probe',
-      authorInfo: { role: 'main', session: parentId },
-    });
-    await forumStore.runPost({
-      run: probeThread.id,
-      kind: 'result',
-      title: 'scan: completed',
-      body: 'probe scan result body',
-      authorInfo: { role: 'engine', node: 'scan' },
-    });
-    await forumStore.runPost({
-      run: probeThread.id,
-      kind: 'blocker',
-      title: 'probe blocker',
-      body: 'probe blocker body',
-      author: 'node:audit',
-      authorInfo: { role: 'child', node: 'audit' },
-    });
+    console.log('forum-read v2: filters, search, digest, tags census, show, budgets');
     const mainRead = reportManager.toolsFor(parentId).find((t) => t.name === 'forum-read');
-    const pagedShow = await mainRead.execute('fr-1', {
+    const wfTopic = await forumStore.post({
+      title: 'wf friction',
+      body: 'workflow friction body seekmarker',
+      tags: ['tool:workflow', 'maintainer'],
+      excerpt: 'wf friction cite',
+    });
+    await forumStore.post({
+      title: 'ff done',
+      body: 'ff done body',
+      tags: ['tool:forum', 'maintainer', 'done'],
+      excerpt: 'ff done cite',
+    });
+    await forumStore.post({
+      title: 'ff open',
+      body: 'ff open body seekmarker',
+      tags: ['tool:forum'],
+      excerpt: 'ff open cite',
+    });
+    const userFilter = "('tool:workflow' OR 'tool:forum') AND 'maintainer' AND NOT ('done' OR 'wip')";
+    const filtered = await mainRead.execute('fr-1', { command: 'topics', filter: userFilter });
+    const filteredText = String(filtered?.content?.[0]?.text ?? '');
+    report(
+      'topics runs the user example filter through the tool with the echo header',
+      filteredText.includes('wf friction') &&
+        !filteredText.includes('ff done') &&
+        !filteredText.includes('ff open') &&
+        filteredText.includes(`filter: ${userFilter}`) &&
+        filteredText.includes('archived excluded'),
+      filteredText.split('\n')[0],
+    );
+    report(
+      'topics needs no screening param and lists every non-archived topic',
+      String((await mainRead.execute('fr-2', { command: 'topics' }))?.content?.[0]?.text ?? '').includes(
+        'ff open',
+      ),
+    );
+    let filterErr = '';
+    try {
+      await mainRead.execute('fr-3', { command: 'topics', filter: "('foo'" });
+    } catch (e) {
+      filterErr = String(e?.message ?? e);
+    }
+    report(
+      'a malformed filter surfaces wrapped with position info',
+      filterErr.includes('forum-read topics failed') && filterErr.includes('filter parse error at position'),
+      filterErr,
+    );
+    const warned = await mainRead.execute('fr-4', {
+      command: 'topics',
+      filter: "'tool:lforum' OR 'tool:workflow'",
+    });
+    const warnedText = String(warned?.content?.[0]?.text ?? '');
+    report(
+      'zero-match atoms warn with the closest-tag hint through the tool',
+      warnedText.includes("warn: atom 'tool:lforum' matches 0 topics - closest: tool:forum"),
+      warnedText.split('\n')[1] ?? '',
+    );
+    const pagedTopics = await mainRead.execute('fr-5', { command: 'topics', offset: 1, limit: 2 });
+    const pagedTopicsText = String(pagedTopics?.content?.[0]?.text ?? '');
+    report(
+      'topics pages rows via offset/limit with the store continuation footer',
+      pagedTopicsText.startsWith('topics: ') && pagedTopicsText.includes('more topics (topics offset=3)'),
+      pagedTopicsText.split('\n').slice(0, 2).join(' | '),
+    );
+    const searched = await mainRead.execute('fr-6', {
+      command: 'search',
+      query: 'seekmarker',
+      filter: 'tool:workflow',
+    });
+    const searchedText = String(searched?.content?.[0]?.text ?? '');
+    report(
+      'search scopes text hits to the tag filter',
+      searchedText.includes('wf friction') && !searchedText.includes('ff open'),
+      searchedText.split('\n').slice(0, 2).join(' | '),
+    );
+    await forumStore.post({
+      title: 'archived probe',
+      body: 'archived body archtokenxyz',
+      tags: ['archived'],
+    });
+    const archOff = await mainRead.execute('fr-7', { command: 'search', query: 'archtokenxyz' });
+    const archOn = await mainRead.execute('fr-8', {
+      command: 'search',
+      query: 'archtokenxyz',
+      includeArchived: true,
+    });
+    report(
+      'search hides archived-tagged topics unless includeArchived is set',
+      !String(archOff?.content?.[0]?.text ?? '').includes('archived probe') &&
+        String(archOn?.content?.[0]?.text ?? '').includes('archived probe'),
+      String(archOn?.content?.[0]?.text ?? '').split('\n')[0],
+    );
+    const digested = await mainRead.execute('fr-9', {
+      command: 'digest',
+      filter: "tool:workflow OR 'tool:forum'",
+      since: '1d',
+    });
+    const digestedText = String(digested?.content?.[0]?.text ?? '');
+    report(
+      'digest honors filter + since through the tool',
+      digestedText.startsWith('digest: ') &&
+        digestedText.includes("filter: tool:workflow OR 'tool:forum'") &&
+        digestedText.includes('since 1d') &&
+        digestedText.includes('wf friction') &&
+        digestedText.includes('ff done'),
+      digestedText.split('\n')[0],
+    );
+    await forumStore.group({ group: 'status', tags: ['open', 'done', 'wip'] });
+    const census = await mainRead.execute('fr-10', { command: 'tags' });
+    const censusText = String(census?.content?.[0]?.text ?? '');
+    report(
+      'tags census lists the live vocabulary and the exclusive groups',
+      censusText.includes('tags in use') &&
+        censusText.includes('tool:workflow × 2') &&
+        censusText.includes('maintainer × 2') &&
+        censusText.includes('exclusive groups') &&
+        censusText.includes('status: done | open | wip'),
+      censusText.split('\n').slice(0, 4).join(' | '),
+    );
+    const showBySlug = await mainRead.execute('fr-11', {
       command: 'show',
-      id: probeThread.id,
+      topic: `${wfTopic.id}-wf-friction`,
+    });
+    const showBySlugText = String(showBySlug?.content?.[0]?.text ?? '');
+    report(
+      'show by slug renders the topic header, tags and grounding',
+      showBySlugText.includes(`== ${wfTopic.id}-wf-friction ==`) &&
+        showBySlugText.includes('tags: tool:workflow, maintainer') &&
+        showBySlugText.includes('cite: wf friction cite'),
+      showBySlugText.split('\n')[0],
+    );
+    const wfReply = await forumStore.reply({ id: wfTopic.id, body: 'wf reply level one' });
+    await forumStore.reply({ id: wfReply.id, body: 'wf reply level two' });
+    const depthShow = await mainRead.execute('sh-3', { command: 'show', id: wfReply.id, depth: 2 });
+    const depthText = String(depthShow?.content?.[0]?.text ?? '');
+    const depthAlone = await mainRead.execute('sh-3b', { command: 'show', id: wfReply.id });
+    const depthAloneText = String(depthAlone?.content?.[0]?.text ?? '');
+    report(
+      'show id depth=2 renders the neighborhood while the default stays post-only',
+      depthText.includes('wf reply level one') &&
+        depthText.includes('wf reply level two') &&
+        depthText.includes('wf friction') &&
+        !depthAloneText.includes('wf reply level two'),
+      depthText.split('\n').slice(0, 2).join(' | '),
+    );
+    const pagedShow = await mainRead.execute('fr-12', {
+      command: 'show',
+      id: wfTopic.id,
       offset: 1,
       limit: 2,
     });
@@ -2595,118 +2821,7 @@ async function managerTests() {
       /^lines 2-3 of \d+\n/.test(pagedText),
       pagedText.split('\n')[0],
     );
-    let runKindErr = '';
-    try {
-      await mainRead.execute('rk-1', { command: 'run', root: probeThread.id });
-    } catch (e) {
-      runKindErr = String(e?.message ?? e);
-    }
-    report(
-      'run without kind errors naming the remedy and the valid kinds',
-      runKindErr.includes('kind is required') &&
-        runKindErr.includes('plan|roster|prompt|result|summary|note'),
-      runKindErr,
-    );
-    let runBadKindErr = '';
-    try {
-      await mainRead.execute('rk-1b', { command: 'run', root: probeThread.id, kind: 'banana' });
-    } catch (e) {
-      runBadKindErr = String(e?.message ?? e);
-    }
-    report(
-      'run with an invalid kind errors listing the valid kinds',
-      runBadKindErr.includes("invalid kind 'banana'") &&
-        runBadKindErr.includes('plan|roster|prompt|result|summary|note'),
-      runBadKindErr,
-    );
-    const commaKinds = await mainRead.execute('rk-2', {
-      command: 'run',
-      root: probeThread.id,
-      kind: 'result,note',
-    });
-    const commaText = String(commaKinds?.content?.[0]?.text ?? '');
-    report(
-      'run kind=result,note filters both kinds and renders the root header-only',
-      commaText.includes('[result]') &&
-        commaText.includes('[blocker]') &&
-        commaText.includes('probe blocker body') &&
-        !commaText.includes('probe run root body') &&
-        !commaText.includes('[prompt]') &&
-        !commaText.includes('[roster]') &&
-        commaText.includes('== run thread run-'),
-      commaText.split('\n').slice(0, 2).join(' | '),
-    );
-    const runPaged = await mainRead.execute('rk-3', {
-      command: 'run',
-      root: probeThread.id,
-      kind: 'all',
-      offset: 1,
-      limit: 2,
-    });
-    const runPagedText = String(runPaged?.content?.[0]?.text ?? '');
-    report(
-      'run honors offset/limit with the lines header',
-      /^lines 2-3 of \d+\n/.test(runPagedText) && runPagedText.includes('[plan]'),
-      runPagedText.split('\n')[0],
-    );
-    let showStatusErr = '';
-    try {
-      await mainRead.execute('sh-1', { command: 'show', topic: 'probe-topic' });
-    } catch (e) {
-      showStatusErr = String(e?.message ?? e);
-    }
-    report(
-      'show of a topic without status errors naming the remedy',
-      showStatusErr.includes('status is required') &&
-        showStatusErr.includes('open|confirmed|addressed|wontfix|unresolved|all'),
-      showStatusErr,
-    );
-    const toolOpenRoot = await forumStore.post({
-      topic: 'toolread',
-      kind: 'note',
-      title: 'toolread open root',
-      body: 'toolread open body',
-    });
-    await forumStore.reply({ id: toolOpenRoot.id, body: 'toolread open reply' });
-    const toolAddrRoot = await forumStore.post({
-      topic: 'toolread',
-      kind: 'note',
-      title: 'toolread addressed root',
-      body: 'toolread addressed body',
-    });
-    await forumStore.setStatus(toolAddrRoot.id, 'addressed', { maintainer: true });
-    const showOpen = await mainRead.execute('sh-2', { command: 'show', topic: 'toolread', status: 'open' });
-    const showOpenText = String(showOpen?.content?.[0]?.text ?? '');
-    report(
-      'show topic status=open filters through the tool',
-      showOpenText.includes('toolread open root') &&
-        showOpenText.includes('toolread open reply') &&
-        !showOpenText.includes('toolread addressed root'),
-      showOpenText.split('\n').slice(0, 2).join(' | '),
-    );
-    const depthRoot = await forumStore.startRun({ title: 'depth probe', body: 'depth probe root' });
-    const depthChild = await forumStore.runPost({ run: depthRoot.id, kind: 'fyi', body: 'depth level one' });
-    await forumStore.runPost({
-      run: depthRoot.id,
-      replyTo: depthChild.id,
-      kind: 'fyi',
-      body: 'depth level two',
-    });
-    const depthShow = await mainRead.execute('sh-3', { command: 'show', id: depthChild.id, depth: 2 });
-    const depthText = String(depthShow?.content?.[0]?.text ?? '');
-    const depthAlone = await mainRead.execute('sh-3b', { command: 'show', id: depthChild.id });
-    const depthAloneText = String(depthAlone?.content?.[0]?.text ?? '');
-    report(
-      'show id depth=2 renders the neighborhood while the default stays post-only',
-      depthText.includes('depth level one') &&
-        depthText.includes('depth level two') &&
-        depthText.includes('depth probe root') &&
-        !depthAloneText.includes('depth level two'),
-      depthText.split('\n').slice(0, 2).join(' | '),
-    );
     const mbPost = await forumStore.post({
-      topic: 'budget-topic',
-      kind: 'note',
       title: 'multibyte probe',
       body: `${'é'.repeat(60000)}mb-tail-marker`,
     });
@@ -2721,8 +2836,6 @@ async function managerTests() {
       `${Buffer.byteLength(mbText, 'utf8')} bytes`,
     );
     const bigPost = await forumStore.post({
-      topic: 'budget-topic',
-      kind: 'note',
       title: 'budget probe',
       body: `${'y'.repeat(6000)}tail-marker`,
     });
@@ -2734,8 +2847,6 @@ async function managerTests() {
       String(bigText.length),
     );
     const longPost = await forumStore.post({
-      topic: 'budget-topic',
-      kind: 'note',
       title: 'long probe',
       body: Array.from({ length: 2400 }, (_, i) => `row-${i}`).join('\n'),
     });
@@ -2747,8 +2858,6 @@ async function managerTests() {
       longText.split('\n')[0],
     );
     const hugePost = await forumStore.post({
-      topic: 'budget-topic',
-      kind: 'note',
       title: 'huge probe',
       body: `${'q'.repeat(60000)}huge-tail-marker`,
     });
@@ -2761,176 +2870,38 @@ async function managerTests() {
         hugeText.length < 52000,
       String(hugeText.length),
     );
-    const capRoot = await forumStore.startRun({ title: 'cap probe', body: 'cap probe root' });
-    for (let i = 0; i < 8; i++) {
-      await forumStore.runPost({
-        run: capRoot.id,
-        kind: 'result',
-        title: `cap result ${i}`,
-        body: 'z'.repeat(1200),
-      });
-    }
-    const capRun = await mainRead.execute('rk-4', { command: 'run', root: capRoot.id, kind: 'all' });
-    const capText = String(capRun?.content?.[0]?.text ?? '');
-    report(
-      'run output over 4000 chars stays capped with an honest footer',
-      capText.length < 4500 &&
-        /truncated - \d+ of \d+ matching run entries cut/.test(capText) &&
-        capText.includes('kind=') &&
-        capText.includes('show id='),
-      String(capText.length),
-    );
-    let listErr = '';
-    try {
-      await mainRead.execute('ls-1', { command: 'list' });
-    } catch (e) {
-      listErr = String(e?.message ?? e);
-    }
-    report(
-      'list without status errors naming the remedy',
-      listErr.includes('status is required') &&
-        listErr.includes('open|confirmed|addressed|wontfix|unresolved|all'),
-      listErr,
-    );
-    const listUnresolved = await mainRead.execute('ls-2', { command: 'list', status: 'unresolved' });
-    const listUnresolvedText = String(listUnresolved?.content?.[0]?.text ?? '');
-    report(
-      'list status=unresolved keeps open+confirmed roots and drops addressed',
-      listUnresolvedText.includes('toolread open root') &&
-        !listUnresolvedText.includes('toolread addressed root'),
-      listUnresolvedText.split('\n').slice(0, 2).join(' | '),
-    );
-    const listOpen = await mainRead.execute('ls-3', { command: 'list', status: 'open' });
-    const listOpenText = String(listOpen?.content?.[0]?.text ?? '');
-    report(
-      'list status=open filters to open roots; the schema keeps no open boolean',
-      listOpenText.includes('toolread open root') &&
-        !listOpenText.includes('toolread addressed root') &&
-        mainRead.parameters?.properties?.open === undefined,
-      listOpenText.split('\n').slice(0, 2).join(' | '),
-    );
-    let searchErr = '';
-    try {
-      await mainRead.execute('se-1', { command: 'search', query: 'toolread' });
-    } catch (e) {
-      searchErr = String(e?.message ?? e);
-    }
-    report(
-      'search without status errors naming the remedy',
-      searchErr.includes('status is required') &&
-        searchErr.includes('open|confirmed|addressed|wontfix|unresolved|all'),
-      searchErr,
-    );
-    const searchOpen = await mainRead.execute('se-2', {
-      command: 'search',
-      query: 'toolread',
-      status: 'open',
-    });
-    const searchOpenText = String(searchOpen?.content?.[0]?.text ?? '');
-    report(
-      'search status=open keeps hits in open threads only',
-      searchOpenText.includes('toolread open root') && !searchOpenText.includes('toolread addressed root'),
-      searchOpenText.split('\n').slice(0, 2).join(' | '),
-    );
-    const archToken = 'archprobe-marker-xyzzy';
-    await forumStore.post({
-      topic: `archprobenote-${archToken}`,
-      kind: 'note',
-      title: 'archived probe root',
-      body: `archived body mentions ${archToken}`,
-    });
-    await forumStore.archiveTopic(`archprobenote-${archToken}`, { maintainer: true });
-    const searchArchOff = await mainRead.execute('se-3', {
-      command: 'search',
-      query: archToken,
-      status: 'all',
-    });
-    const searchArchOn = await mainRead.execute('se-4', {
-      command: 'search',
-      query: archToken,
-      status: 'all',
-      includeArchived: true,
-    });
-    report(
-      'search includeArchived surfaces archived-topic hits the default omits; schema has includeArchived, no all boolean',
-      !String(searchArchOff?.content?.[0]?.text ?? '').includes(archToken) &&
-        String(searchArchOn?.content?.[0]?.text ?? '').includes(archToken) &&
-        mainRead.parameters?.properties?.includeArchived !== undefined &&
-        mainRead.parameters?.properties?.all === undefined,
-      String(searchArchOn?.content?.[0]?.text ?? '').split('\n')[0],
-    );
-    const digestAll = await mainRead.execute('dg-1', { command: 'digest', status: 'all' });
-    const digestAllText = String(digestAll?.content?.[0]?.text ?? '');
-    const digestOpen = await mainRead.execute('dg-2', {
-      command: 'digest',
-      status: 'open',
-      topic: 'toolread',
-      days: '30',
-    });
-    const digestOpenText = String(digestOpen?.content?.[0]?.text ?? '');
-    let digestErr = '';
-    try {
-      await mainRead.execute('dg-3', { command: 'digest' });
-    } catch (e) {
-      digestErr = String(e?.message ?? e);
-    }
-    report(
-      'digest executes against the fixture store and honors status',
-      digestAllText.includes('==') &&
-        digestOpenText.includes('toolread open root') &&
-        !digestOpenText.includes('toolread addressed root') &&
-        digestErr.includes('status is required') &&
-        digestErr.includes('open|confirmed|addressed|wontfix|all'),
-      digestOpenText.split('\n').slice(0, 2).join(' | '),
-    );
-    let digestBadErr = '';
-    try {
-      await mainRead.execute('dg-4', { command: 'digest', status: 'nope' });
-    } catch (e) {
-      digestBadErr = String(e?.message ?? e);
-    }
-    report(
-      'digest with an invalid status errors naming the valid values',
-      digestBadErr.includes("invalid status 'nope'") &&
-        digestBadErr.includes('open|confirmed|addressed|wontfix|all'),
-      digestBadErr,
-    );
     for (let i = 0; i < 8; i++) {
       await forumStore.post({
-        topic: 'footerprobe',
-        kind: 'note',
         title: `footer pad ${i} ${'T'.repeat(500)} seekfooter`,
         body: 'footer probe body',
       });
     }
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 48; i++) {
       await forumStore.post({
-        topic: `footerprobe topic ${i} ${'x'.repeat(70)}`,
-        kind: 'note',
-        title: 'topics footer pad',
+        title: `topics footer pad ${i} ${'x'.repeat(70)}`,
         body: 'topics footer probe body',
       });
     }
-    const capSearch = await mainRead.execute('cap-s', {
-      command: 'search',
-      query: 'seekfooter',
-      status: 'all',
+    await forumStore.post({
+      title: 'tags footer pad',
+      body: 'b',
+      tags: Array.from({ length: 400 }, (_, i) => `footerpad${i}`),
     });
+    const capSearch = await mainRead.execute('cap-s', { command: 'search', query: 'seekfooter' });
     const capSearchText = String(capSearch?.content?.[0]?.text ?? '');
-    const capList = await mainRead.execute('cap-l', { command: 'list', status: 'all' });
-    const capListText = String(capList?.content?.[0]?.text ?? '');
-    const capDigest = await mainRead.execute('cap-d', { command: 'digest', status: 'all' });
-    const capDigestText = String(capDigest?.content?.[0]?.text ?? '');
     const capTopics = await mainRead.execute('cap-t', { command: 'topics' });
     const capTopicsText = String(capTopics?.content?.[0]?.text ?? '');
+    const capDigest = await mainRead.execute('cap-d', { command: 'digest' });
+    const capDigestText = String(capDigest?.content?.[0]?.text ?? '');
+    const capTags = await mainRead.execute('cap-ta', { command: 'tags' });
+    const capTagsText = String(capTags?.content?.[0]?.text ?? '');
     report(
       'board caps carry per-command honest footers',
-      capSearchText.includes('refine the query or the status= filter') &&
-        capListText.includes('refine the status=/kind= filters') &&
-        capDigestText.includes('refine the status=/since=/topic= filters') &&
-        capTopicsText.includes('topics is a bounded overview with no filters') &&
-        !capTopicsText.includes('refine'),
-      [capSearchText, capListText, capDigestText, capTopicsText].map((t) => t.split('\n').pop()).join(' | '),
+      capSearchText.includes('refine the query or the filter= expression') &&
+        capTopicsText.includes('refine the filter= expression or page with offset/limit') &&
+        capDigestText.includes('refine the filter=/since= filters') &&
+        capTagsText.includes('tags is a bounded census with no filters'),
+      [capSearchText, capTopicsText, capDigestText, capTagsText].map((t) => t.split('\n').pop()).join(' | '),
     );
   } finally {
     if (prevGitFlag === undefined) delete process.env.FORUM_GIT;

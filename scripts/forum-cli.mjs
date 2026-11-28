@@ -1,26 +1,21 @@
 import { pathToFileURL } from 'node:url';
-import {
-  createForumStore,
-  KINDS,
-  resolveForumDir,
-  runSelftest,
-  STATUSES,
-} from '../src/pi-nest/src/forum-store.mjs';
+import { createForumStore, resolveForumDir, runSelftest } from '../src/pi-nest/src/forum-store.mjs';
 
-const BOOLEAN_FLAGS = new Set(['maintainer', 'json', 'open', 'all']);
+const BOOLEAN_FLAGS = new Set(['dissolve', 'include-archived']);
 
 const COMMAND_SPECS = {
-  post: { flags: ['kind', 'title', 'body', 'excerpt', 'session', 'entry', 'author'], positionals: 1 },
-  reply: { flags: ['body', 'kind', 'excerpt', 'session', 'entry', 'author', 'ref'], positionals: 1 },
-  status: { flags: ['maintainer'], positionals: 2 },
-  archive: { flags: ['maintainer'], positionals: 1 },
-  show: { flags: [], positionals: 1 },
-  list: { flags: ['status', 'kind', 'open'], positionals: 0 },
-  topics: { flags: [], positionals: 0 },
-  digest: { flags: ['since', 'days', 'topic', 'status'], positionals: 0 },
-  search: { flags: ['all'], positionals: '1+' },
-  export: { flags: ['json', 'status', 'open', 'all'], positionals: 1 },
+  post: { flags: ['tags', 'body', 'excerpt', 'session', 'entry', 'author', 'ref'], positionals: 1 },
+  reply: { flags: ['body', 'excerpt', 'session', 'entry', 'author', 'ref'], positionals: 1 },
+  tag: { flags: [], positionals: '2+' },
+  untag: { flags: [], positionals: '2+' },
+  group: { flags: ['dissolve'], positionals: '1+' },
+  topics: { flags: ['filter', 'include-archived'], positionals: 0 },
+  show: { flags: ['offset', 'limit'], positionals: 1 },
+  search: { flags: ['filter', 'include-archived'], positionals: '1+' },
+  digest: { flags: ['filter', 'since', 'days'], positionals: 0 },
+  tags: { flags: [], positionals: 0 },
   stats: { flags: ['days'], positionals: 0 },
+  reindex: { flags: [], positionals: 0 },
   selftest: { flags: [], positionals: 0 },
 };
 
@@ -59,6 +54,20 @@ function parseFlags(argv, allowed) {
 
 const stripHash = (token) => String(token).replace(/^#/, '');
 
+const tagList = (raw) =>
+  String(raw ?? '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+const intOpt = (opts, name, command) => {
+  if (opts[name] === undefined) return undefined;
+  if (!/^\d+$/.test(opts[name]) || Number.parseInt(opts[name], 10) < 0) {
+    throw new Error(`invalid --${name} '${opts[name]}' (use a non-negative integer) (${command})`);
+  }
+  return Number.parseInt(opts[name], 10);
+};
+
 function openStore() {
   const dir = resolveForumDir();
   if (!dir) {
@@ -71,11 +80,14 @@ function openStore() {
 async function dispatchCommand(command, argv) {
   const spec = COMMAND_SPECS[command];
   const { opts, positionals } = parseFlags(argv, spec.flags);
-  if (spec.positionals === '1+' ? positionals.length < 1 : positionals.length !== spec.positionals) {
+  const exact = typeof spec.positionals === 'number';
+  const minimum = exact ? spec.positionals : Number.parseInt(spec.positionals, 10);
+  const countOk = exact ? positionals.length === minimum : positionals.length >= minimum;
+  if (!countOk) {
     throw new Error(
-      spec.positionals === '1+'
-        ? `${command}: takes at least one positional arg (words are joined into one query), got ${positionals.length}`
-        : `${command}: takes exactly ${spec.positionals} positional arg(s), got ${positionals.length}`,
+      exact
+        ? `${command}: takes exactly ${minimum} positional arg(s), got ${positionals.length}`
+        : `${command}: takes at least ${minimum} positional arg(s), got ${positionals.length}`,
     );
   }
   switch (command) {
@@ -84,75 +96,81 @@ async function dispatchCommand(command, argv) {
       return undefined;
     case 'post': {
       const created = await openStore().post({
-        topic: positionals[0],
-        kind: opts.kind,
-        title: opts.title,
+        title: positionals[0],
         body: opts.body,
-        excerpt: opts.excerpt,
-        session: opts.session,
-        entry: opts.entry,
-        author: opts.author,
-      });
-      return `posted #${created.id} to ${created.topic}\n`;
-    }
-    case 'reply': {
-      const created = await openStore().reply({
-        id: stripHash(positionals[0]),
-        body: opts.body,
-        kind: opts.kind,
+        tags: tagList(opts.tags),
         excerpt: opts.excerpt,
         session: opts.session,
         entry: opts.entry,
         author: opts.author,
         ref: opts.ref,
       });
-      return `replied #${created.id} to #${created.parent_id} in ${created.topic}\n`;
+      return `posted #${created.id} as ${created.slug}${
+        created.tags.length > 0 ? ` [${created.tags.join(', ')}]` : ''
+      }\n`;
     }
-    case 'status': {
-      const result = await openStore().setStatus(stripHash(positionals[0]), positionals[1], {
-        maintainer: opts.maintainer === true,
+    case 'reply': {
+      const created = await openStore().reply({
+        id: stripHash(positionals[0]),
+        body: opts.body,
+        excerpt: opts.excerpt,
+        session: opts.session,
+        entry: opts.entry,
+        author: opts.author,
+        ref: opts.ref,
       });
-      return `#${result.id} status -> ${result.status} (${result.topic})\n`;
+      return `replied #${created.id} to #${created.parent_id} in ${created.slug}\n`;
     }
-    case 'archive': {
-      const result = await openStore().archiveTopic(positionals[0], { maintainer: opts.maintainer === true });
-      return `archived ${result.topic} (${result.entries} entries)\n`;
+    case 'tag': {
+      const r = await openStore().tag({ topic: positionals[0], tags: positionals.slice(1) });
+      return `tagged #${r.id} ${r.slug}: [${r.tags.join(', ')}]${
+        r.removed.length > 0 ? ` (replaced: ${r.removed.join(', ')})` : ''
+      }\n`;
     }
-    case 'show': {
-      const m = /^(?:#|run-)?(\d+)$/.exec(positionals[0]);
-      return openStore().show(m ? { id: m[1] } : { topic: positionals[0] });
+    case 'untag': {
+      const r = await openStore().untag({ topic: positionals[0], tags: positionals.slice(1) });
+      return `untagged #${r.id} ${r.slug}: [${r.tags.join(', ')}]\n`;
     }
-    case 'list':
-      return openStore().list({ status: opts.status, kind: opts.kind, open: opts.open === true });
+    case 'group': {
+      const r = await openStore().group({
+        group: positionals[0],
+        tags: positionals.slice(1),
+        dissolve: opts.dissolve === true,
+      });
+      return r.dissolved ? `dissolved group ${r.group}\n` : `group ${r.group}: [${r.tags.join(' | ')}]\n`;
+    }
     case 'topics':
-      return openStore().topics();
-    case 'digest': {
-      if (opts.since !== undefined && opts.days !== undefined) {
-        throw new Error('digest: pass --since or --days, not both');
-      }
-      let since;
-      if (opts.since !== undefined) since = opts.since;
-      if (opts.days !== undefined) {
-        if (!/^\d+$/.test(opts.days) || Number.parseInt(opts.days, 10) <= 0) {
-          throw new Error(`invalid --days '${opts.days}' (use a positive integer)`);
-        }
-        since = `${opts.days}d`;
-      }
-      return openStore().digest({ since, topic: opts.topic, status: opts.status });
+      return openStore().topics({
+        filter: opts.filter,
+        includeArchived: opts['include-archived'] === true,
+      });
+    case 'show': {
+      const m = /^#(\d+)$/.exec(positionals[0]);
+      return openStore().show(
+        m
+          ? { id: m[1], offset: intOpt(opts, 'offset', 'show'), limit: intOpt(opts, 'limit', 'show') }
+          : {
+              topic: positionals[0],
+              offset: intOpt(opts, 'offset', 'show'),
+              limit: intOpt(opts, 'limit', 'show'),
+            },
+      );
     }
     case 'search':
-      return openStore().search({ query: positionals.join(' '), all: opts.all === true });
+      return openStore().search({
+        query: positionals.join(' '),
+        filter: opts.filter,
+        includeArchived: opts['include-archived'] === true,
+      });
+    case 'digest':
+      return openStore().digest({ filter: opts.filter, since: opts.since, days: opts.days });
+    case 'tags':
+      return openStore().tags();
     case 'stats':
       return openStore().stats({ days: opts.days });
-    case 'export': {
-      const entries = await openStore().exportTopic({
-        topic: positionals[0],
-        json: opts.json === true,
-        status: opts.status,
-        open: opts.open === true,
-        all: opts.all === true,
-      });
-      return opts.json === true ? `${JSON.stringify(entries, null, 2)}\n` : entries;
+    case 'reindex': {
+      const r = await openStore().reindex();
+      return `reindexed: ${r.topics} topics, ${r.posts} posts, ${r.tags} tag assignments, ${r.groups} exclusive group(s)\n`;
     }
     default:
       throw new Error(`unknown command '${command}'`);
@@ -162,23 +180,25 @@ async function dispatchCommand(command, argv) {
 function usage() {
   const lines = [
     'usage: forum-cli.mjs <command> [args]',
-    '  post <topic> --kind <k> --title <t> --body <text>',
-    '        [--excerpt <cite>] [--session <file>] [--entry <id>] [--author <who>]',
-    '        tool:*/skill:* topics require --excerpt (grounding)',
-    '  reply <id> --body <text> [--kind <k>] [--excerpt <cite>] [--ref <commit>]',
-    '        [--session <file>] [--entry <id>] [--author <who>]',
-    '  show <topic | #id | run-<root-id>>',
-    '  list [--status <s>] [--kind <k>] [--open]',
-    '  topics',
-    '  digest [--since <Nd|iso>] [--days <n>] [--topic <t>] [--status <s>]',
-    '  export <topic> [--json] [--status <s>] [--open] [--all]',
-    '  stats [--days <n>]       tool usage telemetry table joined from the studio db',
-    '  search <text...> [--all]',
-    `  status <id> <${STATUSES.join('|')}> --maintainer`,
-    '  archive <topic> --maintainer',
+    '  post <title> --body <text> [--tags a,b] [--excerpt <cite>] [--session <file>]',
+    '        [--entry <id>] [--author <who>] [--ref <commit>]',
+    '        tool:*/skill:* tags require --excerpt (grounding)',
+    '  reply <id|#id> --body <text> [--excerpt <cite>] [--session <file>] [--entry <id>]',
+    '        [--author <who>] [--ref <commit>]',
+    '  tag <topic-id|slug> <tag>...',
+    '  untag <topic-id|slug> <tag>...',
+    '  group <name> <tag>... [--dissolve]    declare/extend/dissolve an exclusive tag group',
+    '  topics [--filter <expr>] [--include-archived]',
+    '  show <topic-id|slug|#postId> [--offset <n>] [--limit <n>]',
+    '  search <text...> [--filter <expr>] [--include-archived]',
+    '  digest [--filter <expr>] [--since <Nd|iso>] [--days <n>]',
+    '  tags                                  tag census + exclusive groups',
+    '  stats [--days <n>]                    tool usage telemetry joined from the studio db',
+    '  reindex                               rebuild meta.db from the topic files',
     '  selftest runs against a throwaway temp dir, never the real store',
-    `kinds: ${KINDS.join('|')}`,
-    'store: PI_STUDIO_FORUM_DIR (falls back to FORUM_ROOT); gated ops need --maintainer; FORUM_GIT=0 disables commits; FORUM_TELEMETRY_DB joins telemetry into digest/stats',
+    'filter expressions combine tag atoms with AND/OR/NOT and parentheses, e.g.',
+    "  ('tool:workflow' OR 'tool:forum') AND 'maintainer' AND NOT ('done' OR 'wip')",
+    'store: PI_STUDIO_FORUM_DIR (falls back to FORUM_ROOT); FORUM_GIT=0 disables commits; FORUM_TELEMETRY_DB joins telemetry into digest/stats',
   ];
   process.stdout.write(`${lines.join('\n')}\n`);
 }

@@ -152,6 +152,12 @@ async function freshStoreTags(mod) {
   return new Map(rows.rows.map((r) => [r.id, r.tags.slice().sort()]));
 }
 
+async function freshStoreRow(mod, id) {
+  const fresh = mod.createForumStore({ dir: FORUM_DIR });
+  const page = await fresh.topicRows({ includeArchived: true });
+  return page.rows.find((r) => r.id === id) ?? null;
+}
+
 async function seedForum() {
   process.env.FORUM_GIT = '0';
   const mod = await import(pathToFileURL(path.join(PRODUCT_ROOT, 'src/pi-nest/src/forum-store.mjs')).href);
@@ -806,11 +812,255 @@ async function seedForum() {
       `entries=${fullCount} moreGone=${moreGone}`,
     );
 
+    await topicsBody.locator(`.sf-pl-item[data-id="${toolRoot.slug}"]`).click();
+    await tab.locator('.forum-entry--d0').waitFor({ timeout: 15000 });
+    const replyText = 'Web reply composer round-trip probe.';
+    const entriesBeforeReply = await tab.locator('.forum-entry').count();
+    await tab.locator('.forum-reply-body').fill(replyText);
+    await tab.locator('.forum-reply-excerpt').fill('grounding excerpt for the web reply probe');
+    await tab.locator('.forum-reply-submit').click();
+    const replyCountOk = !!(await waitUntil(
+      async () => (await tab.locator('.forum-entry').count()) === entriesBeforeReply + 1,
+      15000,
+    ));
+    const replyOnDisk = topicLines(toolRoot.slug).find((e) => e.body === replyText);
+    const replyRowAfter = await freshStoreRow(storeMod, toolRoot.id);
+    report(
+      'UI: reply composer lands the reply in the tree and on disk (parent = root, human author)',
+      replyCountOk &&
+        (await tab.locator('.forum-body', { hasText: replyText }).count()) === 1 &&
+        replyOnDisk?.parent_id === toolRoot.id &&
+        String(replyOnDisk?.author ?? '').endsWith(' via web') &&
+        replyOnDisk?.author_info?.role === 'human' &&
+        replyOnDisk?.grounding?.excerpt === 'grounding excerpt for the web reply probe' &&
+        (replyRowAfter?.entryCount ?? 0) === entriesBeforeReply + 1,
+      `tree=${replyCountOk} parent=${replyOnDisk?.parent_id} entries=${replyRowAfter?.entryCount}`,
+    );
+
+    const newTopicBtn = page.locator('.sf-subsection-util[title="New topic"]');
+    await newTopicBtn.click();
+    await tab.locator('.forum-compose').waitFor({ timeout: 10000 });
+    const composeTitleText = 'Web compose round-trip';
+    await tab.locator('.forum-compose-title').fill(composeTitleText);
+    await tab.locator('.forum-compose-tags').fill('webcheck, WebCheck');
+    await tab.locator('.forum-compose-body').fill('Composed from the web UI.');
+    await tab.locator('.forum-compose-submit').click();
+    await tab.locator('.forum-head-name', { hasText: composeTitleText }).waitFor({ timeout: 15000 });
+    const composeFile = fs
+      .readdirSync(path.join(FORUM_DIR, 'topics'))
+      .find((f) => f.endsWith('-web-compose-round-trip.jsonl'));
+    const composeRoot = composeFile ? rootLineOf(path.basename(composeFile, '.jsonl')) : null;
+    const composeTagsFresh = await freshStoreTags(storeMod);
+    report(
+      'UI: compose round-trip lands the tab on the new topic and writes it to disk (tags, human author)',
+      !!composeRoot &&
+        composeRoot.title === composeTitleText &&
+        composeRoot.tags.join() === 'webcheck' &&
+        String(composeRoot.author ?? '').endsWith(' via web') &&
+        composeRoot.author_info?.role === 'human' &&
+        composeTagsFresh.get(composeRoot.id)?.includes('webcheck') === true &&
+        (await tab
+          .locator('.forum-entry--d0 .forum-body', { hasText: 'Composed from the web UI.' })
+          .count()) === 1,
+      `file=${composeFile ?? 'none'}`,
+    );
+
+    await newTopicBtn.click();
+    await tab.locator('.forum-compose').waitFor({ timeout: 10000 });
+    await tab.locator('.forum-compose-title').fill('Grounding reject probe');
+    await tab.locator('.forum-compose-tags').fill('tool:probe');
+    await tab.locator('.forum-compose-body').fill('No excerpt here.');
+    await tab.locator('.forum-compose-submit').click();
+    const groundingErr = await waitUntil(
+      async () => (await tab.locator('.forum-compose .forum-error--inline').textContent()) ?? '',
+      10000,
+    );
+    const groundingFileGone = !fs
+      .readdirSync(path.join(FORUM_DIR, 'topics'))
+      .some((f) => f.endsWith('-grounding-reject-probe.jsonl'));
+    report(
+      'UI: compose with a tool:* tag and no excerpt renders the 400 inline and writes nothing',
+      groundingErr.includes('grounding required') && groundingFileGone,
+      `err=${groundingErr.slice(0, 90)}`,
+    );
+
+    const groupsBtn = page.locator('.sf-subsection-util[title="Tag groups"]');
+    await groupsBtn.click();
+    await tab.locator('.forum-groups').waitFor({ timeout: 10000 });
+    const statusCard = tab.locator('.forum-group-card[data-forum-group="status"]');
+    const statusChips = await statusCard.locator('.forum-tag-chip').allTextContents();
+    await tab.locator('.forum-group-name').fill('webprio');
+    await tab.locator('.forum-group-tags').fill('hot, cold');
+    await tab.locator('.forum-group-submit').click();
+    await tab.locator('.forum-group-card[data-forum-group="webprio"]').waitFor({ timeout: 15000 });
+    const censusAfterDeclare = await fetchRaw(backendPort, '/api/forum/tags');
+    const webprioApi = censusAfterDeclare.body?.groups?.find((g) => g.name === 'webprio');
+    report(
+      'UI: groups screen lists census groups and the declare form round-trips (census route reflects it)',
+      (await statusCard.count()) === 1 &&
+        statusChips.join() === 'done,open' &&
+        webprioApi?.tags?.slice().sort().join() === 'cold,hot',
+      `chips=${statusChips.join()} api=${JSON.stringify(webprioApi)}`,
+    );
+    await tab.locator('.forum-group-card[data-forum-group="webprio"] .forum-btn--danger').click();
+    const dissolvedGone = !!(await waitUntil(
+      async () => (await tab.locator('.forum-group-card[data-forum-group="webprio"]').count()) === 0,
+      15000,
+    ));
+    const censusAfterDissolve = await fetchRaw(backendPort, '/api/forum/tags');
+    report(
+      'UI: dissolve button removes the group (card gone, census route reflects it)',
+      dissolvedGone && !censusAfterDissolve.body?.groups?.some((g) => g.name === 'webprio'),
+      `cardGone=${dissolvedGone}`,
+    );
+    await tab.locator('.forum-group-name').fill('collide');
+    await tab.locator('.forum-group-tags').fill('tool:workflow, maintainer');
+    await tab.locator('.forum-group-submit').click();
+    const conflictErr = await waitUntil(
+      async () => (await tab.locator('.forum-groups .forum-error--inline').textContent()) ?? '',
+      10000,
+    );
+    report(
+      'UI: a conflicting group declare renders the fail-loud error inline',
+      conflictErr.includes("group 'collide' conflicts with existing topics"),
+      conflictErr.slice(0, 90),
+    );
+
+    const tagsMenuBtn = page.locator('.sf-subsection-util[title="Add a tag to the filter"]');
+    await tagsMenuBtn.click();
+    const maintainerRow = page.locator('.sf-menu-row', { hasText: 'maintainer' });
+    await maintainerRow.first().waitFor({ timeout: 10000 });
+    await maintainerRow.first().click();
+    await page.keyboard.press('Escape');
+    const draftAfterMenu = await filterInput.inputValue();
+    await applyBtn.click();
+    const narrowedByMenu = !!(await waitUntil(
+      async () => (await topicsBody.locator('.sf-pl-item').count()) === 1,
+      10000,
+    ));
+    const labelsAfterMenu = await topicsBody.locator('.sf-pl-item .sf-pl-label').allTextContents();
+    report(
+      'UI: tags menu appends the census atom to the filter draft and Apply narrows the list',
+      draftAfterMenu === "'maintainer'" &&
+        narrowedByMenu &&
+        labelsAfterMenu.length === 1 &&
+        labelsAfterMenu[0] === 'workflow aborts the run on a needs-graph cycle',
+      `draft=${draftAfterMenu} labels=${labelsAfterMenu.join(',')}`,
+    );
+    await filterInput.fill('');
+    await applyBtn.click();
+
+    const pagingStore = storeMod.createForumStore({ dir: FORUM_DIR });
+    for (let i = 0; i < 120; i++) {
+      await pagingStore.post({
+        title: `Paging filler topic ${i}`,
+        body: `Paging filler body ${i}.`,
+        tags: ['paging-filler'],
+        author: 'node:filler',
+      });
+    }
+    const firstPageOk = !!(await waitUntil(
+      async () => (await topicsBody.locator('.sf-pl-item').count()) === 100,
+      30000,
+    ));
+    const moreTopicsBtn = topicsBody.locator('.sf-pl-footer-btn');
+    const moreTopicsLabel =
+      (await moreTopicsBtn.count()) > 0 ? ((await moreTopicsBtn.textContent()) ?? '').trim() : '';
+    await moreTopicsBtn.click();
+    const allPagesOk = !!(await waitUntil(
+      async () => (await topicsBody.locator('.sf-pl-item').count()) === 126,
+      30000,
+    ));
+    const moreTopicsGone = (await topicsBody.locator('.sf-pl-footer-btn').count()) === 0;
+    report(
+      'UI: topics paging shows the first page, More topics appends the rest and disappears',
+      firstPageOk && /More topics \(26 more\)/.test(moreTopicsLabel) && allPagesOk && moreTopicsGone,
+      `first=${firstPageOk} label=${moreTopicsLabel} all=${allPagesOk} moreGone=${moreTopicsGone}`,
+    );
+
     report('UI: no page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
     await page.close();
     await browser.close().catch(() => {});
     browserRef.current = null;
     browser = null;
+
+    const pagedTopics = await fetchRaw(backendPort, '/api/forum/topics?offset=1&limit=2');
+    report(
+      'API: topics route echoes offset/limit and pages rows (total stays the unpaged count)',
+      pagedTopics.status === 200 &&
+        pagedTopics.body.offset === 1 &&
+        pagedTopics.body.limit === 2 &&
+        pagedTopics.body.rows.length === 2 &&
+        pagedTopics.body.total === 126,
+      JSON.stringify({
+        offset: pagedTopics.body?.offset,
+        limit: pagedTopics.body?.limit,
+        total: pagedTopics.body?.total,
+      }),
+    );
+    const clampedTopics = await fetchRaw(backendPort, '/api/forum/topics?offset=-4&limit=9999');
+    report(
+      'API: topics route clamps offset to >= 0 and limit to 500',
+      clampedTopics.status === 200 &&
+        clampedTopics.body.offset === 0 &&
+        clampedTopics.body.limit === 500 &&
+        clampedTopics.body.total === 126,
+      `offset=${clampedTopics.body?.offset} limit=${clampedTopics.body?.limit}`,
+    );
+
+    const apiCompose = await postJson(backendPort, '/api/forum/topic', {
+      title: 'API compose probe',
+      body: 'Posted straight through the HTTP route.',
+      tags: ['apicheck'],
+    });
+    const apiComposeRoot = rootLineOf(apiCompose.body?.topic?.slug ?? '');
+    report(
+      'API: POST topic creates the topic with the human author shape on disk',
+      apiCompose.status === 200 &&
+        apiCompose.body.ok === true &&
+        apiCompose.body.topic?.tags?.join() === 'apicheck' &&
+        apiComposeRoot?.title === 'API compose probe' &&
+        String(apiComposeRoot?.author ?? '').endsWith(' via web') &&
+        apiComposeRoot?.author_info?.role === 'human',
+      `${apiCompose.status} ${JSON.stringify(apiCompose.body?.topic)}`,
+    );
+    const apiGrounding = await postJson(backendPort, '/api/forum/topic', {
+      title: 'ng',
+      body: 'b',
+      tags: ['tool:x'],
+    });
+    report(
+      'API: POST topic with a tool:* tag and no excerpt answers 400 with the store message',
+      apiGrounding.status === 400 && String(apiGrounding.body?.error ?? '').includes('grounding required'),
+      `${apiGrounding.status}`,
+    );
+
+    const apiReply = await postJson(backendPort, '/api/forum/reply', {
+      id: toolRoot.id,
+      body: 'API reply probe.',
+      excerpt: 'api reply grounding',
+    });
+    const apiReplyEntry = topicLines(toolRoot.slug).find((e) => e.body === 'API reply probe.');
+    report(
+      'API: POST reply lands on disk under the root with the human author shape',
+      apiReply.status === 200 &&
+        apiReply.body.ok === true &&
+        apiReply.body.slug === toolRoot.slug &&
+        apiReplyEntry?.parent_id === toolRoot.id &&
+        String(apiReplyEntry?.author ?? '').endsWith(' via web') &&
+        apiReplyEntry?.author_info?.role === 'human' &&
+        apiReplyEntry?.grounding?.excerpt === 'api reply grounding',
+      `${apiReply.status}`,
+    );
+    const apiReplyUnknown = await postJson(backendPort, '/api/forum/reply', { id: 999999, body: 'nope' });
+    const apiComposeBad = await postJson(backendPort, '/api/forum/topic', { title: 'x' });
+    report(
+      'API: POST reply unknown id 404; POST topic missing body 400',
+      apiReplyUnknown.status === 404 &&
+        String(apiReplyUnknown.body?.error ?? '').includes('no entry') &&
+        apiComposeBad.status === 400,
+      `reply=${apiReplyUnknown.status} compose=${apiComposeBad.status}`,
+    );
 
     const degradedPort = await freePort();
     const degradedEnv = { ...process.env };

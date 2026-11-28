@@ -1,5 +1,5 @@
 import { copyTextToClipboard } from '@sf/lib/clipboard';
-import { registerPanelData } from '@sf/registry';
+import { registerPanelData, registerUtilityMenu } from '@sf/registry';
 import type {
   BadgeTone,
   DotTone,
@@ -12,7 +12,7 @@ import type { PopupField, PopupValue, PopupValues } from '@sf/types/popup';
 import { computed, reactive, ref, watch } from 'vue';
 import { requestConfirm } from '../confirm';
 import { cronToPattern, describeCron } from '../cronInfo';
-import { ensureTopicsLoaded, forum, setFilterDraft, setForumFilter } from '../forum';
+import { ensureTopicsLoaded, forum, loadMoreTopics, setFilterDraft, setForumFilter } from '../forum';
 import { fmtTime as fmtJobTime, fmtRelative } from '../jobText';
 import type { ModelCatalogView, ModelInfo, ModelTierMap } from '../modelInfo';
 import {
@@ -116,6 +116,8 @@ function chatList(pinned: boolean): { items: PanelListItem[]; empty?: string } {
 registerPanelData('chat-pinned', () => chatList(true));
 registerPanelData('chat-history', () => chatList(false));
 
+const MORE_TOPICS_ITEM_ID = 'forum-topics-more';
+
 registerPanelData('forum-topics', () => {
   ensureTopicsLoaded();
   if (forum.loading && forum.topics.length === 0) {
@@ -139,6 +141,7 @@ registerPanelData('forum-topics', () => {
       action: 'forum-topic-row',
     };
   });
+  const remaining = Math.max(0, forum.topicsTotal - forum.topics.length);
   return {
     items,
     empty: forum.topicsError
@@ -146,8 +149,44 @@ registerPanelData('forum-topics', () => {
       : forum.filter
         ? 'No topics match this filter.'
         : 'No forum topics yet.',
+    footer:
+      remaining > 0 && !forum.topicsError
+        ? {
+            id: MORE_TOPICS_ITEM_ID,
+            label: forum.loading ? 'Loading…' : `More topics (${remaining} more)`,
+            title: 'Append the next page of topics',
+            action: 'forum-topics-more',
+          }
+        : undefined,
   };
 });
+
+function filterDraftHasTag(tag: string): boolean {
+  const draft = forum.filterDraft.toLowerCase();
+  if (!draft.trim()) return false;
+  const esc = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`'${esc}'`).test(draft)) return true;
+  return new RegExp(`(^|[^a-z0-9:_-])${esc}(?![a-z0-9:_-])`).test(draft);
+}
+
+export function appendForumTagToFilter(tag: string): void {
+  const t = String(tag ?? '')
+    .trim()
+    .toLowerCase();
+  if (!t) return;
+  const draft = forum.filterDraft.trim();
+  forum.filterDraft = draft ? `${draft} AND '${t}'` : `'${t}'`;
+}
+
+registerUtilityMenu('forum-tags', () =>
+  (forum.census?.tags ?? []).map((t) => ({
+    id: t.tag,
+    label: t.tag,
+    detail: `× ${t.count}`,
+    iconKind: 'check' as const,
+    selected: filterDraftHasTag(t.tag),
+  })),
+);
 
 registerPanelData('forum-filter', () => ({ value: forum.filterDraft }));
 
@@ -1063,6 +1102,9 @@ export function handlePanelAction(action: string | undefined, payload: unknown):
       if (p.gesture === 'activate' && p.id) {
         store.openForumTopic(p.id ?? '');
       }
+      break;
+    case 'forum-topics-more':
+      if (p.gesture === 'button' || p.gesture === 'activate') void loadMoreTopics();
       break;
     case 'forum-filter-typing':
       if (typeof p.value === 'string') setFilterDraft(p.value);

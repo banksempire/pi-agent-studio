@@ -1330,6 +1330,10 @@ function forumErrorStatus(e) {
   return String(e?.message ?? '').startsWith('no ') ? 404 : 400;
 }
 
+function forumWebAuthor() {
+  return { author: `${process.env.USER ?? 'human'} via web`, authorInfo: { role: 'human' } };
+}
+
 function emitForumChangedIfWatcherBroken() {
   if (forumWatchBroken) emit({ type: 'forum_changed' });
 }
@@ -2191,12 +2195,71 @@ const server = createServer(async (req, res) => {
       if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
       const includeArchivedRaw = url.searchParams.get('includeArchived') ?? '';
       const includeArchived = includeArchivedRaw === 'true' || includeArchivedRaw === '1';
+      const offsetRaw = Number(url.searchParams.get('offset'));
+      const limitRaw = Number(url.searchParams.get('limit'));
+      const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
+      const limit = Number.isFinite(limitRaw) && limitRaw >= 1 ? Math.min(500, Math.floor(limitRaw)) : 100;
       try {
         const r = await forumStore.topicRows({
           filter: url.searchParams.get('filter') ?? '',
           includeArchived,
+          offset,
+          limit,
         });
-        sendJson(res, 200, r);
+        sendJson(res, 200, { rows: r.rows, total: r.total, offset, limit });
+      } catch (e) {
+        if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
+        throw e;
+      }
+      return;
+    }
+
+    if (p === '/api/forum/topic' && req.method === 'POST') {
+      if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        return sendJson(res, 400, { error: 'invalid JSON body' });
+      }
+      const { author, authorInfo } = forumWebAuthor();
+      try {
+        const entry = await forumStore.post({
+          title: body?.title,
+          body: body?.body,
+          tags: body?.tags,
+          excerpt: typeof body?.excerpt === 'string' ? body.excerpt : undefined,
+          author,
+          authorInfo,
+        });
+        emitForumChangedIfWatcherBroken();
+        sendJson(res, 200, { ok: true, topic: { id: entry.id, slug: entry.slug, tags: entry.tags } });
+      } catch (e) {
+        if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
+        throw e;
+      }
+      return;
+    }
+
+    if (p === '/api/forum/reply' && req.method === 'POST') {
+      if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        return sendJson(res, 400, { error: 'invalid JSON body' });
+      }
+      const { author, authorInfo } = forumWebAuthor();
+      try {
+        const entry = await forumStore.reply({
+          id: body?.id,
+          body: body?.body,
+          excerpt: typeof body?.excerpt === 'string' ? body.excerpt : undefined,
+          author,
+          authorInfo,
+        });
+        emitForumChangedIfWatcherBroken();
+        sendJson(res, 200, { ok: true, id: entry.id, slug: entry.slug });
       } catch (e) {
         if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
         throw e;

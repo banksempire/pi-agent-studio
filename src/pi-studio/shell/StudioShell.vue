@@ -9,7 +9,7 @@ import '../workspaceStorage';
 import { confirmDocument, confirmState, settleConfirm } from '../confirm';
 import { refreshAll as refreshForumAll } from '../forum';
 import { layout } from '../layout/loadLayout';
-import { handlePanelAction, usePanelDialogs } from '../layout/panelData';
+import { appendForumTagToFilter, handlePanelAction, usePanelDialogs } from '../layout/panelData';
 import { refreshModelCatalog } from '../modelInfo';
 import type { PeakHourEntry } from '../peakHours';
 import { type SessionSyncState, SYNC_STATES, useChatStore } from '../store/chat';
@@ -55,6 +55,15 @@ function onAction(e: FrameworkAction) {
       break;
     case 'forum-refresh':
       void refreshForumAll();
+      break;
+    case 'forum-compose':
+      store.openForumTopic('', placement, 'compose');
+      break;
+    case 'forum-groups':
+      store.openForumTopic('', placement, 'groups');
+      break;
+    case 'forum-tags':
+      if (typeof e.payload === 'string') appendForumTagToFilter(e.payload);
       break;
     case 'session-read-all':
       store.markAllRead();

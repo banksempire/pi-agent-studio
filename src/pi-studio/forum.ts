@@ -78,6 +78,7 @@ export interface ForumTopicRef {
 }
 
 export const FORUM_PAGE_SIZE = 200;
+export const FORUM_TOPICS_PAGE_SIZE = 100;
 export const FORUM_ARCHIVED_TAG = 'archived';
 
 const withArchivedFlag = (row: ForumTopicRow): ForumTopicRow => ({
@@ -85,12 +86,20 @@ const withArchivedFlag = (row: ForumTopicRow): ForumTopicRow => ({
   archived: Array.isArray(row.tags) && row.tags.includes(FORUM_ARCHIVED_TAG),
 });
 
-export async function loadForumTopics(filter: string): Promise<ForumTopicRow[]> {
+export async function loadForumTopics(
+  filter: string,
+  opts: { offset?: number; limit?: number } = {},
+): Promise<{ rows: ForumTopicRow[]; total: number }> {
   const q = new URLSearchParams();
   const f = filter.trim();
   if (f) q.set('filter', f);
-  const j = await api<{ rows?: ForumTopicRow[] }>(`/api/forum/topics?${q.toString()}`);
-  return (Array.isArray(j.rows) ? j.rows : []).map(withArchivedFlag);
+  q.set('offset', String(Math.max(0, opts.offset ?? 0)));
+  q.set('limit', String(Math.max(1, opts.limit ?? FORUM_TOPICS_PAGE_SIZE)));
+  const j = await api<{ rows?: ForumTopicRow[]; total?: number }>(`/api/forum/topics?${q.toString()}`);
+  return {
+    rows: (Array.isArray(j.rows) ? j.rows : []).map(withArchivedFlag),
+    total: typeof j.total === 'number' ? j.total : (j.rows ?? []).length,
+  };
 }
 
 export async function loadForumTopic(
@@ -124,8 +133,65 @@ export async function applyForumTags(topic: string, add: string[], remove: strin
   };
 }
 
+export async function createTopic(input: {
+  title: string;
+  body: string;
+  tags?: string[];
+  excerpt?: string;
+}): Promise<ForumTopicRef> {
+  const j = await api<{ ok?: boolean; topic?: ForumTopicRef }>('/api/forum/topic', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: input.title,
+      body: input.body,
+      tags: input.tags ?? [],
+      excerpt: input.excerpt ?? '',
+    }),
+  });
+  return {
+    id: j.topic?.id ?? 0,
+    slug: j.topic?.slug ?? '',
+    tags: Array.isArray(j.topic?.tags) ? (j.topic?.tags as string[]) : [],
+  };
+}
+
+export async function replyTo(
+  id: number,
+  body: string,
+  excerpt?: string,
+): Promise<{ id: number; slug: string }> {
+  const j = await api<{ ok?: boolean; id?: number; slug?: string }>('/api/forum/reply', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, body, excerpt: excerpt ?? '' }),
+  });
+  return { id: j.id ?? 0, slug: j.slug ?? '' };
+}
+
+export async function declareGroup(
+  group: string,
+  tags: string[],
+  dissolve = false,
+): Promise<{ name: string; tags: string[]; dissolved: boolean }> {
+  const j = await api<{
+    ok?: boolean;
+    group?: { group?: string; tags?: string[]; dissolved?: boolean };
+  }>('/api/forum/groups', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ group, tags, dissolve }),
+  });
+  return {
+    name: j.group?.group ?? group,
+    tags: Array.isArray(j.group?.tags) ? (j.group?.tags as string[]) : [],
+    dissolved: j.group?.dissolved === true,
+  };
+}
+
 interface ForumState {
   topics: ForumTopicRow[];
+  topicsTotal: number;
   filter: string;
   filterDraft: string;
   selectedTopic: ForumTopicMeta | null;
@@ -140,6 +206,7 @@ interface ForumState {
 
 export const forum = reactive<ForumState>({
   topics: [],
+  topicsTotal: 0,
   filter: '',
   filterDraft: '',
   selectedTopic: null,
@@ -174,15 +241,40 @@ let topicsReq = 0;
 
 export async function refreshTopics(): Promise<void> {
   const seq = ++topicsReq;
+  const limit = Math.max(FORUM_TOPICS_PAGE_SIZE, forum.topics.length);
   forum.loading = true;
   try {
-    const topics = await loadForumTopics(forum.filter);
+    const page = await loadForumTopics(forum.filter, { offset: 0, limit });
     if (seq !== topicsReq) return;
-    forum.topics = topics;
+    forum.topics = page.rows;
+    forum.topicsTotal = page.total;
     forum.topicsError = '';
   } catch (e) {
     if (seq !== topicsReq) return;
     forum.topics = [];
+    forum.topicsTotal = 0;
+    forum.topicsError = errorMessage(e);
+  } finally {
+    if (seq === topicsReq) forum.loading = false;
+  }
+}
+
+export async function loadMoreTopics(): Promise<void> {
+  if (forum.loading || forum.topics.length >= forum.topicsTotal) return;
+  const seq = ++topicsReq;
+  forum.loading = true;
+  try {
+    const page = await loadForumTopics(forum.filter, {
+      offset: forum.topics.length,
+      limit: FORUM_TOPICS_PAGE_SIZE,
+    });
+    if (seq !== topicsReq) return;
+    const known = new Set(forum.topics.map((t) => t.id));
+    for (const t of page.rows) if (!known.has(t.id)) forum.topics.push(t);
+    forum.topicsTotal = Math.max(forum.topicsTotal, page.total);
+    forum.topicsError = '';
+  } catch (e) {
+    if (seq !== topicsReq) return;
     forum.topicsError = errorMessage(e);
   } finally {
     if (seq === topicsReq) forum.loading = false;

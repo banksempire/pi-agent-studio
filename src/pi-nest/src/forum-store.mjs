@@ -300,7 +300,7 @@ function integerId(value, what) {
 
 function authorOf(author) {
   if (typeof author === 'string' && author.trim()) return author.trim();
-  return `${process.env.USER ?? 'unknown'} via forum CLI`;
+  return `${process.env.USER ?? 'unknown'} via forum`;
 }
 
 function groundingOf(opts) {
@@ -1529,7 +1529,12 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
         lastTs: Number(r.last_ts),
         author: typeof r.author === 'string' ? r.author : null,
       }));
-      return { rows, total: rows.length };
+      if (opts.limit === undefined) return { rows, total: rows.length };
+      const limit = pagingLimit(opts, 'topicRows');
+      const offsetRaw =
+        typeof opts.offset === 'number' ? opts.offset : Number.parseInt(String(opts.offset ?? 0), 10);
+      const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0;
+      return { rows: rows.slice(offset, offset + limit), total: rows.length, offset, limit };
     },
 
     async topicEntries(opts = {}) {

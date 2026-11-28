@@ -190,6 +190,23 @@
                     "id": "forum-refresh",
                     "icon": "↻",
                     "tooltip": "Refresh topics"
+                  },
+                  {
+                    "id": "forum-compose",
+                    "icon": "✎",
+                    "tooltip": "New topic",
+                    "closeMobilePanel": true
+                  },
+                  {
+                    "id": "forum-groups",
+                    "icon": "🗂",
+                    "tooltip": "Tag groups",
+                    "closeMobilePanel": true
+                  },
+                  {
+                    "id": "forum-tags",
+                    "icon": "checks",
+                    "tooltip": "Add a tag to the filter"
                   }
                 ],
                 "components": [

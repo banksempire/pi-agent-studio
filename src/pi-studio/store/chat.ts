@@ -949,8 +949,10 @@ function openPeakHours(placement?: Placement) {
   });
 }
 
-export function openForumTopic(topic: string | number, placement?: Placement) {
-  const props: { topic: string | number } = { topic };
+export type ForumViewMode = 'topic' | 'compose' | 'groups';
+
+export function openForumTopic(topic: string | number, placement?: Placement, mode: ForumViewMode = 'topic') {
+  const props: { topic: string | number; mode: ForumViewMode } = { topic, mode };
   if (!ws) return;
   const existing = ws.findTabGlobal(FORUM_TAB_ID);
   if (existing) {

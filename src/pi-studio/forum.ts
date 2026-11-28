@@ -161,7 +161,11 @@ export async function refreshEntries(): Promise<void> {
   const seq = ++entriesReq;
   forum.entriesLoading = true;
   try {
-    const page = await loadForumTopic(slug, { status: forum.filter, offset: 0 });
+    const page = await loadForumTopic(slug, {
+      status: forum.filter,
+      offset: 0,
+      limit: Math.max(FORUM_PAGE_SIZE, forum.entries.length),
+    });
     if (forum.selectedTopic !== slug || seq !== entriesReq) return;
     forum.entries = page.entries ?? [];
     forum.entryTotal = page.total ?? forum.entries.length;
@@ -182,6 +186,8 @@ export async function selectTopic(slug: string): Promise<void> {
   forum.selectedTopic = topic;
   forum.entries = [];
   forum.entryTotal = 0;
+  forum.archived = false;
+  forum.error = '';
   forum.focusEntryId = null;
   if (!topic) return;
   await refreshEntries();
@@ -191,21 +197,23 @@ export async function loadMoreEntries(): Promise<void> {
   const slug = forum.selectedTopic;
   if (!slug || forum.entriesLoading) return;
   if (forum.entries.length >= forum.entryTotal) return;
+  const seq = entriesReq;
   forum.entriesLoading = true;
   try {
     const page = await loadForumTopic(slug, {
       status: forum.filter,
       offset: forum.entries.length,
     });
-    if (forum.selectedTopic !== slug) return;
+    if (forum.selectedTopic !== slug || seq !== entriesReq) return;
     const known = new Set(forum.entries.map((e) => e.id));
     for (const e of page.entries ?? []) if (!known.has(e.id)) forum.entries.push(e);
     forum.entryTotal = page.total ?? forum.entryTotal;
     forum.error = '';
   } catch (e) {
-    if (forum.selectedTopic === slug) forum.error = errorMessage(e);
+    if (forum.selectedTopic !== slug || seq !== entriesReq) return;
+    forum.error = errorMessage(e);
   } finally {
-    if (forum.selectedTopic === slug) forum.entriesLoading = false;
+    if (forum.selectedTopic === slug && seq === entriesReq) forum.entriesLoading = false;
   }
 }
 

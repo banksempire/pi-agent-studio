@@ -1380,7 +1380,8 @@ async function forumTopicRows(store, status) {
     let entries = [];
     try {
       entries = await store.exportTopic({ topic: slug, json: true });
-    } catch {
+    } catch (e) {
+      console.error(`[backend] forum topic "${slug}" export failed:`, e?.message ?? e);
       continue;
     }
     const roots = entries.filter((e) => !e.parent_id);

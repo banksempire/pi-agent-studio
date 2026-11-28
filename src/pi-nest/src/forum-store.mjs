@@ -743,6 +743,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     const db = new DatabaseSync(dbFile());
     db.exec('PRAGMA journal_mode = DELETE');
     db.exec('PRAGMA synchronous = FULL');
+    db.exec('PRAGMA busy_timeout = 5000');
     return db;
   };
 
@@ -750,31 +751,21 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
     if (!fs.existsSync(dbFile())) return undefined;
     const db = new DatabaseSync(dbFile(), { readOnly: true });
     try {
+      db.exec('PRAGMA busy_timeout = 5000');
       return fn(db);
     } finally {
       db.close();
     }
   };
 
-  const readGroupsFromDb = () => {
-    try {
-      return (
-        withDbRead((db) => db.prepare('SELECT group_name AS name, tag AS tag FROM tag_groups').all()) ?? []
-      );
-    } catch {
-      return [];
-    }
-  };
+  const readGroupsFromDb = () =>
+    withDbRead((db) => db.prepare('SELECT group_name AS name, tag AS tag FROM tag_groups').all()) ?? [];
 
   const readSchemaVersion = () => {
-    try {
-      return (
-        withDbRead((db) => db.prepare('SELECT value AS value FROM meta WHERE key = ?').get('schema_version'))
-          ?.value ?? null
-      );
-    } catch {
-      return null;
-    }
+    return (
+      withDbRead((db) => db.prepare('SELECT value AS value FROM meta WHERE key = ?').get('schema_version'))
+        ?.value ?? null
+    );
   };
 
   const rebuildIndex = ({ groups }) => {
@@ -874,9 +865,25 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       }
       rebuildIndex({ groups: [] });
     } else {
-      const version = readSchemaVersion();
-      if (version !== SCHEMA_VERSION) {
-        rebuildIndex({ groups: readGroupsFromDb() });
+      let version = null;
+      let groups = [];
+      let corrupt = false;
+      try {
+        version = readSchemaVersion();
+        if (version !== SCHEMA_VERSION) groups = readGroupsFromDb();
+      } catch {
+        corrupt = true;
+      }
+      if (corrupt) {
+        const aside = `${dbFile()}.corrupt-${Date.now()}`;
+        fs.renameSync(dbFile(), aside);
+        process.stderr.write(
+          `forum-store: meta.db corrupt — moved aside to ${aside}; index rebuilt, exclusive groups lost — re-declare them\n`,
+        );
+        rebuildIndex({ groups: [] });
+        note = `meta.db corrupt - moved aside to ${path.basename(aside)}, index rebuilt from topic files`;
+      } else if (version !== SCHEMA_VERSION) {
+        rebuildIndex({ groups });
         note = 'meta.db schema version mismatch - index rebuilt (groups preserved)';
       }
     }
@@ -1102,21 +1109,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
           const db = openDbWrite();
           try {
             db.exec('BEGIN');
-            if (found.drift) {
-              refreshTopicRows(db, found);
-            } else {
-              const updated = db
-                .prepare(
-                  'UPDATE topics SET entry_count = entry_count + 1, reply_count = reply_count + 1, last_ts = ? WHERE id = ?',
-                )
-                .run(entry.ts, found.topicId);
-              if (updated.changes === 0) refreshTopicRows(db, found);
-            }
-            db.prepare('INSERT OR REPLACE INTO posts (id, topic_id, ts) VALUES (?, ?, ?)').run(
-              id,
-              found.topicId,
-              entry.ts,
-            );
+            refreshTopicRows(db, found);
             db.exec('COMMIT');
           } finally {
             db.close();
@@ -1188,12 +1181,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
             if (!persisted || JSON.stringify(persisted.tags) !== JSON.stringify(final)) {
               throw new ForumError(`tag rewrite of #${rootEntry.id} did not land in ${loc.slug} - retry`);
             }
-            db.prepare('DELETE FROM topic_tags WHERE topic_id = ?').run(loc.id);
-            const tagStmt = db.prepare('INSERT INTO topic_tags (topic_id, tag) VALUES (?, ?)');
-            for (const t of final) tagStmt.run(loc.id, t);
-            if (db.prepare('SELECT id AS id FROM topics WHERE id = ?').get(loc.id) === undefined) {
-              indexTopicEntries(db, readJsonl(loc.file), loc.slug);
-            }
+            refreshTopicRows(db, { topicId: loc.id, slug: loc.slug, file: loc.file });
             db.exec('COMMIT');
             await commitStore(
               root,
@@ -1242,12 +1230,7 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
           const db = openDbWrite();
           try {
             db.exec('BEGIN');
-            db.prepare('DELETE FROM topic_tags WHERE topic_id = ?').run(loc.id);
-            const tagStmt = db.prepare('INSERT INTO topic_tags (topic_id, tag) VALUES (?, ?)');
-            for (const t of final) tagStmt.run(loc.id, t);
-            if (db.prepare('SELECT id AS id FROM topics WHERE id = ?').get(loc.id) === undefined) {
-              indexTopicEntries(db, readJsonl(loc.file), loc.slug);
-            }
+            refreshTopicRows(db, { topicId: loc.id, slug: loc.slug, file: loc.file });
             db.exec('COMMIT');
             await commitStore(root, `untag #${loc.id}: -${remove.join(', ')}`);
             return { id: loc.id, slug: loc.slug, tags: final, removed: remove };
@@ -1468,7 +1451,10 @@ export function createForumStore({ dir, telemetryDb = null } = {}) {
       const days = daysWindow(opts.days);
       const rows = telemetryDb ? loadTelemetry(telemetryDb, days) : null;
       if (rows === null) {
-        return `telemetry unavailable (no readable studio.db at ${telemetryDb ?? 'telemetry db not configured'})\n`;
+        const why = telemetryDb
+          ? `no readable telemetry db at ${telemetryDb}`
+          : 'no telemetry db configured - set FORUM_TELEMETRY_DB';
+        return `telemetry unavailable (${why})\n`;
       }
       if (rows.length === 0) return `no tool usage in the last ${days} day(s)\n`;
       const counts = await readIndex((db) =>

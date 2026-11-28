@@ -57,7 +57,7 @@ function getJson(port, p) {
   });
 }
 
-function postJson(port, p, body) {
+function postJson(port, p, body, timeoutMs = 0) {
   return new Promise((resolve, reject) => {
     const payload = JSON.stringify(body ?? {});
     const req = http.request(
@@ -80,7 +80,17 @@ function postJson(port, p, body) {
         });
       },
     );
-    req.on('error', reject);
+    let timedOut = false;
+    req.on('error', () => {
+      if (!timedOut) reject(new Error('request failed'));
+    });
+    if (timeoutMs > 0) {
+      req.setTimeout(timeoutMs, () => {
+        timedOut = true;
+        req.destroy();
+        resolve({ status: 0, json: null });
+      });
+    }
     req.end(payload);
   });
 }
@@ -3341,6 +3351,35 @@ async function httpTests() {
       'jobs PATCH carries maintainer into the payload',
       patched?.status === 200 && probeJob?.payload?.maintainer === true,
       JSON.stringify([created?.status, patched?.status, probeJob?.payload]),
+    );
+
+    const fireStart = Date.now();
+    const fired = await postJson(port, `/api/jobs/${jobId}/run`, {}, 15000);
+    const fireMs = Date.now() - fireStart;
+    report(
+      'jobs run returns immediately with a run id (does not await delivery)',
+      fired.status === 200 && Number.isInteger(fired.json?.runId) && fireMs < 12000,
+      JSON.stringify([fired.status, fired.json, `${fireMs}ms`]),
+    );
+    const queuedNow = await getJson(port, `/api/jobs/${jobId}/runs?limit=5`);
+    const queuedRow = (queuedNow?.runs ?? []).find((r) => r.id === fired.json?.runId);
+    report(
+      'fired run sits in queued while the prompt is still running',
+      queuedRow?.status === 'queued' && !queuedRow?.finishedAt,
+      JSON.stringify(queuedNow?.runs),
+    );
+    fs.mkdirSync(STUB_STATE_DIR, { recursive: true });
+    fs.writeFileSync(path.join(STUB_STATE_DIR, 'release'), '');
+    let settledRow = null;
+    for (let i = 0; i < 150 && !settledRow; i++) {
+      await delay(200);
+      const rr = await getJson(port, `/api/jobs/${jobId}/runs?limit=5`);
+      settledRow = (rr?.runs ?? []).find((r) => r.id === fired.json?.runId && r.status === 'ok') ?? null;
+    }
+    report(
+      'detached run settles ok once the prompt releases',
+      settledRow?.status === 'ok',
+      JSON.stringify(settledRow),
     );
   } finally {
     child.kill('SIGTERM');

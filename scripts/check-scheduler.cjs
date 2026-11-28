@@ -302,6 +302,74 @@ async function schedulerTests() {
   }
 
   {
+    const jr = makeJournal('run-now-detached');
+    const reg = fakeRegistry();
+    const job = jr.insertJob(onceJob({ runAt: Date.now() + 3600_000, nextDue: Date.now() + 3600_000 }));
+    const s = new Scheduler({ journal: jr, registry: reg });
+    const before = Date.now();
+    const r = s.runNowDetached(job.id);
+    const syncMs = Date.now() - before;
+    report(
+      'run-now-detached returns immediately with a run id',
+      r.ok === true && Number.isInteger(r.runId) && syncMs < 1000,
+      JSON.stringify([r, `${syncMs}ms`]),
+    );
+    const atReturn = jr.listRuns(job.id).find((run) => run.id === r.runId);
+    report(
+      'run-now-detached run is queued right after the call',
+      atReturn?.status === 'queued' && !atReturn?.finishedAt,
+      JSON.stringify(atReturn),
+    );
+    await s.idle();
+    const settled = jr.listRuns(job.id).find((run) => run.id === r.runId);
+    report(
+      'run-now-detached settles ok',
+      settled?.status === 'ok' && reg.prompts.length === 1 && !!settled?.finishedAt,
+      JSON.stringify(settled),
+    );
+    const after = jr.getJob(job.id);
+    report(
+      'run-now-detached leaves schedule untouched',
+      after.enabled === true && after.nextDue === job.nextDue,
+    );
+    s.stop();
+  }
+
+  {
+    const jr = makeJournal('run-now-detached-fail');
+    const reg = fakeRegistry({ failPrompt: true });
+    const job = jr.insertJob(onceJob({ runAt: Date.now() + 3600_000, nextDue: Date.now() + 3600_000 }));
+    const s = new Scheduler({ journal: jr, registry: reg });
+    const r = s.runNowDetached(job.id);
+    report(
+      'run-now-detached failing prompt still returns ok:true with a run id',
+      r.ok === true && Number.isInteger(r.runId),
+      JSON.stringify(r),
+    );
+    await s.idle();
+    const settled = jr.listRuns(job.id).find((run) => run.id === r.runId);
+    report(
+      'run-now-detached failing prompt settles error with the message',
+      settled?.status === 'error' && /prompt exploded/.test(settled?.error ?? ''),
+      JSON.stringify(settled),
+    );
+    s.stop();
+  }
+
+  {
+    const jr = makeJournal('run-now-detached-missing');
+    const reg = fakeRegistry();
+    const s = new Scheduler({ journal: jr, registry: reg });
+    const r = s.runNowDetached('no-such-job');
+    report(
+      'run-now-detached unknown job reports not found synchronously',
+      r?.ok === false && r?.error === 'job not found' && reg.prompts.length === 0,
+      JSON.stringify(r),
+    );
+    s.stop();
+  }
+
+  {
     const jr = makeJournal('target-modes');
     const reg = fakeRegistry();
     const sessFile = path.join(TMP, 'existing.jsonl');

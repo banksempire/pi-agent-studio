@@ -221,18 +221,22 @@ export class Scheduler {
     }
     this.#emit('fired', this.#journal.getJob(job.id), runId);
     const fresh = this.#journal.getJob(job.id) ?? job;
+    return this.#deliverAndFinish(fresh, runId);
+  }
+
+  async #deliverAndFinish(job, runId) {
     let result;
     try {
-      result = await this.#deliver(fresh, runId);
+      result = await this.#deliver(job, runId);
     } catch (e) {
       const msg = String(e?.message ?? e);
       if (runId !== null) this.#journal.finishRun(runId, 'error', msg);
-      this.#emit('failed', fresh, runId, msg);
+      this.#emit('failed', job, runId, msg);
       console.error(`[scheduler] job '${job.name}' failed: ${msg}`);
       return { ok: false, runId, error: msg };
     }
     if (runId !== null) this.#journal.finishRun(runId, 'ok', '');
-    this.#emit('finished', fresh, runId, '', result?.sessionFile);
+    this.#emit('finished', job, runId, '', result?.sessionFile);
     return { ok: true, runId, sessionFile: result?.sessionFile };
   }
 
@@ -278,6 +282,30 @@ export class Scheduler {
     } finally {
       this.#governor.release(slot);
     }
+  }
+
+  runNowDetached(jobId) {
+    const job = this.#journal.getJob(jobId);
+    if (!job) return { ok: false, error: 'job not found' };
+    const runId = this.#journal.insertRun(job.id);
+    if (!runId) return { ok: false, error: 'run insert failed' };
+    this.#emit('fired', this.#journal.getJob(job.id), runId);
+    this.#runDetached(job, runId);
+    return { ok: true, runId };
+  }
+
+  #runDetached(job, runId) {
+    this.#waitForSlot(job)
+      .then((slot) =>
+        this.#deliverAndFinish(this.#journal.getJob(job.id) ?? job, runId).finally(() => {
+          this.#governor.release(slot);
+        }),
+      )
+      .catch((e) => {
+        const msg = String(e?.message ?? e);
+        if (runId !== null) this.#journal.finishRun(runId, 'error', msg);
+        console.error(`[scheduler] manual fire '${job.name}' failed: ${msg}`);
+      });
   }
 
   #acquire(job) {

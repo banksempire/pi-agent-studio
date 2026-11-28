@@ -1048,6 +1048,23 @@ async function main() {
       ) === 'web',
     );
 
+    const jobs = await import(path.join(PRODUCT_ROOT, 'bin', 'lib', 'jobs.mjs'));
+    report('waitSeconds defaults to 600 without --wait', jobs.waitSeconds({}) === 600);
+    report('waitSeconds 0 exits immediately', jobs.waitSeconds({ wait: '0' }) === 0);
+    report('waitSeconds 30 passes through', jobs.waitSeconds({ wait: '30' }) === 30);
+    report('waitSeconds negative falls back to 600', jobs.waitSeconds({ wait: -5 }) === 600);
+    report('waitSeconds unparsable falls back to 600', jobs.waitSeconds({ wait: 'abc' }) === 600);
+    report(
+      'runSettled queued without finishAt is unsettled',
+      jobs.runSettled({ status: 'queued' }) === false,
+    );
+    report(
+      'runSettled queued with finishedAt is settled',
+      jobs.runSettled({ status: 'queued', finishedAt: 123 }) === true,
+    );
+    report('runSettled ok is settled', jobs.runSettled({ status: 'ok' }) === true);
+    report('runSettled error is settled', jobs.runSettled({ status: 'error', error: 'x' }) === true);
+
     return isFailed() ? 1 : 0;
   } finally {
     studio(['-i', ID, 'down', '--yes']);

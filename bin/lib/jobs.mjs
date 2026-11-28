@@ -176,6 +176,34 @@ function jobUrl(id, suffix = '') {
   return `/api/jobs/${encodeURIComponent(id)}${suffix}`;
 }
 
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function waitSeconds(flags) {
+  const raw = flags.wait;
+  if (raw === undefined) return 600;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return 600;
+  return Math.floor(n);
+}
+
+export function runSettled(row) {
+  return row.status !== 'queued' || row.finishedAt != null;
+}
+
+async function pollRun(port, id, runId, waitSecs) {
+  const deadline = Date.now() + waitSecs * 1000;
+  for (;;) {
+    const r = await httpJson(port, `${jobUrl(id, '/runs')}?limit=200`, 5000);
+    if (r.status === 200) {
+      const runs = r.json?.runs ?? [];
+      const row = runs.find((run) => run.id === runId);
+      if (row && runSettled(row)) return row;
+    }
+    if (Date.now() >= deadline) return null;
+    await delay(2000);
+  }
+}
+
 export async function cmdJobs(out, instance, args) {
   const { positional, flags } = parseJobsArgs(args);
   const sub = positional[0] ?? 'list';
@@ -283,7 +311,20 @@ export async function cmdJobs(out, instance, args) {
     const port = await requireBackend(instance);
     const r = await postJson(port, jobUrl(id, '/run'), {}, 30000);
     if (r.status !== 200) throw new CliError(r.json?.error ?? `backend error ${r.status}`, 1);
-    out.line(`job ${id} fired (run #${r.json.runId}) — delivering now`);
+    const runId = r.json?.runId;
+    out.line(`job ${id} fired (run #${runId}) — delivering now`);
+    const wait = waitSeconds(flags);
+    if (wait === 0) return;
+    const row = await pollRun(port, id, runId, wait);
+    if (!row) {
+      out.line(`job ${id} fired (run #${runId}) — still running; poll with jobs runs ${id}`);
+      return;
+    }
+    if (row.status === 'error') {
+      throw new CliError(`run #${row.id} finished with status error${row.error ? `: ${row.error}` : ''}`, 1);
+    }
+    out.line(`run #${row.id} finished with status ${row.status}`);
+    if (row.error) out.line(`  ${row.error}`);
     return;
   }
   if (sub === 'enable' || sub === 'disable') {
@@ -351,6 +392,7 @@ function parseJobsArgs(rest) {
     'by',
     'name',
     'n',
+    'wait',
   ];
   for (let i = 0; i < rest.length; i++) {
     const t = rest[i];

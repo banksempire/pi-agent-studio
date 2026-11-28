@@ -178,22 +178,26 @@ function jobUrl(id, suffix = '') {
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function waitSeconds(flags) {
+export function waitSeconds(flags) {
   const raw = flags.wait;
-  if (raw === undefined || raw === true) return 600;
+  if (raw === undefined) return 600;
   const n = Number(raw);
   if (!Number.isFinite(n) || n < 0) return 600;
   return Math.floor(n);
 }
 
+export function runSettled(row) {
+  return row.status !== 'queued' || row.finishedAt != null;
+}
+
 async function pollRun(port, id, runId, waitSecs) {
   const deadline = Date.now() + waitSecs * 1000;
   for (;;) {
-    const r = await httpJson(port, `${jobUrl(id, '/runs')}?limit=5`, 5000);
+    const r = await httpJson(port, `${jobUrl(id, '/runs')}?limit=200`, 5000);
     if (r.status === 200) {
       const runs = r.json?.runs ?? [];
-      const row = runs.find((run) => run.id === runId) ?? runs[0];
-      if (row && (row.status !== 'queued' || row.finishedAt)) return row;
+      const row = runs.find((run) => run.id === runId);
+      if (row && runSettled(row)) return row;
     }
     if (Date.now() >= deadline) return null;
     await delay(2000);

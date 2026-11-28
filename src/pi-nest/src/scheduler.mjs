@@ -288,6 +288,7 @@ export class Scheduler {
     const job = this.#journal.getJob(jobId);
     if (!job) return { ok: false, error: 'job not found' };
     const runId = this.#journal.insertRun(job.id);
+    if (!runId) return { ok: false, error: 'run insert failed' };
     this.#emit('fired', this.#journal.getJob(job.id), runId);
     this.#runDetached(job, runId);
     return { ok: true, runId };

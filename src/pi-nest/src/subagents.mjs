@@ -391,6 +391,7 @@ export function createSubagentManager({
       governor.release(slot);
       run.finishedAt = Date.now();
       release(run);
+      writeReport(run);
       writeResultFile(run);
       feed.status(run.status);
       return;
@@ -483,16 +484,13 @@ export function createSubagentManager({
     try {
       const dir = path.join(baseDir(run.parent), run.id);
       if (!existsSync(dir)) return;
-      run.reportPath = path.join(dir, 'report.txt');
+      const reportPath = path.join(dir, 'report.txt');
       const content =
         run.status === 'completed'
           ? (run.result ?? '')
-          : [
-              `status: ${run.status}`,
-              `error: ${run.error ?? ''}`,
-              ...(run.result ? ['', run.result] : []),
-            ].join('\n');
-      writeFileSync(run.reportPath, content);
+          : [`status: ${run.status}`, `error: ${run.error ?? ''}`].join('\n');
+      writeFileSync(reportPath, content);
+      run.reportPath = reportPath;
     } catch (e) {
       console.error('[subagents] report write failed:', e?.message ?? e);
     }
@@ -565,7 +563,16 @@ export function createSubagentManager({
       for (const need of node.needs) {
         const reportPath = reports.get(need);
         const r = results.get(need);
-        if (typeof reportPath !== 'string' || !reportPath || !r) continue;
+        if (!r) continue;
+        if (Array.isArray(reportPath)) {
+          const paths = reportPath.filter((p) => typeof p === 'string' && p);
+          if (paths.length === 0) continue;
+          lines.push(
+            `- node '${need}' (node:${need}) ${r.status} — reports: ${paths.join(', ')} — preview: ${previewOf(r.text)}`,
+          );
+          continue;
+        }
+        if (typeof reportPath !== 'string' || !reportPath) continue;
         lines.push(
           `- node '${need}' (node:${need}) ${r.status} — report: ${reportPath} — preview: ${previewOf(r.text)}`,
         );
@@ -1132,12 +1139,18 @@ export function createSubagentManager({
           ? `workflow '${r.name}' completed`
           : `workflow '${r.name}' did not complete: ${r.error}`;
         const outputFiles = (r.outputFiles ?? []).filter((f) => existsSync(f));
+        const renderSlot = (reportPath) => {
+          if (Array.isArray(reportPath)) {
+            const paths = reportPath.filter((p) => typeof p === 'string' && p);
+            return paths.length > 0 ? paths.join(', ') : '-';
+          }
+          return reportPath ? String(reportPath) : '-';
+        };
         const body = [];
         body.push(`nodes:`, ...r.nodes.map((l) => `  ${l}`));
         body.push('reports:');
         for (const [nodeId, reportPath] of Object.entries(r.reports ?? {})) {
-          const value = Array.isArray(reportPath) ? reportPath.join(', ') : String(reportPath);
-          body.push(`  ${nodeId}: ${value}`.trimEnd());
+          body.push(`  ${nodeId}: ${renderSlot(reportPath)}`.trimEnd());
         }
         body.push(
           '',

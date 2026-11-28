@@ -301,9 +301,31 @@ async function engineTests() {
       previewBlockText.length < 560,
     String(previewBlockText.length),
   );
+  const fanBlock = engine.interpolatePrompt(
+    '{{a}}',
+    new Map([['a', { status: 'completed', text: 'FAN-A' }]]),
+    new Map([['a', ['/r1.txt', '/r2.txt', '/r3.txt']]]),
+  );
   report(
-    'forEach upstream (array report value) keeps the full-text fallback',
-    engine.interpolatePrompt('{{a}}', results, new Map([['a', ['/r1.txt', '/r2.txt']]])) === 'RESULT-A',
+    'forEach upstream (array report paths) inlines the aggregate reference block',
+    fanBlock === "[node 'a' completed — reports: /r1.txt, /r2.txt, /r3.txt — preview: FAN-A]",
+    fanBlock,
+  );
+  report(
+    'forEach array with null slots joins only the surviving paths',
+    engine.interpolatePrompt(
+      '{{a}}',
+      new Map([['a', { status: 'failed', text: 'F' }]]),
+      new Map([['a', ['/r1.txt', null, '']]]),
+    ) === "[node 'a' failed — reports: /r1.txt — preview: F]",
+  );
+  report(
+    'empty forEach report array keeps the full-text fallback',
+    engine.interpolatePrompt('{{a}}', results, new Map([['a', []]])) === 'RESULT-A',
+  );
+  report(
+    'forEach array of null slots keeps the full-text fallback',
+    engine.interpolatePrompt('{{a}}', results, new Map([['a', [null, null]]])) === 'RESULT-A',
   );
   report(
     'null report path keeps the full-text fallback',
@@ -1402,6 +1424,18 @@ async function managerTests() {
     queuedResult.nodes.some((l) => l.includes('queued:quick')) && queuedDisk.length === 1,
     JSON.stringify(queuedDisk.map((r) => [r.label, r.status])),
   );
+  const queuedSlowMeta = queuedDisk.find((r) => r.label === 'queued:slow');
+  report(
+    'aborted running child report.txt records status: aborted',
+    typeof queuedSlowMeta?.report === 'string' &&
+      fs.readFileSync(queuedSlowMeta.report, 'utf8') === 'status: aborted\nerror: parent aborted',
+    String(queuedSlowMeta?.report),
+  );
+  report(
+    'aborted children settle the reports map: written path for the runner, null for the queued',
+    typeof queuedResult.reports.slow === 'string' && queuedResult.reports.quick === null,
+    JSON.stringify(queuedResult.reports),
+  );
   const promptsForParent2 = childPrompts().filter((p) => p.file.includes('parent-2'));
   report(
     'queued child consumed zero model prompts',
@@ -1916,6 +1950,59 @@ async function managerTests() {
       JSON.stringify(wfAborted?.nodes ?? String(wfAborted?.message ?? '').slice(0, 80)),
     );
   }
+  console.log('abort path (forEach report slots)');
+  {
+    const abortManager = createSubagentManager({
+      sessionsRoot: SESSIONS_ROOT,
+      getSession: (id) => (id === parentId ? parentSession : null),
+      limits: { globalMax: 1, providerMax: 1, modelMax: 1 },
+    });
+    appendChildRule({ match: 'abortfan list probe', behavior: 'reply', reply: 'af-one\naf-two\naf-three' });
+    appendChildRule({ match: 'abortfan item probe', behavior: 'hang' });
+    const abortFanSpec = {
+      name: 'abortfan',
+      nodes: [
+        { id: 'list', prompt: 'abortfan list probe' },
+        { id: 'fan', needs: ['list'], forEach: 'list', prompt: 'abortfan item probe {{item}}' },
+        { id: 'gather', needs: ['fan'], prompt: 'abortfan gather never runs' },
+      ],
+    };
+    const abortFanCtrl = new AbortController();
+    const abortFanTool = abortManager.toolsFor(parentId).find((t) => t.name === 'workflow');
+    const abortFanRun = abortFanTool.execute('wf-abortfan', { spec: abortFanSpec }, abortFanCtrl.signal).then(
+      (v) => v,
+      (e) => e,
+    );
+    await delay(300);
+    abortFanCtrl.abort();
+    const abortFanResult = await abortFanRun;
+    const abortFanText = String(abortFanResult?.message ?? '');
+    const abortFanSlot = abortFanText.match(/^ {2}fan: (.+)$/m)?.[1] ?? '';
+    report(
+      'aborted forEach slots join without null entries or stray commas',
+      abortFanResult instanceof Error &&
+        abortFanSlot.startsWith('/') &&
+        !abortFanSlot.includes(', ') &&
+        !abortFanSlot.includes('null') &&
+        abortFanSlot.endsWith('report.txt'),
+      abortFanSlot,
+    );
+    report(
+      'aborted-run dependent renders a dash reports slot',
+      /^ {2}gather: -$/m.test(abortFanText),
+      abortFanText.match(/^ {2}gather: .*$/m)?.[0] ?? '',
+    );
+    const abortFanMetas = readChildResults('parent-1').filter((r) =>
+      String(r.label).startsWith('abortfan:fan#'),
+    );
+    report(
+      'aborted fan child report.txt records status: aborted',
+      abortFanMetas.length === 1 &&
+        typeof abortFanMetas[0]?.report === 'string' &&
+        fs.readFileSync(abortFanMetas[0].report, 'utf8') === 'status: aborted\nerror: parent aborted',
+      JSON.stringify([abortFanMetas.length, abortFanMetas[0]?.report]),
+    );
+  }
   manager.gc({ session: parentId });
 
   console.log('dynamic readiness (event-driven scheduling)');
@@ -2308,6 +2395,49 @@ async function managerTests() {
       typeof fanout.reports.list === 'string' && fs.existsSync(fanout.reports.list),
       JSON.stringify(fanout.reports.list),
     );
+    appendChildRule({ match: 'fan3 list probe', behavior: 'reply', reply: 'f3-alpha\nf3-beta\nf3-gamma' });
+    appendChildRule({
+      match: 'fan3 item probe',
+      behavior: 'reply',
+      reply: `FAN3-HEAD ${'z'.repeat(3000)} FAN3-TAIL`,
+    });
+    const fan3 = await reportManager.runWorkflow(parentId, {
+      name: 'fan3need',
+      nodes: [
+        { id: 'list', prompt: 'fan3 list probe' },
+        { id: 'fan', needs: ['list'], forEach: 'list', prompt: 'fan3 item probe {{item}} deeply' },
+        { id: 'gather', needs: ['fan'], prompt: 'fan3 gather probe: {{fan}} then stop' },
+      ],
+    });
+    const fan3Paths = Array.isArray(fan3.reports.fan) ? fan3.reports.fan : [];
+    const fan3Joined = fan3Paths.join(', ');
+    const fan3Ref = `[node 'fan' completed — reports: ${fan3Joined} — preview: FAN3-HEAD`;
+    const fan3ManifestLine = `- node 'fan' (node:fan) completed — reports: ${fan3Joined} — preview: FAN3-HEAD`;
+    const fan3Gather = childPrompts().find((p) => p.message.startsWith('fan3 gather probe:'));
+    report(
+      'dependent on a forEach upstream gets the report paths, never the joined text',
+      fan3.ok &&
+        Boolean(fan3Gather) &&
+        fan3Gather.message.includes(fan3Ref) &&
+        fan3Gather.message.includes(fan3ManifestLine) &&
+        !fan3Gather.message.includes('FAN3-TAIL') &&
+        !fan3Gather.message.includes('z'.repeat(600)) &&
+        fan3Gather.message.length < 2600,
+      `${fan3Gather?.message.length ?? 0} chars`,
+    );
+    report(
+      'forEach node reports map stays the 3-path item-order array',
+      fan3Paths.length === 3 &&
+        fan3Paths.every((p) => typeof p === 'string' && path.isAbsolute(p) && p.endsWith('report.txt')),
+      JSON.stringify(fan3Paths),
+    );
+    report(
+      'the full joined fan text lives on disk, outside the dependent prompt',
+      fan3.ok &&
+        fan3Paths.length === 3 &&
+        fan3Paths.every((p) => fs.readFileSync(p, 'utf8').includes('FAN3-TAIL')),
+      JSON.stringify(fan3Paths.map((p) => fs.existsSync(p))),
+    );
     appendChildRule({ match: 'report fail probe', behavior: 'fail' });
     const failRep = await reportManager.runWorkflow(parentId, {
       name: 'failrep',
@@ -2465,6 +2595,50 @@ async function managerTests() {
         path.isAbsolute(listLine) &&
         listLine.endsWith('report.txt'),
       `${fanLine} | ${listLine}`,
+    );
+    const renderNull = await wfTool
+      .execute('wf-render-3', {
+        spec: {
+          name: 'rendernull',
+          nodes: [
+            { id: 'boom', prompt: 'report fail probe' },
+            { id: 'after', needs: ['boom'], prompt: 'never runs after boom' },
+          ],
+        },
+      })
+      .then(
+        (v) => v,
+        (e) => e,
+      );
+    const renderNullText = String(renderNull?.message ?? '');
+    report(
+      'workflow result text renders a null report slot as a dash',
+      renderNull instanceof Error &&
+        /^ {2}after: -$/m.test(renderNullText) &&
+        /^ {2}boom: \//m.test(renderNullText),
+      renderNullText.split('\n').slice(1, 5).join(' | '),
+    );
+    const renderEmpty = await wfTool
+      .execute('wf-render-4', {
+        spec: {
+          name: 'renderempty',
+          nodes: [
+            { id: 'up', prompt: 'report fail probe' },
+            { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'never fan item {{item}}' },
+          ],
+        },
+      })
+      .then(
+        (v) => v,
+        (e) => e,
+      );
+    const renderEmptyText = String(renderEmpty?.message ?? '');
+    report(
+      'workflow result text renders an empty forEach reports array as a dash',
+      renderEmpty instanceof Error &&
+        /^ {2}fan: -$/m.test(renderEmptyText) &&
+        /^ {2}up: \//m.test(renderEmptyText),
+      renderEmptyText.split('\n').slice(1, 5).join(' | '),
     );
     console.log('forum board surface (main tools over the v2 store)');
     const plainWrite = reportManager.toolsFor(parentId).find((t) => t.name === 'forum-write');

@@ -272,7 +272,12 @@ export function interpolatePrompt(template, results, reportPaths = null) {
     const r = results.get(ref);
     if (!r) return `[no result from ${ref}]`;
     const reportPath = reportPaths?.get(ref);
-    if (typeof reportPath === 'string' && reportPath) {
+    if (Array.isArray(reportPath)) {
+      const paths = reportPath.filter((p) => typeof p === 'string' && p);
+      if (paths.length > 0) {
+        return `[node '${ref}' ${r.status} — reports: ${paths.join(', ')} — preview: ${previewOf(r.text)}]`;
+      }
+    } else if (typeof reportPath === 'string' && reportPath) {
       return `[node '${ref}' ${r.status} — report: ${reportPath} — preview: ${previewOf(r.text)}]`;
     }
     return r.text ?? '';

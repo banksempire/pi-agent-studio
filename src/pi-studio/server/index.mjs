@@ -2110,7 +2110,7 @@ const server = createServer(async (req, res) => {
       if (target.mode === 'file' && !existsSync(target.sessionFile)) {
         return sendJson(res, 400, { error: 'target session file not found' });
       }
-      const result = await scheduler.runNow(jobId);
+      const result = scheduler.runNowDetached(jobId);
       sendJson(
         res,
         result.ok ? 200 : 500,

@@ -58,7 +58,10 @@ commands:
                             --model, --think, --missed coalesce|skip)
   jobs edit <id> …          update a job (--name/--message/--at/--cron/--cwd/…)
   jobs rm <id>              delete a job and its run history
-  jobs run <id>             fire a job now (manual run, schedule untouched)
+  jobs run <id> [--wait <sec>]
+                            fire a job now (manual run, schedule untouched);
+                            --wait <sec> follows the run (default 600s),
+                            0 = exit right after firing
   jobs enable|disable <id>  toggle a job
   jobs runs <id> [-n N]     run history for a job
   peak-hours list [--provider <id>]

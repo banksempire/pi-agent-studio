@@ -282,7 +282,10 @@ pi-agent-studio [-i <instance>] <command> …        # auto-detects instance fro
                               --model, --think, --missed coalesce|skip, --by, --disabled
   jobs edit <id> …            update (--name/--message/--at/--cron/--nonpeak/--anytime/--session/--cwd/--model/--think/--missed)
   jobs rm <id>                delete job + run history
-  jobs run <id>               fire now (manual run; schedule untouched)
+  jobs run <id> [--wait <sec>]
+                              fire now (manual run; schedule untouched;
+                              --wait <sec> follows the run, default 600s,
+                              0 = exit right after firing)
   jobs enable|disable <id>    toggle without editing
   jobs runs <id> [-n N]       run history
   peak-hours list [--provider <id>]
@@ -508,11 +511,16 @@ SIGKILL restarts identically — same covenant as the prompt queue.
   the Scheduler panel's "Concurrent Job" subsection and applied at runtime
   via `Scheduler.setLimits` — no env vars.
   A due run that can't get a slot stays due and fires when one frees
-  (completion-triggered tick); `jobs run` waits for a slot too.
+  (completion-triggered tick); a manual `jobs run` queues behind the same
+  slots in the background.
 - **Missed periodic runs** (backend down across occurrences): per-job
   `--missed coalesce` (run once on catch-up, default) or `skip` (advance to
   the next occurrence, record a `skipped` run).
-- **Manual `jobs run <id>`** fires immediately without touching the schedule.
+- **Manual `jobs run <id>`** fires without touching the schedule. The fire
+  returns the run id immediately (the run sits `queued` through slot wait
+  and delivery); delivery continues in the background. `--wait <sec>`
+  follows the run and reports its terminal status (default 600s,
+  `--wait 0` exits right after firing).
 - **Once jobs** auto-disable after firing (kept for history); re-enabling
   recomputes `next_due` (a past `runAt` means "next tick").
 - **Boot sweep**: run rows stuck `queued` from a previous boot are marked

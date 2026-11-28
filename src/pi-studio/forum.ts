@@ -124,26 +124,6 @@ export async function applyForumTags(topic: string, add: string[], remove: strin
   };
 }
 
-export async function setForumGroup(
-  group: string,
-  tags: string[],
-  dissolve = false,
-): Promise<ForumTagGroup & { dissolved: boolean }> {
-  const j = await api<{ ok?: boolean; group?: { group?: string; tags?: string[]; dissolved?: boolean } }>(
-    '/api/forum/groups',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ group, tags, dissolve }),
-    },
-  );
-  return {
-    name: j.group?.group ?? group,
-    tags: Array.isArray(j.group?.tags) ? (j.group?.tags as string[]) : [],
-    dissolved: j.group?.dissolved === true,
-  };
-}
-
 interface ForumState {
   topics: ForumTopicRow[];
   filter: string;
@@ -151,12 +131,11 @@ interface ForumState {
   selectedTopic: ForumTopicMeta | null;
   entries: ForumEntry[];
   entryTotal: number;
-  entryOffset: number;
   census: ForumTagCensus | null;
-  error: string;
+  topicsError: string;
+  entryError: string;
   loading: boolean;
   entriesLoading: boolean;
-  focusEntryId: number | null;
 }
 
 export const forum = reactive<ForumState>({
@@ -166,12 +145,11 @@ export const forum = reactive<ForumState>({
   selectedTopic: null,
   entries: [],
   entryTotal: 0,
-  entryOffset: 0,
   census: null,
-  error: '',
+  topicsError: '',
+  entryError: '',
   loading: false,
   entriesLoading: false,
-  focusEntryId: null,
 });
 
 function errorMessage(e: unknown): string {
@@ -201,11 +179,11 @@ export async function refreshTopics(): Promise<void> {
     const topics = await loadForumTopics(forum.filter);
     if (seq !== topicsReq) return;
     forum.topics = topics;
-    forum.error = '';
+    forum.topicsError = '';
   } catch (e) {
     if (seq !== topicsReq) return;
     forum.topics = [];
-    forum.error = errorMessage(e);
+    forum.topicsError = errorMessage(e);
   } finally {
     if (seq === topicsReq) forum.loading = false;
   }
@@ -241,14 +219,12 @@ export async function refreshEntries(): Promise<void> {
     forum.selectedTopic = page.topic;
     forum.entries = Array.isArray(page.entries) ? page.entries : [];
     forum.entryTotal = page.total ?? forum.entries.length;
-    forum.entryOffset = forum.entries.length;
-    forum.error = '';
+    forum.entryError = '';
   } catch (e) {
     if ((forum.selectedTopic?.slug ?? '') !== topic.slug || seq !== entriesReq) return;
-    forum.error = errorMessage(e);
+    forum.entryError = errorMessage(e);
     forum.entries = [];
     forum.entryTotal = 0;
-    forum.entryOffset = 0;
   } finally {
     if ((forum.selectedTopic?.slug ?? '') === topic.slug && seq === entriesReq) {
       forum.entriesLoading = false;
@@ -258,25 +234,22 @@ export async function refreshEntries(): Promise<void> {
 
 export async function selectTopic(idOrSlug: string | number): Promise<void> {
   const ref = String(idOrSlug ?? '').trim();
-  forum.error = '';
-  forum.focusEntryId = null;
+  forum.entryError = '';
   if (!ref) {
     forum.selectedTopic = null;
     forum.entries = [];
     forum.entryTotal = 0;
-    forum.entryOffset = 0;
     return;
   }
   const optimistic: ForumTopicMeta = {
     id: /^\d+$/.test(ref) ? Number.parseInt(ref, 10) : 0,
-    slug: /^\d+$/.test(ref) ? ref : ref,
+    slug: ref,
     title: '',
     tags: [],
   };
   forum.selectedTopic = optimistic;
   forum.entries = [];
   forum.entryTotal = 0;
-  forum.entryOffset = 0;
   await refreshEntries();
 }
 
@@ -293,11 +266,10 @@ export async function loadMoreEntries(): Promise<void> {
     const known = new Set(forum.entries.map((e) => e.id));
     for (const e of page.entries ?? []) if (!known.has(e.id)) forum.entries.push(e);
     forum.entryTotal = page.total ?? forum.entryTotal;
-    forum.entryOffset = forum.entries.length;
-    forum.error = '';
+    forum.entryError = '';
   } catch (e) {
     if ((forum.selectedTopic?.slug ?? '') !== topic.slug || seq !== entriesReq) return;
-    forum.error = errorMessage(e);
+    forum.entryError = errorMessage(e);
   } finally {
     if ((forum.selectedTopic?.slug ?? '') === topic.slug && seq === entriesReq) {
       forum.entriesLoading = false;
@@ -323,12 +295,6 @@ export async function applyTags(
   void refreshTopics();
   void refreshCensus();
   return result;
-}
-
-export async function setGroup(group: string, tags: string[], dissolve = false): Promise<void> {
-  await setForumGroup(group, tags, dissolve);
-  void refreshCensus();
-  void refreshTopics();
 }
 
 export async function toggleArchive(topic: string | number): Promise<ForumTopicRef | null> {
@@ -360,16 +326,10 @@ export function scheduleRefresh(): void {
   }, 350);
 }
 
-export function focusEntry(id: number | null): void {
-  forum.focusEntryId = id && id > 0 ? id : null;
-}
-
 export function releaseForum(): void {
   forum.selectedTopic = null;
   forum.entries = [];
   forum.entryTotal = 0;
-  forum.entryOffset = 0;
-  forum.focusEntryId = null;
   if (refreshTimer !== null) {
     window.clearTimeout(refreshTimer);
     refreshTimer = null;

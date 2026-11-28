@@ -949,9 +949,8 @@ function openPeakHours(placement?: Placement) {
   });
 }
 
-export function openForumTopic(topic: string | number, entryId?: number, placement?: Placement) {
-  const props: { topic: string | number; entryId?: number } = { topic };
-  if (typeof entryId === 'number' && Number.isFinite(entryId)) props.entryId = entryId;
+export function openForumTopic(topic: string | number, placement?: Placement) {
+  const props: { topic: string | number } = { topic };
   if (!ws) return;
   const existing = ws.findTabGlobal(FORUM_TAB_ID);
   if (existing) {

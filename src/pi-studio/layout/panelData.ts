@@ -12,7 +12,7 @@ import type { PopupField, PopupValue, PopupValues } from '@sf/types/popup';
 import { computed, reactive, ref, watch } from 'vue';
 import { requestConfirm } from '../confirm';
 import { cronToPattern, describeCron } from '../cronInfo';
-import { ensureTopicsLoaded, forum, selectTopic, setFilterDraft, setForumFilter } from '../forum';
+import { ensureTopicsLoaded, forum, setFilterDraft, setForumFilter } from '../forum';
 import { fmtTime as fmtJobTime, fmtRelative } from '../jobText';
 import type { ModelCatalogView, ModelInfo, ModelTierMap } from '../modelInfo';
 import {
@@ -121,8 +121,8 @@ registerPanelData('forum-topics', () => {
   if (forum.loading && forum.topics.length === 0) {
     return { items: [], empty: 'Loading forum topics…' };
   }
-  if (forum.error && forum.topics.length === 0) {
-    return { items: [], empty: forum.error };
+  if (forum.topicsError && forum.topics.length === 0) {
+    return { items: [], empty: forum.topicsError };
   }
   const items = forum.topics.map((t) => {
     const archived = t.archived === true;
@@ -141,7 +141,11 @@ registerPanelData('forum-topics', () => {
   });
   return {
     items,
-    empty: forum.error ? forum.error : forum.filter ? 'No topics match this filter.' : 'No forum topics yet.',
+    empty: forum.topicsError
+      ? forum.topicsError
+      : forum.filter
+        ? 'No topics match this filter.'
+        : 'No forum topics yet.',
   };
 });
 
@@ -1057,7 +1061,6 @@ export function handlePanelAction(action: string | undefined, payload: unknown):
       break;
     case 'forum-topic-row':
       if (p.gesture === 'activate' && p.id) {
-        void selectTopic(p.id ?? '');
         store.openForumTopic(p.id ?? '');
       }
       break;

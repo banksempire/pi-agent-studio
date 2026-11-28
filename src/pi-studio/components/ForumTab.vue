@@ -1,11 +1,9 @@
 <script setup lang="ts">
 import { useTabResources } from '@sf/composables/tabResources';
-import { useHostedTab } from '@sf/composables/useHostedTab';
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
 import {
   applyTags as applyForumTags,
   type ForumEntry,
-  focusEntry,
   forum,
   loadMoreEntries,
   refreshCensus,
@@ -16,18 +14,16 @@ import {
 } from '../forum';
 import { fmtRelative } from '../jobText';
 
-const props = defineProps<{ topic?: string | number; entryId?: number }>();
+const props = defineProps<{ topic?: string | number }>();
 
 const actionError = ref('');
 const confirmArchive = ref(false);
 const archiving = ref(false);
 const tagInput = ref('');
-const hostedTab = useHostedTab();
 
 interface ForumNode {
   entry: ForumEntry;
   depth: number;
-  replies: number;
 }
 
 const topicActive = computed(() => forum.selectedTopic !== null);
@@ -56,11 +52,6 @@ const tree = computed<ForumNode[]>(() => {
       depthOf.set(e.id, 0);
     }
   }
-  const replyCount = new Map<number, number>();
-  for (const e of entries) {
-    const p = e.parent_id;
-    if (p && byId.has(p)) replyCount.set(p, (replyCount.get(p) ?? 0) + 1);
-  }
   const out: ForumNode[] = [];
   const queue = [...roots];
   const seen = new Set<number>();
@@ -69,7 +60,7 @@ const tree = computed<ForumNode[]>(() => {
     if (seen.has(e.id)) continue;
     seen.add(e.id);
     const depth = depthOf.get(e.id) ?? 0;
-    out.push({ entry: e, depth, replies: replyCount.get(e.id) ?? 0 });
+    out.push({ entry: e, depth });
     for (const c of entries) {
       if (c.parent_id !== e.id || seen.has(c.id)) continue;
       depthOf.set(c.id, depth + 1);
@@ -81,10 +72,7 @@ const tree = computed<ForumNode[]>(() => {
 
 const replyNodes = computed<ForumNode[]>(() => tree.value.filter((n) => n.entry.id !== rootEntry.value?.id));
 
-const activeGroups = computed(() => {
-  const tags = currentTags.value;
-  return (forum.census?.groups ?? []).filter((g) => g.tags.some((t) => tags.includes(t)));
-});
+const censusGroups = computed(() => forum.census?.groups ?? []);
 
 const censusTagOptions = computed(() => (forum.census?.tags ?? []).map((t) => t.tag));
 
@@ -153,39 +141,13 @@ async function showMore() {
   await loadMoreEntries();
 }
 
-async function scrollToEntry(id: number | null) {
-  if (!id) return;
-  await nextTick();
-  const doc = (hostedTab?.view.value ?? window).document;
-  const el = doc.querySelector(`[data-forum-entry="${id}"]`);
-  el?.scrollIntoView({ block: 'start' });
-}
-
-watch(
-  () => forum.focusEntryId,
-  (id) => {
-    if (id === null || forum.entriesLoading) return;
-    void scrollToEntry(id);
-  },
-);
-
-watch(
-  () => forum.entriesLoading,
-  (loading) => {
-    if (loading || forum.focusEntryId === null) return;
-    void scrollToEntry(forum.focusEntryId);
-  },
-);
-
 async function acquire(topic?: string | number) {
   confirmArchive.value = false;
   actionError.value = '';
   tagInput.value = '';
-  focusEntry(typeof props.entryId === 'number' ? props.entryId : null);
   void refreshTopics();
   void refreshCensus();
   await selectTopic((topic ?? '').toString().trim());
-  void scrollToEntry(forum.focusEntryId);
 }
 
 useTabResources({
@@ -193,13 +155,9 @@ useTabResources({
     void acquire(props.topic);
   },
   _on_tab_states_change_reload_resources(change) {
-    const prev = (change.prev ?? {}) as { topic?: string | number; entryId?: number };
-    const next = (change.next ?? {}) as { topic?: string | number; entryId?: number };
-    if ((prev.topic ?? '') !== (next.topic ?? '')) {
-      void acquire(next.topic);
-      return;
-    }
-    focusEntry(typeof next.entryId === 'number' ? next.entryId : null);
+    const prev = (change.prev ?? {}) as { topic?: string | number };
+    const next = (change.next ?? {}) as { topic?: string | number };
+    if ((prev.topic ?? '') !== (next.topic ?? '')) void acquire(next.topic);
   },
   _on_tab_close_release_resources() {
     releaseForum();
@@ -210,7 +168,7 @@ useTabResources({
 <template>
   <div class="forum-tab">
     <div v-if="!topicActive" class="forum-placeholder">
-      <template v-if="forum.error">{{ forum.error }}</template>
+      <template v-if="forum.topicsError">{{ forum.topicsError }}</template>
       <template v-else-if="forum.loading">Loading forum…</template>
       <template v-else>Pick a topic in the Forum panel to read it here.</template>
     </div>
@@ -276,7 +234,7 @@ useTabResources({
           <option v-for="t in censusTagOptions" :key="t" :value="t"></option>
         </datalist>
       </div>
-      <div v-for="g in activeGroups" :key="g.name" class="forum-group-ctl">
+      <div v-for="g in censusGroups" :key="g.name" class="forum-group-ctl">
         <span class="forum-group-name">{{ g.name }}</span>
         <div class="forum-group-seg" role="group" :aria-label="`Exclusive group ${g.name}`">
           <button
@@ -291,7 +249,7 @@ useTabResources({
         </div>
       </div>
       <div v-if="actionError" class="forum-error forum-error--action">{{ actionError }}</div>
-      <div v-else-if="forum.error" class="forum-error">{{ forum.error }}</div>
+      <div v-else-if="forum.entryError" class="forum-error">{{ forum.entryError }}</div>
       <div class="forum-entries">
         <div v-if="forum.entriesLoading && forum.entries.length === 0" class="forum-placeholder">Loading entries…</div>
         <div v-else-if="tree.length === 0" class="forum-placeholder">No entries yet.</div>

@@ -413,6 +413,30 @@ async function seedForum() {
       swapUnknown.status === 404 && swapBadBody.status === 400,
       `unknown=${swapUnknown.status} bad=${swapBadBody.status}`,
     );
+    const caseRemove = await postJson(backendPort, '/api/forum/tags', {
+      topic: swapRoot.id,
+      add: [],
+      remove: [' Done '],
+    });
+    const afterCaseRemove = await freshStoreTags(storeMod);
+    report(
+      'API: POST tags remove matches tags case/trim-insensitively (no silent no-op)',
+      caseRemove.status === 200 &&
+        !caseRemove.body.topic?.tags?.includes('done') &&
+        !rootLineOf(swapRoot.slug)?.tags?.includes('done') &&
+        !afterCaseRemove.get(swapRoot.id)?.includes('done'),
+      `${caseRemove.status} tags=${caseRemove.body.topic?.tags?.join()}`,
+    );
+    const badTagTypes = await postJson(backendPort, '/api/forum/tags', {
+      topic: swapRoot.id,
+      add: [],
+      remove: [7],
+    });
+    report(
+      'API: POST tags rejects non-string tag entries with 400',
+      badTagTypes.status === 400,
+      `${badTagTypes.status}`,
+    );
 
     const declare = await postJson(backendPort, '/api/forum/groups', {
       group: 'prio',
@@ -482,7 +506,6 @@ async function seedForum() {
     page.on('console', (m) => {
       if (m.type() !== 'error') return;
       const text = m.text();
-      if (text.includes('503')) return;
       if (text.includes('Failed to load resource') && text.includes('400')) return;
       pageErrors.push(`console: ${text}`);
     });
@@ -558,8 +581,10 @@ async function seedForum() {
 
     await filterInput.fill('');
     await applyBtn.click();
-    await waitUntil(async () => (await topicsBody.locator('.sf-pl-item').count()) === 5, 10000);
-    report('UI: clearing the filter restores the full list', true);
+    report(
+      'UI: clearing the filter restores the full list',
+      !!(await waitUntil(async () => (await topicsBody.locator('.sf-pl-item').count()) === 5, 10000)),
+    );
 
     await toolRowEl.click();
     await page
@@ -596,8 +621,22 @@ async function seedForum() {
         refChips === 1,
       `quotes=${quotes.length} refs=${refChips}`,
     );
-    const noSeg = await tab.locator('.forum-group-ctl').count();
-    report('UI: no segmented control for group-less topics', noSeg === 0, `groups=${noSeg}`);
+    const groupCtls = await tab.locator('.forum-group-ctl').count();
+    const segOn = await tab.locator('.forum-seg-btn--on').count();
+    report(
+      'UI: census groups render a segmented control for unaffiliated topics with no option highlighted',
+      groupCtls === 1 && segOn === 0,
+      `groups=${groupCtls} on=${segOn}`,
+    );
+    await tab.locator('.forum-seg-btn', { hasText: 'open' }).click();
+    await tab.locator('.forum-tag-chip', { hasText: 'open' }).waitFor({ timeout: 15000 });
+    const afterGroupClick = await freshStoreTags(storeMod);
+    report(
+      'UI: clicking an unaffiliated group member lands the tag on disk',
+      rootLineOf(toolRoot.slug)?.tags?.includes('open') === true &&
+        afterGroupClick.get(toolRoot.id)?.includes('open'),
+      `jsonl=${rootLineOf(toolRoot.slug)?.tags?.join()}`,
+    );
 
     await topicsBody.locator(`.sf-pl-item[data-id="${plainRoot.slug}"]`).click();
     await tab.locator('.forum-entry--d0').waitFor({ timeout: 15000 });
@@ -645,6 +684,15 @@ async function seedForum() {
     await tab.locator('.forum-entry--d0').waitFor({ timeout: 15000 });
     await tab.locator('.forum-head-actions .forum-btn[title^="Archive this topic"]').click();
     await tab.locator('.forum-confirm').waitFor({ timeout: 5000 });
+    await page.evaluate(() => {
+      window.__forumChangedCount = 0;
+      const es = new EventSource('/api/events');
+      es.onmessage = (e) => {
+        if (String(e.data ?? '').includes('"type":"forum_changed"')) window.__forumChangedCount += 1;
+      };
+      window.__forumChangedEs = es;
+    });
+    await delay(500);
     await tab.locator('.forum-confirm .forum-btn--danger').click();
     await tab.locator('.forum-tag-chip--archived').waitFor({ timeout: 15000 });
     const archivedOnDisk = await waitUntil(
@@ -667,13 +715,52 @@ async function seedForum() {
       archivedOnDisk && mutedRow,
       `disk=${archivedOnDisk} muted=${mutedRow}`,
     );
+    let changedPeak = 0;
+    for (let i = 0; i < 30 && changedPeak < 1; i++) {
+      await delay(100);
+      changedPeak = await page.evaluate(() => window.__forumChangedCount ?? 0);
+    }
+    await delay(2500);
+    changedPeak = await page.evaluate(() => window.__forumChangedCount ?? 0);
+    await page.evaluate(() => window.__forumChangedEs?.close());
+    report(
+      'SSE: a single UI mutation pushes exactly one forum_changed wave (never two)',
+      changedPeak === 1,
+      `count=${changedPeak}`,
+    );
 
     await filterInput.fill('');
     await applyBtn.click();
-    await waitUntil(async () => (await topicsBody.locator('.sf-pl-item').count()) === 4, 10000);
     report(
       'UI: clearing the filter after archiving shows the non-archived topics (archived hidden by default)',
-      true,
+      !!(await waitUntil(async () => (await topicsBody.locator('.sf-pl-item').count()) === 4, 10000)),
+    );
+    await filterInput.fill('triage OR archived');
+    await applyBtn.click();
+    await waitUntil(async () => (await topicsBody.locator('.sf-pl-item').count()) === 2, 10000);
+    await tab.locator('.forum-head-actions .forum-btn', { hasText: 'Unarchive' }).click();
+    const unarchivedOnDisk = await waitUntil(
+      () => rootLineOf(plainRoot.slug)?.tags?.includes('archived') !== true,
+      10000,
+    );
+    const unmutedRow = await waitUntil(
+      () =>
+        page.evaluate((slug) => {
+          const el = document.querySelector(`[data-sub-body="topics"] .sf-pl-item[data-id="${slug}"]`);
+          return !!el && !el.className.includes('sf-pl-item--muted');
+        }, plainRoot.slug),
+      15000,
+    );
+    report(
+      'UI: unarchive round-trip removes the archived tag on disk and un-mutes the row (SSE)',
+      unarchivedOnDisk && unmutedRow,
+      `disk=${unarchivedOnDisk} unmuted=${unmutedRow}`,
+    );
+    await filterInput.fill('');
+    await applyBtn.click();
+    report(
+      'UI: clearing the filter after unarchiving shows all five topics',
+      !!(await waitUntil(async () => (await topicsBody.locator('.sf-pl-item').count()) === 5, 10000)),
     );
     await topicsBody.locator(`.sf-pl-item[data-id="${toolRoot.slug}"]`).click();
     const liveReplySel = (id) => `[data-forum-entry="${id}"]`;

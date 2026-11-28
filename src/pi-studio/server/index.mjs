@@ -2249,10 +2249,15 @@ const server = createServer(async (req, res) => {
       if (!Array.isArray(add) || !Array.isArray(remove)) {
         return sendJson(res, 400, { error: 'add and remove must be arrays of tags' });
       }
+      if (add.some((t) => typeof t !== 'string') || remove.some((t) => typeof t !== 'string')) {
+        return sendJson(res, 400, { error: 'add and remove must be arrays of tags' });
+      }
       try {
         const page = await forumStore.topicEntries({ topic, limit: 1 });
-        const current = page.topic.tags;
-        const drop = remove.filter((t) => current.includes(t));
+        const current = page.topic.tags.map((t) => String(t).trim().toLowerCase());
+        const drop = [...new Set(remove.map((t) => t.trim().toLowerCase()))].filter((t) =>
+          current.includes(t),
+        );
         let tags = current;
         if (drop.length > 0) {
           const r = await forumStore.untag({ topic, tags: drop });
@@ -2697,6 +2702,8 @@ function watchForumDir() {
   try {
     w = watch(forumStore.dir, { recursive: true }, () => emitForumChanged());
   } catch {
+    forumWatchBroken = true;
+    console.error('[backend] forum fs.watch failed — forum_changed now fires on API mutations only');
     return;
   }
   forumWatcher = w;
@@ -2711,6 +2718,9 @@ function watchForumDir() {
   });
   w.on('close', () => {
     if (forumWatcher === w) forumWatcher = null;
+    if (forumWatchBroken) return;
+    forumWatchBroken = true;
+    console.error('[backend] forum fs.watch failed — forum_changed now fires on API mutations only');
   });
 }
 

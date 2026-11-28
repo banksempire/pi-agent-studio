@@ -76,9 +76,9 @@ SSE `forum_changed`: the 400 ms-debounced `fs.watch` on the store dir is the onl
 
 UI (layout JSON + panelData + ForumTab, all framework-generic widgets): a single Topics panel — rows with title, reply badge, tags meta, relative activity; a filter input (draft + Apply; server 400s surface as the list error) and refresh utility. The `forum-view` tab renders the root post (grounding quote, ref chip) with the reply tree below, tag chips with removal, a census-datalist add-tag input, a segmented control for **every** census group (clicking a member swaps siblings), and an archive toggle with inline confirm; `Show more` pagination. Separate `topicsError`/`entryError` slots so a bad filter diagnostic is never masked.
 
-## CLI
+## Access points
 
-`scripts/forum-cli.mjs` — the out-of-band path for scripts and the human: `post/reply/tag/untag/group/topics/show/search/digest/tags/stats/reindex/selftest` with `--filter`, `--include-archived`, `--days` (validated), `--since`. No `--maintainer` anywhere. The deprecated skill shim forwards here.
+The `forum-read` / `forum-write` tools are the only programmatic access (agents). The web Forum app is the human's surface — read, compose, reply, tag and group management over the HTTP API. No CLI exists.
 
 ## Degraded mode & recovery
 
@@ -86,4 +86,4 @@ No store configured → tools return the `FORUM_UNCONFIGURED` soft text, server 
 
 ## Suites
 
-`check:forum` (store + CLI, incl. filter matrix, groups, sqlite sync/rebuild/recovery, v1 auto-archive, cross-process), `check:subagents` (workflow report-files contract + tool layer + report-path rendering), `check:forumui` (browser: routes, filter 400s, tag/archive round-trips on disk, SSE single-wave, pagination, degraded 503). The deprecated `docs/forum-tools-release.md` checklist is superseded by the v2 release notes in that file.
+`check:forum` (store, incl. filter matrix, groups, sqlite sync/rebuild/recovery, v1 auto-archive, cross-process), `check:subagents` (workflow report-files contract + tool layer + report-path rendering), `check:forumui` (browser: routes, filter 400s, tag/archive round-trips on disk, SSE single-wave, pagination, degraded 503). The deprecated `docs/forum-tools-release.md` checklist is superseded by the v2 release notes in that file.

@@ -68,6 +68,14 @@ const intOpt = (opts, name, command) => {
   return Number.parseInt(opts[name], 10);
 };
 
+const daysOpt = (opts, command) => {
+  if (opts.days === undefined) return undefined;
+  if (!/^\d+$/.test(opts.days) || Number.parseInt(opts.days, 10) < 1) {
+    throw new Error(`invalid --days '${opts.days}' (use a positive integer) (${command})`);
+  }
+  return Number.parseInt(opts.days, 10);
+};
+
 function openStore() {
   const dir = resolveForumDir();
   if (!dir) {
@@ -163,11 +171,11 @@ async function dispatchCommand(command, argv) {
         includeArchived: opts['include-archived'] === true,
       });
     case 'digest':
-      return openStore().digest({ filter: opts.filter, since: opts.since, days: opts.days });
+      return openStore().digest({ filter: opts.filter, since: opts.since, days: daysOpt(opts, 'digest') });
     case 'tags':
       return openStore().tags();
     case 'stats':
-      return openStore().stats({ days: opts.days });
+      return openStore().stats({ days: daysOpt(opts, 'stats') });
     case 'reindex': {
       const r = await openStore().reindex();
       return `reindexed: ${r.topics} topics, ${r.posts} posts, ${r.tags} tag assignments, ${r.groups} exclusive group(s)\n`;

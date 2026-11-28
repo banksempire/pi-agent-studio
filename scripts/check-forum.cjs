@@ -589,6 +589,89 @@ async function sqliteTests() {
       dbGet('SELECT entry_count AS c FROM topics WHERE id = ?', t1.id).c === 4,
   );
   report('reindex preserves groups', (await migrated.tags()).includes('rg2:'));
+
+  {
+    const db = new DatabaseSync(dbPath);
+    db.prepare('UPDATE topics SET reply_count = 999 WHERE id = ?').run(t1.id);
+    db.close();
+  }
+  await migrated.tag({ topic: t1.id, tags: ['drift-heal'] });
+  const healedCounts = dbGet('SELECT entry_count, reply_count FROM topics WHERE id = ?', t1.id);
+  report(
+    'a tag mutation self-heals stale counts from the file',
+    healedCounts.entry_count === 4 && healedCounts.reply_count === 3,
+    JSON.stringify(healedCounts),
+  );
+  {
+    const db = new DatabaseSync(dbPath);
+    db.prepare('DELETE FROM topics WHERE id = ?').run(t1.id);
+    db.close();
+  }
+  const healedReply = await migrated.reply({ id: t1.id, body: 'restores a deleted topics row' });
+  const restoredRow = dbGet('SELECT entry_count, reply_count FROM topics WHERE id = ?', t1.id);
+  report(
+    'a reply mutation restores a deleted topics row',
+    healedReply.parent_id === t1.id && restoredRow.entry_count === 5 && restoredRow.reply_count === 4,
+    JSON.stringify(restoredRow),
+  );
+
+  fs.writeFileSync(dbPath, 'definitely not a sqlite database at all '.repeat(8));
+  const recovered = createForumStore({ dir });
+  const recoveredList = await recovered.topics();
+  report(
+    'a corrupt meta.db is moved aside and the index rebuilds from files',
+    recoveredList.includes('indexed topic') && recoveredList.includes('seq probe'),
+  );
+  const corruptAside = fs.readdirSync(dir).filter((f) => /^meta\.db\.corrupt-\d+$/.test(f));
+  report('the corrupt db file exists on disk aside', corruptAside.length === 1, corruptAside.join(','));
+  const recoveredReply = await recovered.reply({ id: t1.id, body: 'write after recovery' });
+  report(
+    'writes succeed after corrupt-db recovery',
+    recoveredReply.parent_id === t1.id && recoveredReply.id > 0,
+    String(recoveredReply.id),
+  );
+
+  const holdHelper = path.join(TMP, 'hold-lock.mjs');
+  fs.writeFileSync(
+    holdHelper,
+    `import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+const db = new DatabaseSync(process.argv[2]);
+db.exec('PRAGMA busy_timeout = 5000');
+db.exec('BEGIN EXCLUSIVE');
+fs.writeFileSync(process.argv[3], 'locked');
+await new Promise((resolve) => setTimeout(resolve, 700));
+db.exec('COMMIT');
+db.close();
+`,
+  );
+  const lockMarker = path.join(TMP, 'lock-held');
+  const holder = spawn(process.execPath, [holdHelper, dbPath, lockMarker], { stdio: 'ignore' });
+  const markerDeadline = Date.now() + 10000;
+  while (!fs.existsSync(lockMarker) && Date.now() < markerDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  let busyOut = null;
+  const busyErr = await caught(
+    recovered.topics().then((text) => {
+      busyOut = text;
+    }),
+  );
+  report(
+    'reads retry through a cross-process exclusive lock (busy_timeout)',
+    busyErr === null && busyOut !== null && busyOut.includes('indexed topic'),
+    busyErr?.message ?? '',
+  );
+  const holderCode = await new Promise((resolve) => {
+    holder.on('close', resolve);
+    holder.on('error', () => resolve(-1));
+  });
+  report('the lock holder exits 0', holderCode === 0, String(holderCode));
+  const storeSource = fs.readFileSync(STORE_SRC, 'utf8');
+  report(
+    'busy_timeout is set on write and read connections',
+    (storeSource.match(/PRAGMA busy_timeout = 5000/g) ?? []).length === 2,
+  );
 }
 
 async function concurrencyTests() {
@@ -869,9 +952,17 @@ async function boardViewTests(store, p1, r2) {
       tagsView.includes('status: confirmed | done | open | parked | wip | wontfix'),
   );
 
+  const noTele = await store.stats({});
   report(
-    'stats without a telemetry db reports unavailability',
-    (await store.stats({})).includes('telemetry unavailable'),
+    'stats without a telemetry db prints a clean one-liner',
+    noTele === 'telemetry unavailable (no telemetry db configured - set FORUM_TELEMETRY_DB)\n',
+    JSON.stringify(noTele),
+  );
+  const missingTelePath = path.join(TMP, 'no-such-tele.db');
+  const missingTele = createForumStore({ dir, telemetryDb: missingTelePath });
+  report(
+    'stats with an unreadable telemetry db names the path',
+    (await missingTele.stats({})).includes(`no readable telemetry db at ${missingTelePath}`),
   );
 
   const dbFile = path.join(TMP, 'tele.db');
@@ -1109,6 +1200,152 @@ async function v1ArchiveTests() {
   );
 }
 
+async function cliTests() {
+  console.log('cli surface');
+  const dir = path.join(TMP, 'cli');
+  const cli = path.join(PRODUCT_ROOT, 'scripts', 'forum-cli.mjs');
+  const cliEnv = { ...process.env, PI_STUDIO_FORUM_DIR: dir, FORUM_GIT: '0' };
+  delete cliEnv.FORUM_TELEMETRY_DB;
+  const runCli = (args, env = cliEnv) =>
+    spawnSync(process.execPath, [cli, ...args], { cwd: PRODUCT_ROOT, encoding: 'utf8', env });
+  const posted = runCli(['post', 'cli topic', '--body', 'cli body', '--tags', 'cli']);
+  report(
+    'cli post exits 0 and prints the id',
+    posted.status === 0 && /posted #\d+ as \S+/.test(posted.stdout),
+    JSON.stringify([posted.status, posted.stdout, posted.stderr]),
+  );
+  const match = /posted #(\d+) as (\S+)/.exec(posted.stdout) ?? [];
+  const topicId = Number.parseInt(match[1], 10);
+  const slug = match[2];
+  report(
+    'cli post created the topic file',
+    topicId === 1 && slug === '1-cli-topic' && fs.existsSync(path.join(dir, 'topics', `${slug}.jsonl`)),
+    `${topicId} ${slug}`,
+  );
+  const tagged = runCli(['tag', String(topicId), 'urgent']);
+  report(
+    'cli tag exits 0 and echoes the tag set',
+    tagged.status === 0 &&
+      tagged.stdout.includes(`tagged #${topicId} ${slug}`) &&
+      tagged.stdout.includes('urgent'),
+    tagged.stdout + tagged.stderr,
+  );
+  const reader = createForumStore({ dir });
+  const onDisk = await reader.topicEntries({ topic: slug });
+  report(
+    'cli tag lands on disk (fresh store read)',
+    onDisk.topic.tags.join() === 'cli,urgent' && onDisk.total === 1,
+    JSON.stringify(onDisk.topic),
+  );
+  const archived = runCli(['post', 'aside topic', '--body', 'aside body', '--tags', 'misc,archived']);
+  report('cli post with multiple tags exits 0', archived.status === 0, archived.stderr);
+  const userExample = "('cli' OR 'misc') AND NOT 'archived'";
+  const filtered = runCli(['topics', '--filter', userExample]);
+  report(
+    'cli topics --filter with a user-example expression lists the tagged topic',
+    filtered.status === 0 &&
+      filtered.stdout.includes('cli topic') &&
+      !filtered.stdout.includes('aside topic') &&
+      filtered.stdout.includes(`filter: ${userExample}`),
+    filtered.stdout + filtered.stderr,
+  );
+  const shown = runCli(['show', slug]);
+  report(
+    'cli show renders the topic',
+    shown.status === 0 && shown.stdout.includes(`== ${slug} ==`) && shown.stdout.includes('cli body'),
+    shown.stdout + shown.stderr,
+  );
+  const census = runCli(['tags']);
+  report(
+    'cli tags renders the census',
+    census.status === 0 && census.stdout.includes('cli × 1') && census.stdout.includes('urgent × 1'),
+    census.stdout + census.stderr,
+  );
+  const untagged = runCli(['untag', String(topicId), 'urgent']);
+  report(
+    'cli untag exits 0 and echoes the remaining tags',
+    untagged.status === 0 &&
+      untagged.stdout.includes(`untagged #${topicId}`) &&
+      untagged.stdout.includes('[cli]'),
+    untagged.stdout + untagged.stderr,
+  );
+  const afterUntag = await reader.topicEntries({ topic: slug });
+  report(
+    'cli untag round-trips on disk (fresh store read)',
+    afterUntag.topic.tags.join() === 'cli',
+    JSON.stringify(afterUntag.topic),
+  );
+  const reindexed = runCli(['reindex']);
+  report(
+    'cli reindex exits 0 and reports the rebuilt counts',
+    reindexed.status === 0 && /reindexed: 2 topics, \d+ posts/.test(reindexed.stdout),
+    reindexed.stdout + reindexed.stderr,
+  );
+  const badDays = runCli(['digest', '--days', 'x']);
+  report(
+    'cli digest --days rejects a non-integer',
+    badDays.status !== 0 && badDays.stderr.includes("invalid --days 'x'"),
+    badDays.stderr,
+  );
+  const zeroDays = runCli(['stats', '--days', '0']);
+  report(
+    'cli stats --days rejects zero',
+    zeroDays.status !== 0 && zeroDays.stderr.includes("invalid --days '0'"),
+    zeroDays.stderr,
+  );
+  const statsProc = runCli(['stats']);
+  report(
+    'cli stats without telemetry prints a clean one-liner',
+    statsProc.status === 0 &&
+      statsProc.stdout.split('\n').filter((l) => l.trim()).length === 1 &&
+      statsProc.stdout.includes('telemetry unavailable'),
+    JSON.stringify(statsProc.stdout),
+  );
+
+  const crossDir = path.join(TMP, 'cli-cross');
+  const spawnCliPost = (i) =>
+    new Promise((resolve) => {
+      const c = spawn(
+        process.execPath,
+        [cli, 'post', `cli cross ${i}`, '--body', `cross-process body ${i}`, '--tags', 'cross'],
+        { cwd: PRODUCT_ROOT, env: { ...process.env, PI_STUDIO_FORUM_DIR: crossDir, FORUM_GIT: '0' } },
+      );
+      let out = '';
+      c.stdout.on('data', (d) => (out += d));
+      c.stderr.on('data', (d) => (out += d));
+      c.on('close', (code) => resolve({ code, out }));
+    });
+  const procs = await Promise.all([0, 1, 2, 3].map(spawnCliPost));
+  report(
+    'all 4 concurrent cli post processes exit 0',
+    procs.every((r) => r.code === 0),
+    JSON.stringify(procs.map((r) => [r.code, r.out.trim()])),
+  );
+  const printedIds = procs.map((r) => Number.parseInt((/posted #(\d+)/.exec(r.out) ?? [])[1], 10));
+  const crossIds = idsUnder(crossDir);
+  report(
+    'all cli cross-process post ids persisted',
+    crossIds.length === 4 &&
+      new Set(printedIds).size === 4 &&
+      printedIds.every((id) => crossIds.includes(id)),
+    `disk ${crossIds.join(',')} printed ${printedIds.join(',')}`,
+  );
+  const crossMax = Math.max(...crossIds);
+  const crossMissing = [];
+  for (let i = 1; i <= crossMax; i++) if (!crossIds.includes(i)) crossMissing.push(i);
+  report('no id gaps across cli processes', crossMissing.length === 0, crossMissing.join(','));
+  const crossDb = new DatabaseSync(path.join(crossDir, 'meta.db'), { readOnly: true });
+  const crossTopics = crossDb.prepare('SELECT COUNT(*) AS c FROM topics').get().c;
+  crossDb.close();
+  report('cli cross-process meta.db sees every topic', crossTopics === 4, String(crossTopics));
+
+  report('cli unknown command exits non-zero', runCli(['nope']).status !== 0);
+  const plainEnv = { ...process.env, PI_STUDIO_FORUM_DIR: dir };
+  delete plainEnv.FORUM_GIT;
+  const selftestProc = runCli(['selftest'], plainEnv);
+  report('cli selftest exits 0', selftestProc.status === 0, selftestProc.stderr.slice(-300));
+}
+
 async function selftestTests() {
   console.log('runSelftest');
   try {
@@ -1133,6 +1370,7 @@ async function main() {
   await boardViewTests(store, p1, r2);
   await structuredReadTests();
   await v1ArchiveTests();
+  await cliTests();
   await selftestTests();
 
   try {

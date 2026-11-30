@@ -245,9 +245,11 @@ async function engineTests() {
   );
   const vPlain = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x' }] });
   report(
-    'bare node valid: session inheritance is the default',
-    vPlain.ok && vPlain.normalized.nodes[0].model === null,
-    vPlain.error ?? '',
+    'bare node rejected: the session model is no longer an implicit fallback',
+    !vPlain.ok &&
+      vPlain.error.includes('must set a model (plus thinking) or a tier') &&
+      vPlain.error.includes('no longer an implicit fallback'),
+    vPlain.error ?? 'accepted',
   );
   const split = engine.splitForEachEntries('a.ts\n- b.ts\n2. c.ts\n\na.ts');
   report(
@@ -345,25 +347,29 @@ async function engineTests() {
       r.error ?? 'accepted',
     );
   }
-  const vThreadAbsent = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x' }] });
+  const vThreadAbsent = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x' }] });
   report(
     'spec.thread absent stays valid and the normalized spec has no thread key',
     vThreadAbsent.ok && !('thread' in vThreadAbsent.normalized),
     vThreadAbsent.error ?? JSON.stringify(vThreadAbsent.normalized),
   );
-  const vFailBad = engine.validateSpec({ failure: 'boom', nodes: [{ id: 'a', prompt: 'x' }] });
+  const vFailBad = engine.validateSpec({ failure: 'boom', tier: 'high', nodes: [{ id: 'a', prompt: 'x' }] });
   report(
     'spec.failure invalid mode rejected',
     !vFailBad.ok && vFailBad.error.includes('spec.failure must be one of isolate|abort-all'),
     vFailBad.error ?? 'accepted',
   );
-  const vFailDefault = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x' }] });
+  const vFailDefault = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x' }] });
   report(
     'spec.failure defaults to isolate',
     vFailDefault.ok && vFailDefault.normalized.failure === 'isolate',
     JSON.stringify(vFailDefault.normalized?.failure),
   );
-  const vFailAbort = engine.validateSpec({ failure: 'abort-all', nodes: [{ id: 'a', prompt: 'x' }] });
+  const vFailAbort = engine.validateSpec({
+    failure: 'abort-all',
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'x' }],
+  });
   report(
     'spec.failure abort-all normalizes',
     vFailAbort.ok && vFailAbort.normalized.failure === 'abort-all',
@@ -405,14 +411,22 @@ async function engineTests() {
   okColl.push({ role: 'assistant', content: [{ type: 'text', text: 'fine' }], stopReason: 'stop' });
   report('collector clean when no error stop', okColl.error() === null, String(okColl.error()));
 
-  console.log('spec contract (qualified overrides, session inheritance, seconds timeouts)');
-  const vInherit = engine.validateSpec({ name: 'inh', nodes: [{ id: 'a', prompt: 'x' }] });
+  console.log(
+    'spec contract (explicit model or tier per node, provider-qualified overrides, seconds timeouts)',
+  );
+  const vSpecDefaults = engine.validateSpec({
+    name: 'inh',
+    model: 'prov/model-x',
+    thinking: 'low',
+    nodes: [{ id: 'a', prompt: 'x' }],
+  });
   report(
-    'node without model/thinking validates (session inheritance is the default)',
-    vInherit.ok &&
-      vInherit.normalized.nodes[0].model === null &&
-      vInherit.normalized.nodes[0].thinking === null,
-    JSON.stringify(vInherit.normalized?.nodes?.[0]),
+    'spec.model+spec.thinking with a bare node accepted and normalized',
+    vSpecDefaults.ok &&
+      vSpecDefaults.normalized.model === 'prov/model-x' &&
+      vSpecDefaults.normalized.thinking === 'low' &&
+      vSpecDefaults.normalized.nodes[0].model === null,
+    vSpecDefaults.error ?? JSON.stringify(vSpecDefaults.normalized),
   );
   const vQualified = engine.validateSpec({
     nodes: [{ id: 'a', prompt: 'x', model: 'prov/model-x', thinking: 'low' }],
@@ -442,46 +456,139 @@ async function engineTests() {
   );
   const vThinkOnly = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', thinking: 'high' }] });
   report(
-    'thinking alone valid (session model + explicit thinking)',
-    vThinkOnly.ok &&
-      vThinkOnly.normalized.nodes[0].model === null &&
-      vThinkOnly.normalized.nodes[0].thinking === 'high',
-    vThinkOnly.error ?? '',
+    'node thinking alone rejected: no model or tier to anchor it',
+    !vThinkOnly.ok && vThinkOnly.error.includes('must set a model (plus thinking) or a tier'),
+    vThinkOnly.error,
   );
-  const vTo = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
+  const vTo = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
   report(
     'timeout in seconds flows to node',
     vTo.ok && vTo.normalized.nodes[0].timeout === 5,
     vTo.error ?? '',
   );
-  const vToAbsent = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x' }] });
+  const vToAbsent = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x' }] });
   report(
     'timeout absent means unbounded (null)',
     vToAbsent.ok && vToAbsent.normalized.nodes[0].timeout === null,
   );
-  const vToZero = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: 0 }] });
+  const vToZero = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 0 }] });
   report(
     'timeout zero rejected',
     !vToZero.ok && vToZero.error.includes('positive number of seconds'),
     vToZero.error,
   );
-  const vToNeg = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: -2 }] });
+  const vToNeg = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: -2 }] });
   report(
     'timeout negative rejected',
     !vToNeg.ok && vToNeg.error.includes('positive number of seconds'),
     vToNeg.error,
   );
-  const vToNone = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: 'none' }] });
+  const vToNone = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 'none' }] });
   report(
     "timeout 'none' no longer part of the contract",
     !vToNone.ok && vToNone.error.includes('positive number of seconds'),
     vToNone.error,
   );
-  const vDefaults = engine.validateSpec({ defaults: { model: 'prov/m' }, nodes: [{ id: 'a', prompt: 'x' }] });
+  const vDefaults = engine.validateSpec({
+    defaults: { model: 'prov/m' },
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'x' }],
+  });
   report(
-    'spec.defaults block rejected',
-    !vDefaults.ok && vDefaults.error.includes('spec.defaults is not supported'),
+    'spec.defaults block rejected with the explicit-defaults remedy',
+    !vDefaults.ok &&
+      vDefaults.error.includes('spec.defaults is not supported') &&
+      vDefaults.error.includes('spec.model+spec.thinking / spec.tier as workflow defaults'),
     vDefaults.error,
+  );
+
+  console.log('spec model defaults (workflow-level model+thinking)');
+  const vSpecModelNoThink = engine.validateSpec({
+    model: 'prov/model-x',
+    nodes: [{ id: 'a', prompt: 'x', tier: 'high' }],
+  });
+  report(
+    'spec.model without spec.thinking rejected',
+    !vSpecModelNoThink.ok &&
+      vSpecModelNoThink.error.includes('spec.thinking is required when spec.model is set'),
+    vSpecModelNoThink.error,
+  );
+  const vSpecThinkNoModel = engine.validateSpec({
+    thinking: 'low',
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'x' }],
+  });
+  report(
+    'spec.thinking without spec.model rejected',
+    !vSpecThinkNoModel.ok && vSpecThinkNoModel.error.includes('spec.thinking requires spec.model'),
+    vSpecThinkNoModel.error,
+  );
+  const vSpecModelAndTier = engine.validateSpec({
+    model: 'prov/model-x',
+    thinking: 'low',
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'x' }],
+  });
+  report(
+    'spec.model + spec.tier rejected',
+    !vSpecModelAndTier.ok && vSpecModelAndTier.error.includes('set either spec.model or spec.tier, not both'),
+    vSpecModelAndTier.error,
+  );
+  const vSpecModelBare = engine.validateSpec({
+    model: 'bare-model',
+    thinking: 'low',
+    nodes: [{ id: 'a', prompt: 'x', tier: 'high' }],
+  });
+  report(
+    'bare spec.model rejected as ambiguous',
+    !vSpecModelBare.ok &&
+      vSpecModelBare.error.includes("spec.model must be provider-qualified 'provider/model'") &&
+      vSpecModelBare.error.includes('bare-model'),
+    vSpecModelBare.error,
+  );
+  const vSpecThinkingBad = engine.validateSpec({
+    model: 'prov/model-x',
+    thinking: 'banana',
+    nodes: [{ id: 'a', prompt: 'x', tier: 'high' }],
+  });
+  report(
+    'invalid spec.thinking level rejected',
+    !vSpecThinkingBad.ok && vSpecThinkingBad.error.includes('spec.thinking must be one of'),
+    vSpecThinkingBad.error,
+  );
+  const vNodeModelSpecTier = engine.validateSpec({
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'x', model: 'prov/model-x', thinking: 'low' }],
+  });
+  report(
+    'node.model + spec.tier accepted (node model wins at runtime)',
+    vNodeModelSpecTier.ok &&
+      vNodeModelSpecTier.normalized.tier === 'high' &&
+      vNodeModelSpecTier.normalized.nodes[0].model === 'prov/model-x',
+    vNodeModelSpecTier.error ?? '',
+  );
+  const vNodeTierSpecModel = engine.validateSpec({
+    model: 'prov/model-x',
+    thinking: 'low',
+    nodes: [{ id: 'a', prompt: 'x', tier: 'high' }],
+  });
+  report(
+    'node.tier + spec.model accepted (node tier wins at runtime)',
+    vNodeTierSpecModel.ok &&
+      vNodeTierSpecModel.normalized.model === 'prov/model-x' &&
+      vNodeTierSpecModel.normalized.nodes[0].tier === 'high',
+    vNodeTierSpecModel.error ?? '',
+  );
+  const vSpecModelNodeModelNoThink = engine.validateSpec({
+    model: 'prov/model-x',
+    thinking: 'low',
+    nodes: [{ id: 'a', prompt: 'x', model: 'prov/model-y' }],
+  });
+  report(
+    'spec.model + node.model without node thinking still rejected (node thinking rule)',
+    !vSpecModelNodeModelNoThink.ok &&
+      vSpecModelNodeModelNoThink.error.includes('thinking is required when overriding the model'),
+    vSpecModelNodeModelNoThink.error,
   );
 
   console.log('model resolution (qualified only)');
@@ -719,8 +826,13 @@ async function managerTests() {
 
   const wfDef = tools.find((t) => t.name === 'workflow');
   report(
-    'workflow guidelines tell the model not to mirror its own thinking level',
-    wfDef.promptGuidelines.some((g) => /omitting model and thinking inherits/.test(g)),
+    'workflow guidelines require an explicit model or tier per node',
+    wfDef.promptGuidelines.some((g) => /Every node needs an explicit model or tier/.test(g)),
+  );
+  report(
+    'workflow description states the no-session-model-fallback contract',
+    wfDef.description.includes('there is no session-model fallback') &&
+      wfDef.parameters.properties.spec.description.includes('model?+thinking?'),
   );
   report(
     'workflow description states blocking semantics',
@@ -761,8 +873,8 @@ async function managerTests() {
   const par = await manager.runWorkflow(parentId, {
     name: 'parallel',
     nodes: [
-      { id: 'routes', prompt: 'list the routes' },
-      { id: 'audit', prompt: 'audit the config file' },
+      { id: 'routes', prompt: 'list the routes', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'audit', prompt: 'audit the config file', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   report(
@@ -791,7 +903,7 @@ async function managerTests() {
   appendChildRule({ match: 'repair me', behavior: 'tool-then-empty' });
   const repairWf = await manager.runWorkflow(parentId, {
     name: 'repair',
-    nodes: [{ id: 'a', prompt: 'repair me' }],
+    nodes: [{ id: 'a', prompt: 'repair me', model: 'stub/stub-pro', thinking: 'off' }],
   });
   report(
     'repair re-prompt recovers result',
@@ -810,7 +922,7 @@ async function managerTests() {
   appendChildRule({ match: 'explode', behavior: 'fail' });
   const failWf = await manager.runWorkflow(parentId, {
     name: 'failwf',
-    nodes: [{ id: 'a', prompt: 'explode now' }],
+    nodes: [{ id: 'a', prompt: 'explode now', model: 'stub/stub-pro', thinking: 'off' }],
   });
   report(
     'failing workflow reports the node error',
@@ -1040,18 +1152,18 @@ async function managerTests() {
     const fair1Promise = fairManager.runWorkflow(fair1Id, {
       name: 'fair1',
       nodes: [
-        { id: 'a', prompt: 'fair slow one' },
-        { id: 'b', prompt: 'fair slow one' },
-        { id: 'c', needs: ['a'], prompt: 'fair slow one' },
+        { id: 'a', prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
+        { id: 'b', prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
+        { id: 'c', needs: ['a'], prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
       ],
     });
     await delay(80);
     const fair2Promise = fairManager.runWorkflow(fair2Id, {
       name: 'fair2',
       nodes: [
-        { id: 'a', prompt: 'fair slow two' },
-        { id: 'b', prompt: 'fair slow two' },
-        { id: 'c', prompt: 'fair slow two' },
+        { id: 'a', prompt: 'fair slow two', model: 'stub/stub-pro', thinking: 'off' },
+        { id: 'b', prompt: 'fair slow two', model: 'stub/stub-pro', thinking: 'off' },
+        { id: 'c', prompt: 'fair slow two', model: 'stub/stub-pro', thinking: 'off' },
       ],
     });
     const [fair1, fair2] = await Promise.all([fair1Promise, fair2Promise]);
@@ -1092,8 +1204,8 @@ async function managerTests() {
   const sameCwd = await manager.runWorkflow(parentId, {
     name: 'samewriter',
     nodes: [
-      { id: 'wa', prompt: 'slow write a', mode: 'write', cwd: TMP },
-      { id: 'wb', prompt: 'slow write b', mode: 'write', cwd: TMP },
+      { id: 'wa', prompt: 'slow write a', model: 'stub/stub-pro', thinking: 'off', mode: 'write', cwd: TMP },
+      { id: 'wb', prompt: 'slow write b', model: 'stub/stub-pro', thinking: 'off', mode: 'write', cwd: TMP },
     ],
   });
   const sameCwdMs = Date.now() - slowStart;
@@ -1102,8 +1214,22 @@ async function managerTests() {
   const diffCwd = await manager.runWorkflow(parentId, {
     name: 'diffwriter',
     nodes: [
-      { id: 'wc', prompt: 'slow write c', mode: 'write', cwd: path.join(TMP, 'wt-a') },
-      { id: 'wd', prompt: 'slow write d', mode: 'write', cwd: path.join(TMP, 'wt-b') },
+      {
+        id: 'wc',
+        prompt: 'slow write c',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+        mode: 'write',
+        cwd: path.join(TMP, 'wt-a'),
+      },
+      {
+        id: 'wd',
+        prompt: 'slow write d',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+        mode: 'write',
+        cwd: path.join(TMP, 'wt-b'),
+      },
     ],
   });
   const diffCwdMs = Date.now() - parStart;
@@ -1195,7 +1321,10 @@ async function managerTests() {
   appendChildRule({ match: 'feed probe stream', behavior: 'stream', reply: 'streamed final answer' });
   const feedWf = await manager.runWorkflow(
     parentId,
-    { name: 'feed', nodes: [{ id: 'a', prompt: 'feed probe stream' }] },
+    {
+      name: 'feed',
+      nodes: [{ id: 'a', prompt: 'feed probe stream', model: 'stub/stub-pro', thinking: 'off' }],
+    },
     {
       onUpdate: (u) => {
         const t = u?.content?.[0]?.text;
@@ -1298,7 +1427,10 @@ async function managerTests() {
   console.log('tool result disk paths');
   appendChildRule({ match: 'truncate probe', behavior: 'reply', reply: 'x'.repeat(6000) });
   const truncCall = await wfDef.execute('trunc-1', {
-    spec: { name: 'truncate', nodes: [{ id: 'a', prompt: 'truncate probe' }] },
+    spec: {
+      name: 'truncate',
+      nodes: [{ id: 'a', prompt: 'truncate probe', model: 'stub/stub-pro', thinking: 'off' }],
+    },
   });
   const truncText = truncCall?.content?.[0]?.text ?? '';
   const truncMetas = readChildResults('parent-1');
@@ -1342,7 +1474,7 @@ async function managerTests() {
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
   const hangPromise = manager.runWorkflow(parentId, {
     name: 'hang',
-    nodes: [{ id: 'a', prompt: 'hang tight forever' }],
+    nodes: [{ id: 'a', prompt: 'hang tight forever', model: 'stub/stub-pro', thinking: 'off' }],
   });
   await delay(300);
   const liveList = manager.list({});
@@ -1398,8 +1530,8 @@ async function managerTests() {
   const twoSlow = queuedManager.runWorkflow(parent2Id, {
     name: 'queued',
     nodes: [
-      { id: 'slow', prompt: 'hang tight forever' },
-      { id: 'quick', prompt: 'quick reply please' },
+      { id: 'slow', prompt: 'hang tight forever', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'quick', prompt: 'quick reply please', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   await delay(300);
@@ -1658,6 +1790,19 @@ async function managerTests() {
       tierNodeMeta?.thinkingApplied === 'low',
     JSON.stringify([rTierNode.error, tierNodeMeta?.modelApplied, tierNodeMeta?.thinkingApplied]),
   );
+  const rTierThink = await tierManager.runWorkflow(parentId, {
+    name: 'tier-think',
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'tier probe', thinking: 'low' }],
+  });
+  const tierThinkMeta = readChildResults('parent-1').find((r) => r.label === 'tier-think:a');
+  report(
+    'node thinking overrides the tier thinking while keeping the tier model',
+    rTierThink.ok &&
+      tierThinkMeta?.modelApplied === 'stub/stub-pro' &&
+      tierThinkMeta?.thinkingApplied === 'low',
+    JSON.stringify([rTierThink.error, tierThinkMeta?.modelApplied, tierThinkMeta?.thinkingApplied]),
+  );
   const rExplicit = await tierManager.runWorkflow(parentId, {
     name: 'tier-explicit',
     tier: 'high',
@@ -1756,38 +1901,40 @@ async function managerTests() {
     !flashBadWf.ok && flashBadWf.error.includes("unsupported thinking level 'medium' for model stub-flash"),
     flashBadWf.error,
   );
-  appendChildRule({ match: 'inherit probe', behavior: 'reply', reply: 'inherited config' });
-  const wfInherit = await manager.runWorkflow(parentId, {
-    name: 'inherit',
+  appendChildRule({ match: 'inherit probe', behavior: 'reply', reply: 'spec model config' });
+  const wfSpecModel = await manager.runWorkflow(parentId, {
+    name: 'specmodel',
+    model: 'stub/stub-pro',
+    thinking: 'off',
     nodes: [{ id: 'a', prompt: 'inherit probe' }],
   });
-  report('node without model/thinking runs on session config', wfInherit.ok, wfInherit.error);
-  const inheritMeta = readChildResults('parent-1').find((r) => r.label === 'inherit:a');
+  report('workflow spec.model default runs the node', wfSpecModel.ok, wfSpecModel.error);
+  const specModelMeta = readChildResults('parent-1').find((r) => r.label === 'specmodel:a');
   report(
-    'result.json records inherited model + session thinking (requested null, applied low)',
-    inheritMeta?.model === null &&
-      inheritMeta?.modelApplied === 'stub/stub-pro' &&
-      inheritMeta?.thinking === null &&
-      inheritMeta?.thinkingApplied === 'low',
+    'result.json records the workflow default model as applied (no session-model fallback)',
+    specModelMeta?.model === 'stub/stub-pro' &&
+      specModelMeta?.modelApplied === 'stub/stub-pro' &&
+      specModelMeta?.thinking === 'off' &&
+      specModelMeta?.thinkingApplied === 'off',
     JSON.stringify([
-      inheritMeta?.model,
-      inheritMeta?.modelApplied,
-      inheritMeta?.thinking,
-      inheritMeta?.thinkingApplied,
+      specModelMeta?.model,
+      specModelMeta?.modelApplied,
+      specModelMeta?.thinking,
+      specModelMeta?.thinkingApplied,
     ]),
   );
   report(
-    'child session ran at the inherited session thinking level',
-    childSessions().some((s) => s.file.includes(inheritMeta.id) && s.thinkingLevel === 'low'),
+    'child session ran at the spec thinking level',
+    childSessions().some((s) => s.file.includes(specModelMeta.id) && s.thinkingLevel === 'off'),
     JSON.stringify(childSessions().map((s) => [s.file.split('/').pop(), s.thinkingLevel])),
   );
   const thinkOnlyWf = await manager.runWorkflow(parentId, {
     name: 'thinkonly',
-    nodes: [{ id: 'a', prompt: 'thinking alone probe', thinking: 'high' }],
+    nodes: [{ id: 'a', prompt: 'thinking alone probe', model: 'stub/stub-pro', thinking: 'high' }],
   });
   const thinkOnlyMeta = readChildResults('parent-1').find((r) => r.label === 'thinkonly:a');
   report(
-    'thinking alone keeps the session model at the explicit level',
+    'node model + explicit high thinking applies both',
     thinkOnlyWf.ok &&
       thinkOnlyMeta?.modelApplied === 'stub/stub-pro' &&
       thinkOnlyMeta?.thinkingApplied === 'high',
@@ -1912,7 +2059,10 @@ async function managerTests() {
     const midCtrl = new AbortController();
     const midPromise = manager.runWorkflow(
       parentId,
-      { name: 'abortmid', nodes: [{ id: 'a', prompt: 'hang tight signal-mid' }] },
+      {
+        name: 'abortmid',
+        nodes: [{ id: 'a', prompt: 'hang tight signal-mid', model: 'stub/stub-pro', thinking: 'off' }],
+      },
       { signal: midCtrl.signal },
     );
     await delay(300);
@@ -1934,7 +2084,7 @@ async function managerTests() {
     const wfAborted = await manager
       .runWorkflow(
         parentId,
-        { name: 'abortspec', nodes: [{ id: 'a', prompt: 'x' }] },
+        { name: 'abortspec', nodes: [{ id: 'a', prompt: 'x', model: 'stub/stub-pro', thinking: 'off' }] },
         { signal: wfCtrl.signal },
       )
       .then(
@@ -1962,9 +2112,22 @@ async function managerTests() {
     const abortFanSpec = {
       name: 'abortfan',
       nodes: [
-        { id: 'list', prompt: 'abortfan list probe' },
-        { id: 'fan', needs: ['list'], forEach: 'list', prompt: 'abortfan item probe {{item}}' },
-        { id: 'gather', needs: ['fan'], prompt: 'abortfan gather never runs' },
+        { id: 'list', prompt: 'abortfan list probe', model: 'stub/stub-pro', thinking: 'off' },
+        {
+          id: 'fan',
+          needs: ['list'],
+          forEach: 'list',
+          prompt: 'abortfan item probe {{item}}',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+        },
+        {
+          id: 'gather',
+          needs: ['fan'],
+          prompt: 'abortfan gather never runs',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+        },
       ],
     };
     const abortFanCtrl = new AbortController();
@@ -2013,10 +2176,10 @@ async function managerTests() {
   const dyn = await manager.runWorkflow(parentId, {
     name: 'dyn',
     nodes: [
-      { id: 'a1', prompt: 'dyn slow a1' },
-      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 waits a1' },
-      { id: 'b1', prompt: 'dyn b1 quick' },
-      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 follows b1' },
+      { id: 'a1', prompt: 'dyn slow a1', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 waits a1', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b1', prompt: 'dyn b1 quick', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 follows b1', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   const dynMs = Date.now() - dynStart;
@@ -2047,10 +2210,10 @@ async function managerTests() {
   const iso = await manager.runWorkflow(parentId, {
     name: 'isolate',
     nodes: [
-      { id: 'a1', prompt: 'dyn fail a1' },
-      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs' },
-      { id: 'b1', prompt: 'dyn b1 quick' },
-      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 follows b1' },
+      { id: 'a1', prompt: 'dyn fail a1', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b1', prompt: 'dyn b1 quick', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 follows b1', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   report(
@@ -2082,10 +2245,10 @@ async function managerTests() {
     name: 'abortall',
     failure: 'abort-all',
     nodes: [
-      { id: 'a1', prompt: 'dyn fail a1' },
-      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs' },
-      { id: 'b1', prompt: 'dyn slow b1' },
-      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 never runs' },
+      { id: 'a1', prompt: 'dyn fail a1', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b1', prompt: 'dyn slow b1', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 never runs', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   report(
@@ -2112,9 +2275,9 @@ async function managerTests() {
     name: 'cont',
     output: 'out',
     nodes: [
-      { id: 'a1', prompt: 'dyn fail a1', onFailure: 'continue' },
-      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs' },
-      { id: 'out', prompt: 'dyn out node ok' },
+      { id: 'a1', prompt: 'dyn fail a1', model: 'stub/stub-pro', thinking: 'off', onFailure: 'continue' },
+      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'out', prompt: 'dyn out node ok', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   report(
@@ -2133,8 +2296,15 @@ async function managerTests() {
   const fan = await manager.runWorkflow(parentId, {
     name: 'fanfail',
     nodes: [
-      { id: 'up', prompt: 'dyn fail a1' },
-      { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'dyn fan item {{item}}' },
+      { id: 'up', prompt: 'dyn fail a1', model: 'stub/stub-pro', thinking: 'off' },
+      {
+        id: 'fan',
+        needs: ['up'],
+        forEach: 'up',
+        prompt: 'dyn fan item {{item}}',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+      },
     ],
   });
   report(
@@ -2157,9 +2327,16 @@ async function managerTests() {
     name: 'fancount',
     failure: 'abort-all',
     nodes: [
-      { id: 'up', prompt: 'dyn fail a1', onFailure: 'continue' },
-      { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'dyn fan item {{item}}' },
-      { id: 'side', prompt: 'acct slow side' },
+      { id: 'up', prompt: 'dyn fail a1', model: 'stub/stub-pro', thinking: 'off', onFailure: 'continue' },
+      {
+        id: 'fan',
+        needs: ['up'],
+        forEach: 'up',
+        prompt: 'dyn fan item {{item}}',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+      },
+      { id: 'side', prompt: 'acct slow side', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   report(
@@ -2176,9 +2353,17 @@ async function managerTests() {
     name: 'fanspare',
     output: 'out',
     nodes: [
-      { id: 'up', prompt: 'dyn fail a1', onFailure: 'continue' },
-      { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'dyn fan item {{item}}', onFailure: 'continue' },
-      { id: 'out', prompt: 'dyn out node ok' },
+      { id: 'up', prompt: 'dyn fail a1', model: 'stub/stub-pro', thinking: 'off', onFailure: 'continue' },
+      {
+        id: 'fan',
+        needs: ['up'],
+        forEach: 'up',
+        prompt: 'dyn fan item {{item}}',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+        onFailure: 'continue',
+      },
+      { id: 'out', prompt: 'dyn out node ok', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   report(
@@ -2208,7 +2393,7 @@ async function managerTests() {
     const capStart = Date.now();
     const cappedWf = await cappedManager.runWorkflow(parentId, {
       name: 'envcap',
-      nodes: [{ id: 'a', prompt: 'hang tight under env cap' }],
+      nodes: [{ id: 'a', prompt: 'hang tight under env cap', model: 'stub/stub-pro', thinking: 'off' }],
     });
     const capMs = Date.now() - capStart;
     report(
@@ -2309,6 +2494,7 @@ async function managerTests() {
     });
     const scanAudit = await reportManager.runWorkflow(parentId, {
       name: 'scanaudit',
+      tier: 'high',
       nodes: [
         { id: 'scan', prompt: 'report scan probe' },
         { id: 'audit', needs: ['scan'], prompt: 'report audit probe: {{scan}}' },
@@ -2374,6 +2560,7 @@ async function managerTests() {
     );
     const fanout = await reportManager.runWorkflow(parentId, {
       name: 'fanout',
+      tier: 'high',
       nodes: [
         { id: 'list', prompt: 'report scan probe' },
         { id: 'fan', needs: ['list'], forEach: 'list', prompt: 'report fan audit {{item}} closely' },
@@ -2403,6 +2590,7 @@ async function managerTests() {
     });
     const fan3 = await reportManager.runWorkflow(parentId, {
       name: 'fan3need',
+      tier: 'high',
       nodes: [
         { id: 'list', prompt: 'fan3 list probe' },
         { id: 'fan', needs: ['list'], forEach: 'list', prompt: 'fan3 item probe {{item}} deeply' },
@@ -2441,6 +2629,7 @@ async function managerTests() {
     appendChildRule({ match: 'report fail probe', behavior: 'fail' });
     const failRep = await reportManager.runWorkflow(parentId, {
       name: 'failrep',
+      tier: 'high',
       nodes: [
         { id: 'boom', prompt: 'report fail probe' },
         { id: 'after', needs: ['boom'], prompt: 'never runs after boom' },
@@ -2472,8 +2661,14 @@ async function managerTests() {
     const parity = await parityManager.runWorkflow(parentId, {
       name: 'parity',
       nodes: [
-        { id: 'scan', prompt: 'report scan probe' },
-        { id: 'audit', needs: ['scan'], prompt: 'report audit probe: {{scan}}' },
+        { id: 'scan', prompt: 'report scan probe', model: 'stub/stub-pro', thinking: 'off' },
+        {
+          id: 'audit',
+          needs: ['scan'],
+          prompt: 'report audit probe: {{scan}}',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+        },
       ],
     });
     report(
@@ -2526,6 +2721,7 @@ async function managerTests() {
     });
     const childWriteWf = await reportManager.runWorkflow(parentId, {
       name: 'childwrite',
+      tier: 'high',
       nodes: [{ id: 'a', prompt: 'child write probe' }],
     });
     report(
@@ -2536,7 +2732,11 @@ async function managerTests() {
     console.log('report files (workflow tool rendering)');
     const wfTool = reportManager.toolsFor(parentId).find((t) => t.name === 'workflow');
     const rendered = await wfTool.execute('wf-render', {
-      spec: { name: 'renderprobe', nodes: [{ id: 'solo', prompt: 'render probe' }] },
+      spec: {
+        name: 'renderprobe',
+        tier: 'high',
+        nodes: [{ id: 'solo', prompt: 'render probe' }],
+      },
     });
     const renderText = String(rendered?.content?.[0]?.text ?? '');
     const renderMeta = readChildResults('parent-1').find((r) => r.label === 'renderprobe:solo');
@@ -2561,6 +2761,7 @@ async function managerTests() {
       await reportManager.runWorkflow(parentId, {
         name: 'ghostthread',
         thread: 424242,
+        tier: 'high',
         nodes: [{ id: 'a', prompt: 'never runs' }],
       });
     } catch (e) {
@@ -2575,6 +2776,7 @@ async function managerTests() {
     const renderedFan = await wfTool.execute('wf-render-2', {
       spec: {
         name: 'renderfan',
+        tier: 'high',
         nodes: [
           { id: 'list', prompt: 'report scan probe' },
           { id: 'fan', needs: ['list'], forEach: 'list', prompt: 'report fan audit {{item}} closely' },
@@ -2600,6 +2802,7 @@ async function managerTests() {
       .execute('wf-render-3', {
         spec: {
           name: 'rendernull',
+          tier: 'high',
           nodes: [
             { id: 'boom', prompt: 'report fail probe' },
             { id: 'after', needs: ['boom'], prompt: 'never runs after boom' },
@@ -2622,6 +2825,7 @@ async function managerTests() {
       .execute('wf-render-4', {
         spec: {
           name: 'renderempty',
+          tier: 'high',
           nodes: [
             { id: 'up', prompt: 'report fail probe' },
             { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'never fan item {{item}}' },
@@ -2829,6 +3033,7 @@ async function managerTests() {
     });
     const unlisted = await reportManager.runWorkflow(parentId, {
       name: 'unlisted-tool',
+      tier: 'high',
       nodes: [{ id: 'solo', prompt: 'unlisted tool probe' }],
     });
     report(

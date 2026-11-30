@@ -30,11 +30,30 @@ export function validateSpec(spec) {
     return {
       ok: false,
       error:
-        'spec.defaults is not supported: nodes inherit the session model and thinking level; set timeout per node',
+        'spec.defaults is not supported: set the model or tier per node, or spec.model+spec.thinking / spec.tier as workflow defaults',
     };
   }
   if (spec.tier !== undefined && (typeof spec.tier !== 'string' || !TIERS.includes(spec.tier))) {
     return { ok: false, error: `spec.tier must be one of ${TIERS.join('|')}` };
+  }
+  const specModel = typeof spec.model === 'string' && spec.model.trim() ? spec.model : null;
+  if (specModel !== null && !specModel.includes('/')) {
+    return {
+      ok: false,
+      error: `spec.model must be provider-qualified 'provider/model' (bare '${specModel}' is ambiguous across providers)`,
+    };
+  }
+  if (specModel !== null && spec.thinking === undefined) {
+    return { ok: false, error: 'spec.thinking is required when spec.model is set' };
+  }
+  if (spec.thinking !== undefined && specModel === null) {
+    return { ok: false, error: 'spec.thinking requires spec.model' };
+  }
+  if (specModel !== null && spec.tier !== undefined) {
+    return { ok: false, error: 'set either spec.model or spec.tier, not both' };
+  }
+  if (spec.thinking !== undefined && !THINKING_LEVELS.includes(spec.thinking)) {
+    return { ok: false, error: `spec.thinking must be one of ${THINKING_LEVELS.join('|')}` };
   }
   if (spec.thread !== undefined) {
     return {
@@ -88,6 +107,14 @@ export function validateSpec(spec) {
       return {
         ok: false,
         error: `node '${raw.id}': thinking must be one of ${THINKING_LEVELS.join('|')}`,
+      };
+    }
+    const effectiveModel = model ?? specModel;
+    const effectiveTier = raw.tier ?? spec.tier ?? null;
+    if (effectiveModel === null && effectiveTier === null) {
+      return {
+        ok: false,
+        error: `node '${raw.id}': must set a model (plus thinking) or a tier - the session model is no longer an implicit fallback (set node model/tier, or spec.model+spec.thinking / spec.tier as workflow defaults)`,
       };
     }
     const timeout = normalizeTimeoutSec(raw.timeout);
@@ -166,6 +193,8 @@ export function validateSpec(spec) {
       name,
       output,
       tier: spec.tier ?? null,
+      model: specModel,
+      thinking: spec.thinking ?? null,
       failure: spec.failure ?? 'isolate',
       nodes: [...byId.values()].map(({ raw, needs, forEach, model, thinking, tier, timeout }) => ({
         id: raw.id,

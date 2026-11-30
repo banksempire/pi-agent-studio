@@ -692,13 +692,24 @@ export function createSubagentManager({
     async function runNode(nodeId) {
       const node = byId.get(nodeId);
       try {
-        const tiered = node.model ? { tier: null } : resolveTier(norm.tier, node.tier, resolveTierConfig);
-        if (tiered.error) {
-          results.set(nodeId, { status: 'failed', text: '', error: tiered.error });
-          return;
+        let tiered = { tier: null };
+        let wantedModel;
+        let wantedThinking;
+        if (node.model) {
+          wantedModel = node.model;
+          wantedThinking = node.thinking;
+        } else if (node.tier || norm.tier) {
+          tiered = resolveTier(norm.tier, node.tier, resolveTierConfig);
+          if (tiered.error) {
+            results.set(nodeId, { status: 'failed', text: '', error: tiered.error });
+            return;
+          }
+          wantedModel = tiered.model;
+          wantedThinking = node.thinking ?? tiered.thinking;
+        } else {
+          wantedModel = norm.model;
+          wantedThinking = node.thinking ?? norm.thinking;
         }
-        const wantedModel = tiered.tier ? tiered.model : node.model;
-        const wantedThinking = tiered.tier ? (node.thinking ?? tiered.thinking) : node.thinking;
         const resolved = resolveModelAndThinking(parent, wantedModel, wantedThinking);
         if (resolved.error) {
           results.set(nodeId, { status: 'failed', text: '', error: resolved.error });
@@ -1091,8 +1102,8 @@ export function createSubagentManager({
       label: 'Workflow',
       description: [
         'Run a deterministic multi-step workflow of sub-agents from a JSON spec (read-only unless a node sets mode write).',
-        'Nodes inherit this session\'s model and thinking level by default; overrides must be provider-qualified "provider/model"',
-        'plus an explicit thinking level (bare model ids are rejected as ambiguous across providers).',
+        'Every node must resolve to an explicit model or tier - node model (provider-qualified, plus thinking),',
+        'node tier, spec.tier, or spec.model+spec.thinking as the workflow default; there is no session-model fallback.',
         'Set spec.tier or per-node tier to "high"|"mid"|"low" to run nodes on the model configured in Model Configs -',
         'the tier supplies model and thinking; an explicit node model+thinking overrides the workflow tier; unconfigured tiers fail the node.',
         'Nodes accept timeout in seconds; omitted timeout means unbounded (PI_STUDIO_SUBAGENT_TIMEOUT_MS /',
@@ -1117,10 +1128,10 @@ export function createSubagentManager({
         'The workflow call runs to natural completion: a failed node skips its transitive dependents while unrelated',
         'nodes continue (spec.failure "abort-all" aborts the whole run instead) - never plan to keep working while it runs.',
         'For build pipelines: plan (read) -> implement (write, one task-worktree cwd per node) -> verify (write, run checks) -> review (read); merge task branches into your dev branch yourself afterwards.',
-        "Set thinking per node deliberately - omitting model and thinking inherits this session's model and thinking; override only with a provider-qualified model plus explicit thinking; non-reasoning models accept only off.",
+        'Every node needs an explicit model or tier - node-level or spec-level (spec.model+spec.thinking / spec.tier); model overrides are provider-qualified plus an explicit thinking level.',
         'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier - the tier supplies model and thinking, explicit node model+thinking overrides it, unconfigured tiers fail the node.',
         'On ladders without off (flash tiers) off/minimal map to the model floor; a per-node timeout in seconds bounds a node explicitly.',
-        'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model overrides provider-qualified with thinking stated.',
+        'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model overrides provider-qualified with thinking stated, every node carries a model or tier.',
         "If this tool fails, confuses you, or forces a workaround, file grounded feedback with this session's forum-write tool (post to a topic tagged tool:workflow, quoting the failing call in excerpt; improvement ideas go there too); check that topic for known issues and workarounds before heavy use.",
       ],
       parameters: typebox.Type.Object({
@@ -1128,7 +1139,7 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; omit to inherit the session model - bare ids rejected), thinking? (required when model is set; inherits session thinking otherwise), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), model?+thinking? (workflow default model, provider-qualified), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; needs thinking - bare ids rejected), thinking? (required when model is set), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),

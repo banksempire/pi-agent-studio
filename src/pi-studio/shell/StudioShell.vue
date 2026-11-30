@@ -7,15 +7,9 @@ import { computed, nextTick, ref, watch } from 'vue';
 import PeakHoursDialog from '../components/PeakHoursDialog.vue';
 import '../workspaceStorage';
 import { confirmDocument, confirmState, settleConfirm } from '../confirm';
-import {
-  FORUM_FILTERS,
-  type ForumFilter,
-  forum,
-  refreshAll as refreshForumAll,
-  setForumFilter,
-} from '../forum';
+import { refreshAll as refreshForumAll } from '../forum';
 import { layout } from '../layout/loadLayout';
-import { handlePanelAction, usePanelDialogs } from '../layout/panelData';
+import { appendForumTagToFilter, handlePanelAction, usePanelDialogs } from '../layout/panelData';
 import { refreshModelCatalog } from '../modelInfo';
 import type { PeakHourEntry } from '../peakHours';
 import { type SessionSyncState, SYNC_STATES, useChatStore } from '../store/chat';
@@ -29,15 +23,6 @@ registerUtilityMenu('session-filter', () =>
     label: s,
     iconKind: 'check' as const,
     selected: store.stateFilter[s],
-  })),
-);
-
-registerUtilityMenu('forum-filter', () =>
-  FORUM_FILTERS.map((f) => ({
-    id: f,
-    label: f,
-    iconKind: 'check' as const,
-    selected: forum.filter === f,
   })),
 );
 
@@ -71,8 +56,14 @@ function onAction(e: FrameworkAction) {
     case 'forum-refresh':
       void refreshForumAll();
       break;
-    case 'forum-filter':
-      if (typeof e.payload === 'string') setForumFilter(e.payload as ForumFilter);
+    case 'forum-compose':
+      store.openForumTopic('', placement, 'compose');
+      break;
+    case 'forum-groups':
+      store.openForumTopic('', placement, 'groups');
+      break;
+    case 'forum-tags':
+      if (typeof e.payload === 'string') appendForumTagToFilter(e.payload);
       break;
     case 'session-read-all':
       store.markAllRead();

@@ -7,6 +7,7 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { pathToFileURL } = require('node:url');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -244,9 +245,11 @@ async function engineTests() {
   );
   const vPlain = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x' }] });
   report(
-    'bare node valid: session inheritance is the default',
-    vPlain.ok && vPlain.normalized.nodes[0].model === null,
-    vPlain.error ?? '',
+    'bare node rejected: the session model is no longer an implicit fallback',
+    !vPlain.ok &&
+      vPlain.error.includes('must set a model (plus thinking) or a tier') &&
+      vPlain.error.includes('no longer an implicit fallback'),
+    vPlain.error ?? 'accepted',
   );
   const split = engine.splitForEachEntries('a.ts\n- b.ts\n2. c.ts\n\na.ts');
   report(
@@ -265,7 +268,7 @@ async function engineTests() {
 
   const results = new Map([['a', { status: 'completed', text: 'RESULT-A' }]]);
   report(
-    'interpolation replaces refs',
+    'interpolation without report paths falls back to the full result text',
     engine.interpolatePrompt('before {{a}} after', results) === 'before RESULT-A after',
   );
   report(
@@ -280,68 +283,93 @@ async function engineTests() {
   const refBlockText = engine.interpolatePrompt(
     'see {{a}}',
     new Map([['a', { status: 'completed', text: 'RESULT-A' }]]),
-    new Map([['a', 41]]),
+    new Map([['a', '/abs/sessions/_subagents/p1/child-1/report.txt']]),
   );
   report(
-    'interpolation with post ids inlines the compact reference block',
-    refBlockText === "see [forum post #41 — node 'a' completed — preview: RESULT-A]",
+    'interpolation with a report path inlines the report reference block',
+    refBlockText ===
+      "see [node 'a' completed — report: /abs/sessions/_subagents/p1/child-1/report.txt — preview: RESULT-A]",
     refBlockText,
   );
   const previewBlockText = engine.interpolatePrompt(
     '{{a}}',
     new Map([['a', { status: 'failed', text: 'x'.repeat(600) }]]),
-    new Map([['a', 42]]),
+    new Map([['a', '/abs/report.txt']]),
   );
   report(
-    'reference block previews truncate near 500 chars with ellipsis',
-    previewBlockText.startsWith("[forum post #42 — node 'a' failed — preview: ") &&
+    'report reference block previews truncate near 500 chars with ellipsis',
+    previewBlockText.startsWith("[node 'a' failed — report: /abs/report.txt — preview: ") &&
       previewBlockText.endsWith('…]') &&
       previewBlockText.length < 560,
     String(previewBlockText.length),
   );
-  const vThread = engine.validateSpec({ thread: 41, nodes: [{ id: 'a', prompt: 'x' }] });
-  report(
-    'spec.thread positive integer normalizes',
-    vThread.ok && vThread.normalized.thread === 41,
-    vThread.error ?? JSON.stringify(vThread.normalized?.thread),
+  const fanBlock = engine.interpolatePrompt(
+    '{{a}}',
+    new Map([['a', { status: 'completed', text: 'FAN-A' }]]),
+    new Map([['a', ['/r1.txt', '/r2.txt', '/r3.txt']]]),
   );
-  const vThreadStr = engine.validateSpec({ thread: '41', nodes: [{ id: 'a', prompt: 'x' }] });
   report(
-    'spec.thread numeric string accepted',
-    vThreadStr.ok && vThreadStr.normalized.thread === 41,
-    vThreadStr.error ?? '',
+    'forEach upstream (array report paths) inlines the aggregate reference block',
+    fanBlock === "[node 'a' completed — reports: /r1.txt, /r2.txt, /r3.txt — preview: FAN-A]",
+    fanBlock,
   );
-  const vThreadBad = engine.validateSpec({ thread: 'abc', nodes: [{ id: 'a', prompt: 'x' }] });
   report(
-    'spec.thread non-integer rejected',
-    !vThreadBad.ok && vThreadBad.error.includes('positive integer'),
-    vThreadBad.error ?? 'accepted',
+    'forEach array with null slots joins only the surviving paths',
+    engine.interpolatePrompt(
+      '{{a}}',
+      new Map([['a', { status: 'failed', text: 'F' }]]),
+      new Map([['a', ['/r1.txt', null, '']]]),
+    ) === "[node 'a' failed — reports: /r1.txt — preview: F]",
   );
-  const vThreadZero = engine.validateSpec({ thread: 0, nodes: [{ id: 'a', prompt: 'x' }] });
   report(
-    'spec.thread zero rejected',
-    !vThreadZero.ok && vThreadZero.error.includes('positive integer'),
-    vThreadZero.error ?? 'accepted',
+    'empty forEach report array keeps the full-text fallback',
+    engine.interpolatePrompt('{{a}}', results, new Map([['a', []]])) === 'RESULT-A',
   );
-  const vThreadAbsent = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x' }] });
   report(
-    'spec.thread absent normalizes to null',
-    vThreadAbsent.ok && vThreadAbsent.normalized.thread === null,
-    JSON.stringify(vThreadAbsent.normalized?.thread),
+    'forEach array of null slots keeps the full-text fallback',
+    engine.interpolatePrompt('{{a}}', results, new Map([['a', [null, null]]])) === 'RESULT-A',
   );
-  const vFailBad = engine.validateSpec({ failure: 'boom', nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'null report path keeps the full-text fallback',
+    engine.interpolatePrompt('{{a}}', results, new Map([['a', null]])) === 'RESULT-A',
+  );
+  const threadForms = [
+    ['positive integer', { thread: 41 }],
+    ['numeric string', { thread: '41' }],
+    ['zero', { thread: 0 }],
+    ['garbage string', { thread: 'abc' }],
+  ];
+  for (const [form, extra] of threadForms) {
+    const r = engine.validateSpec({ ...extra, nodes: [{ id: 'a', prompt: 'x' }] });
+    report(
+      `spec.thread rejected in ${form} form with the no-longer-supported error`,
+      !r.ok && r.error.includes('spec.thread is no longer supported') && r.error.includes('report files'),
+      r.error ?? 'accepted',
+    );
+  }
+  const vThreadAbsent = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x' }] });
+  report(
+    'spec.thread absent stays valid and the normalized spec has no thread key',
+    vThreadAbsent.ok && !('thread' in vThreadAbsent.normalized),
+    vThreadAbsent.error ?? JSON.stringify(vThreadAbsent.normalized),
+  );
+  const vFailBad = engine.validateSpec({ failure: 'boom', tier: 'high', nodes: [{ id: 'a', prompt: 'x' }] });
   report(
     'spec.failure invalid mode rejected',
     !vFailBad.ok && vFailBad.error.includes('spec.failure must be one of isolate|abort-all'),
     vFailBad.error ?? 'accepted',
   );
-  const vFailDefault = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x' }] });
+  const vFailDefault = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x' }] });
   report(
     'spec.failure defaults to isolate',
     vFailDefault.ok && vFailDefault.normalized.failure === 'isolate',
     JSON.stringify(vFailDefault.normalized?.failure),
   );
-  const vFailAbort = engine.validateSpec({ failure: 'abort-all', nodes: [{ id: 'a', prompt: 'x' }] });
+  const vFailAbort = engine.validateSpec({
+    failure: 'abort-all',
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'x' }],
+  });
   report(
     'spec.failure abort-all normalizes',
     vFailAbort.ok && vFailAbort.normalized.failure === 'abort-all',
@@ -383,14 +411,22 @@ async function engineTests() {
   okColl.push({ role: 'assistant', content: [{ type: 'text', text: 'fine' }], stopReason: 'stop' });
   report('collector clean when no error stop', okColl.error() === null, String(okColl.error()));
 
-  console.log('spec contract (qualified overrides, session inheritance, seconds timeouts)');
-  const vInherit = engine.validateSpec({ name: 'inh', nodes: [{ id: 'a', prompt: 'x' }] });
+  console.log(
+    'spec contract (explicit model or tier per node, provider-qualified overrides, seconds timeouts)',
+  );
+  const vSpecDefaults = engine.validateSpec({
+    name: 'inh',
+    model: 'prov/model-x',
+    thinking: 'low',
+    nodes: [{ id: 'a', prompt: 'x' }],
+  });
   report(
-    'node without model/thinking validates (session inheritance is the default)',
-    vInherit.ok &&
-      vInherit.normalized.nodes[0].model === null &&
-      vInherit.normalized.nodes[0].thinking === null,
-    JSON.stringify(vInherit.normalized?.nodes?.[0]),
+    'spec.model+spec.thinking with a bare node accepted and normalized',
+    vSpecDefaults.ok &&
+      vSpecDefaults.normalized.model === 'prov/model-x' &&
+      vSpecDefaults.normalized.thinking === 'low' &&
+      vSpecDefaults.normalized.nodes[0].model === null,
+    vSpecDefaults.error ?? JSON.stringify(vSpecDefaults.normalized),
   );
   const vQualified = engine.validateSpec({
     nodes: [{ id: 'a', prompt: 'x', model: 'prov/model-x', thinking: 'low' }],
@@ -420,46 +456,139 @@ async function engineTests() {
   );
   const vThinkOnly = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', thinking: 'high' }] });
   report(
-    'thinking alone valid (session model + explicit thinking)',
-    vThinkOnly.ok &&
-      vThinkOnly.normalized.nodes[0].model === null &&
-      vThinkOnly.normalized.nodes[0].thinking === 'high',
-    vThinkOnly.error ?? '',
+    'node thinking alone rejected: no model or tier to anchor it',
+    !vThinkOnly.ok && vThinkOnly.error.includes('must set a model (plus thinking) or a tier'),
+    vThinkOnly.error,
   );
-  const vTo = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
+  const vTo = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
   report(
     'timeout in seconds flows to node',
     vTo.ok && vTo.normalized.nodes[0].timeout === 5,
     vTo.error ?? '',
   );
-  const vToAbsent = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x' }] });
+  const vToAbsent = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x' }] });
   report(
     'timeout absent means unbounded (null)',
     vToAbsent.ok && vToAbsent.normalized.nodes[0].timeout === null,
   );
-  const vToZero = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: 0 }] });
+  const vToZero = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 0 }] });
   report(
     'timeout zero rejected',
     !vToZero.ok && vToZero.error.includes('positive number of seconds'),
     vToZero.error,
   );
-  const vToNeg = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: -2 }] });
+  const vToNeg = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: -2 }] });
   report(
     'timeout negative rejected',
     !vToNeg.ok && vToNeg.error.includes('positive number of seconds'),
     vToNeg.error,
   );
-  const vToNone = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', timeout: 'none' }] });
+  const vToNone = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 'none' }] });
   report(
     "timeout 'none' no longer part of the contract",
     !vToNone.ok && vToNone.error.includes('positive number of seconds'),
     vToNone.error,
   );
-  const vDefaults = engine.validateSpec({ defaults: { model: 'prov/m' }, nodes: [{ id: 'a', prompt: 'x' }] });
+  const vDefaults = engine.validateSpec({
+    defaults: { model: 'prov/m' },
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'x' }],
+  });
   report(
-    'spec.defaults block rejected',
-    !vDefaults.ok && vDefaults.error.includes('spec.defaults is not supported'),
+    'spec.defaults block rejected with the explicit-defaults remedy',
+    !vDefaults.ok &&
+      vDefaults.error.includes('spec.defaults is not supported') &&
+      vDefaults.error.includes('spec.model+spec.thinking / spec.tier as workflow defaults'),
     vDefaults.error,
+  );
+
+  console.log('spec model defaults (workflow-level model+thinking)');
+  const vSpecModelNoThink = engine.validateSpec({
+    model: 'prov/model-x',
+    nodes: [{ id: 'a', prompt: 'x', tier: 'high' }],
+  });
+  report(
+    'spec.model without spec.thinking rejected',
+    !vSpecModelNoThink.ok &&
+      vSpecModelNoThink.error.includes('spec.thinking is required when spec.model is set'),
+    vSpecModelNoThink.error,
+  );
+  const vSpecThinkNoModel = engine.validateSpec({
+    thinking: 'low',
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'x' }],
+  });
+  report(
+    'spec.thinking without spec.model rejected',
+    !vSpecThinkNoModel.ok && vSpecThinkNoModel.error.includes('spec.thinking requires spec.model'),
+    vSpecThinkNoModel.error,
+  );
+  const vSpecModelAndTier = engine.validateSpec({
+    model: 'prov/model-x',
+    thinking: 'low',
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'x' }],
+  });
+  report(
+    'spec.model + spec.tier rejected',
+    !vSpecModelAndTier.ok && vSpecModelAndTier.error.includes('set either spec.model or spec.tier, not both'),
+    vSpecModelAndTier.error,
+  );
+  const vSpecModelBare = engine.validateSpec({
+    model: 'bare-model',
+    thinking: 'low',
+    nodes: [{ id: 'a', prompt: 'x', tier: 'high' }],
+  });
+  report(
+    'bare spec.model rejected as ambiguous',
+    !vSpecModelBare.ok &&
+      vSpecModelBare.error.includes("spec.model must be provider-qualified 'provider/model'") &&
+      vSpecModelBare.error.includes('bare-model'),
+    vSpecModelBare.error,
+  );
+  const vSpecThinkingBad = engine.validateSpec({
+    model: 'prov/model-x',
+    thinking: 'banana',
+    nodes: [{ id: 'a', prompt: 'x', tier: 'high' }],
+  });
+  report(
+    'invalid spec.thinking level rejected',
+    !vSpecThinkingBad.ok && vSpecThinkingBad.error.includes('spec.thinking must be one of'),
+    vSpecThinkingBad.error,
+  );
+  const vNodeModelSpecTier = engine.validateSpec({
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'x', model: 'prov/model-x', thinking: 'low' }],
+  });
+  report(
+    'node.model + spec.tier accepted (node model wins at runtime)',
+    vNodeModelSpecTier.ok &&
+      vNodeModelSpecTier.normalized.tier === 'high' &&
+      vNodeModelSpecTier.normalized.nodes[0].model === 'prov/model-x',
+    vNodeModelSpecTier.error ?? '',
+  );
+  const vNodeTierSpecModel = engine.validateSpec({
+    model: 'prov/model-x',
+    thinking: 'low',
+    nodes: [{ id: 'a', prompt: 'x', tier: 'high' }],
+  });
+  report(
+    'node.tier + spec.model accepted (node tier wins at runtime)',
+    vNodeTierSpecModel.ok &&
+      vNodeTierSpecModel.normalized.model === 'prov/model-x' &&
+      vNodeTierSpecModel.normalized.nodes[0].tier === 'high',
+    vNodeTierSpecModel.error ?? '',
+  );
+  const vSpecModelNodeModelNoThink = engine.validateSpec({
+    model: 'prov/model-x',
+    thinking: 'low',
+    nodes: [{ id: 'a', prompt: 'x', model: 'prov/model-y' }],
+  });
+  report(
+    'spec.model + node.model without node thinking still rejected (node thinking rule)',
+    !vSpecModelNodeModelNoThink.ok &&
+      vSpecModelNodeModelNoThink.error.includes('thinking is required when overriding the model'),
+    vSpecModelNodeModelNoThink.error,
   );
 
   console.log('model resolution (qualified only)');
@@ -588,11 +717,21 @@ async function compatTests() {
 
 async function managerTests() {
   console.log('sub-agent manager (stub sdk)');
-  const { createSubagentManager, SUBAGENTS_DIRNAME, FORUM_MAINTAINER_CAPABILITY } = await import(
-    pathToFileURL(path.join(NEST, 'subagents.mjs')).href
-  );
+  const {
+    createSubagentManager,
+    SUBAGENTS_DIRNAME,
+    FORUM_MAINTAINER_CAPABILITY,
+    CHILD_TOOLS,
+    CHILD_TOOLS_WRITE,
+  } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
   report('SUBAGENTS_DIRNAME', SUBAGENTS_DIRNAME === '_subagents');
+  report(
+    'CHILD_TOOLS carries forum-read without forum-write; write tools derive from it',
+    CHILD_TOOLS.join(',') === 'read,grep,find,ls,forum-read' &&
+      CHILD_TOOLS_WRITE.join(',') === 'read,grep,find,ls,forum-read,edit,write,bash',
+    `${CHILD_TOOLS.join(',')} | ${CHILD_TOOLS_WRITE.join(',')}`,
+  );
 
   const parent = 'parent-1.jsonl';
   const parentId = path.join(SESSIONS_ROOT, '--tmp--', parent);
@@ -620,30 +759,50 @@ async function managerTests() {
   const writeTool = tools.find((t) => t.name === 'forum-write');
   const readTool = tools.find((t) => t.name === 'forum-read');
   report(
-    'main forum-write exposes board + run commands without maintainer ops',
-    commandUnion(writeTool) === 'post,reply,start-run,promote' &&
-      !writeTool.description.includes('forum-maintainer capability'),
+    'main forum-write exposes the v2 board commands with no maintainer gating',
+    commandUnion(writeTool) === 'post,reply,tag,untag,group' &&
+      !writeTool.description.includes('forum-maintainer') &&
+      !writeTool.description.includes('capability') &&
+      !writeTool.promptSnippet.includes('promote'),
     commandUnion(writeTool),
+  );
+  report(
+    'forum-write schema has no status/archive/start-run/promote/note commands and no v1 params',
+    ['status', 'archive', 'start-run', 'promote', 'note'].every(
+      (c) => !commandUnion(writeTool).includes(c),
+    ) &&
+      writeTool.parameters.properties.status === undefined &&
+      writeTool.parameters.properties.kind === undefined &&
+      writeTool.parameters.properties.tags !== undefined &&
+      writeTool.parameters.properties.group !== undefined,
+    JSON.stringify(Object.keys(writeTool.parameters.properties)),
   );
   const capWrite = manager
     .toolsFor(parentId, { capability: FORUM_MAINTAINER_CAPABILITY })
     .find((t) => t.name === 'forum-write');
   report(
-    'forum-maintainer capability adds status + archive to the write surface',
-    commandUnion(capWrite) === 'post,reply,start-run,promote,status,archive' &&
-      capWrite.description.includes('forum-maintainer capability'),
+    'forum-maintainer capability no longer changes the write surface (open tag ops)',
+    commandUnion(capWrite) === 'post,reply,tag,untag,group' &&
+      JSON.stringify(capWrite.parameters) === JSON.stringify(writeTool.parameters),
     commandUnion(capWrite),
   );
   report(
     'non-maintainer capability leaves the write surface untouched',
     commandUnion(
       manager.toolsFor(parentId, { capability: 'other-cap' }).find((t) => t.name === 'forum-write'),
-    ) === 'post,reply,start-run,promote',
+    ) === 'post,reply,tag,untag,group',
   );
   report(
-    'forum-read exposes the unrestricted read surface',
-    commandUnion(readTool) === 'show,search,run,list,digest,topics',
+    'forum-read exposes the v2 board read surface (run and list are gone)',
+    commandUnion(readTool) === 'topics,show,search,digest,tags',
     commandUnion(readTool),
+  );
+  report(
+    'forum-read schema drops screening and run-thread params, gains the filter param',
+    ['status', 'kind', 'root', 'author', 'tree'].every(
+      (p) => readTool.parameters.properties[p] === undefined,
+    ) && readTool.parameters.properties.filter !== undefined,
+    JSON.stringify(Object.keys(readTool.parameters.properties)),
   );
   report(
     'degraded forum-read reports the unconfigured store',
@@ -657,10 +816,9 @@ async function managerTests() {
       (
         await writeTool.execute('deg-2', {
           command: 'post',
-          topic: 'misc',
-          kind: 'note',
           title: 't',
           body: 'b',
+          tags: ['misc'],
         })
       )?.content?.[0]?.text ?? '',
     ).includes('forum store is not configured'),
@@ -668,8 +826,13 @@ async function managerTests() {
 
   const wfDef = tools.find((t) => t.name === 'workflow');
   report(
-    'workflow guidelines tell the model not to mirror its own thinking level',
-    wfDef.promptGuidelines.some((g) => /omitting model and thinking inherits/.test(g)),
+    'workflow guidelines require an explicit model or tier per node',
+    wfDef.promptGuidelines.some((g) => /Every node needs an explicit model or tier/.test(g)),
+  );
+  report(
+    'workflow description states the no-session-model-fallback contract',
+    wfDef.description.includes('there is no session-model fallback') &&
+      wfDef.parameters.properties.spec.description.includes('model?+thinking?'),
   );
   report(
     'workflow description states blocking semantics',
@@ -693,13 +856,25 @@ async function managerTests() {
     'workflow guidelines describe natural-completion blocking semantics',
     wfDef.promptGuidelines.some((g) => /runs to natural completion/.test(g)),
   );
+  report(
+    'workflow description documents report files',
+    wfDef.description.includes('report.txt') &&
+      wfDef.description.includes('absolute report paths') &&
+      wfDef.description.includes('reports map'),
+  );
+  report(
+    'workflow description and spec schema drop the spec.thread surface',
+    !wfDef.description.includes('spec.thread') &&
+      !wfDef.description.includes('start-run') &&
+      !wfDef.parameters.properties.spec.description.includes('thread?'),
+  );
 
   appendChildRule({ match: 'list the routes', reply: 'src/a.ts\nsrc/b.ts' });
   const par = await manager.runWorkflow(parentId, {
     name: 'parallel',
     nodes: [
-      { id: 'routes', prompt: 'list the routes' },
-      { id: 'audit', prompt: 'audit the config file' },
+      { id: 'routes', prompt: 'list the routes', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'audit', prompt: 'audit the config file', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   report(
@@ -728,7 +903,7 @@ async function managerTests() {
   appendChildRule({ match: 'repair me', behavior: 'tool-then-empty' });
   const repairWf = await manager.runWorkflow(parentId, {
     name: 'repair',
-    nodes: [{ id: 'a', prompt: 'repair me' }],
+    nodes: [{ id: 'a', prompt: 'repair me', model: 'stub/stub-pro', thinking: 'off' }],
   });
   report(
     'repair re-prompt recovers result',
@@ -747,7 +922,7 @@ async function managerTests() {
   appendChildRule({ match: 'explode', behavior: 'fail' });
   const failWf = await manager.runWorkflow(parentId, {
     name: 'failwf',
-    nodes: [{ id: 'a', prompt: 'explode now' }],
+    nodes: [{ id: 'a', prompt: 'explode now', model: 'stub/stub-pro', thinking: 'off' }],
   });
   report(
     'failing workflow reports the node error',
@@ -977,18 +1152,18 @@ async function managerTests() {
     const fair1Promise = fairManager.runWorkflow(fair1Id, {
       name: 'fair1',
       nodes: [
-        { id: 'a', prompt: 'fair slow one' },
-        { id: 'b', prompt: 'fair slow one' },
-        { id: 'c', needs: ['a'], prompt: 'fair slow one' },
+        { id: 'a', prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
+        { id: 'b', prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
+        { id: 'c', needs: ['a'], prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
       ],
     });
     await delay(80);
     const fair2Promise = fairManager.runWorkflow(fair2Id, {
       name: 'fair2',
       nodes: [
-        { id: 'a', prompt: 'fair slow two' },
-        { id: 'b', prompt: 'fair slow two' },
-        { id: 'c', prompt: 'fair slow two' },
+        { id: 'a', prompt: 'fair slow two', model: 'stub/stub-pro', thinking: 'off' },
+        { id: 'b', prompt: 'fair slow two', model: 'stub/stub-pro', thinking: 'off' },
+        { id: 'c', prompt: 'fair slow two', model: 'stub/stub-pro', thinking: 'off' },
       ],
     });
     const [fair1, fair2] = await Promise.all([fair1Promise, fair2Promise]);
@@ -1029,8 +1204,8 @@ async function managerTests() {
   const sameCwd = await manager.runWorkflow(parentId, {
     name: 'samewriter',
     nodes: [
-      { id: 'wa', prompt: 'slow write a', mode: 'write', cwd: TMP },
-      { id: 'wb', prompt: 'slow write b', mode: 'write', cwd: TMP },
+      { id: 'wa', prompt: 'slow write a', model: 'stub/stub-pro', thinking: 'off', mode: 'write', cwd: TMP },
+      { id: 'wb', prompt: 'slow write b', model: 'stub/stub-pro', thinking: 'off', mode: 'write', cwd: TMP },
     ],
   });
   const sameCwdMs = Date.now() - slowStart;
@@ -1039,8 +1214,22 @@ async function managerTests() {
   const diffCwd = await manager.runWorkflow(parentId, {
     name: 'diffwriter',
     nodes: [
-      { id: 'wc', prompt: 'slow write c', mode: 'write', cwd: path.join(TMP, 'wt-a') },
-      { id: 'wd', prompt: 'slow write d', mode: 'write', cwd: path.join(TMP, 'wt-b') },
+      {
+        id: 'wc',
+        prompt: 'slow write c',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+        mode: 'write',
+        cwd: path.join(TMP, 'wt-a'),
+      },
+      {
+        id: 'wd',
+        prompt: 'slow write d',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+        mode: 'write',
+        cwd: path.join(TMP, 'wt-b'),
+      },
     ],
   });
   const diffCwdMs = Date.now() - parStart;
@@ -1084,14 +1273,13 @@ async function managerTests() {
   const wfRec = childSessionRecords().at(-1);
   report(
     'write child receives hands tools',
-    Array.isArray(wfRec?.tools) &&
-      wfRec.tools.join(',') === 'read,grep,find,ls,forum-read,forum-write,edit,write,bash',
+    Array.isArray(wfRec?.tools) && wfRec.tools.join(',') === 'read,grep,find,ls,forum-read,edit,write,bash',
     JSON.stringify(wfRec?.tools),
   );
   report(
-    'read child carries the forum tools in its allowlist',
+    'read child allowlist carries forum-read and never forum-write',
     childSessionRecords().some(
-      (s) => Array.isArray(s.tools) && s.tools.join(',') === 'read,grep,find,ls,forum-read,forum-write',
+      (s) => Array.isArray(s.tools) && s.tools.join(',') === 'read,grep,find,ls,forum-read',
     ),
     JSON.stringify(childSessionRecords().map((s) => s.tools)),
   );
@@ -1133,7 +1321,10 @@ async function managerTests() {
   appendChildRule({ match: 'feed probe stream', behavior: 'stream', reply: 'streamed final answer' });
   const feedWf = await manager.runWorkflow(
     parentId,
-    { name: 'feed', nodes: [{ id: 'a', prompt: 'feed probe stream' }] },
+    {
+      name: 'feed',
+      nodes: [{ id: 'a', prompt: 'feed probe stream', model: 'stub/stub-pro', thinking: 'off' }],
+    },
     {
       onUpdate: (u) => {
         const t = u?.content?.[0]?.text;
@@ -1236,7 +1427,10 @@ async function managerTests() {
   console.log('tool result disk paths');
   appendChildRule({ match: 'truncate probe', behavior: 'reply', reply: 'x'.repeat(6000) });
   const truncCall = await wfDef.execute('trunc-1', {
-    spec: { name: 'truncate', nodes: [{ id: 'a', prompt: 'truncate probe' }] },
+    spec: {
+      name: 'truncate',
+      nodes: [{ id: 'a', prompt: 'truncate probe', model: 'stub/stub-pro', thinking: 'off' }],
+    },
   });
   const truncText = truncCall?.content?.[0]?.text ?? '';
   const truncMetas = readChildResults('parent-1');
@@ -1280,7 +1474,7 @@ async function managerTests() {
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
   const hangPromise = manager.runWorkflow(parentId, {
     name: 'hang',
-    nodes: [{ id: 'a', prompt: 'hang tight forever' }],
+    nodes: [{ id: 'a', prompt: 'hang tight forever', model: 'stub/stub-pro', thinking: 'off' }],
   });
   await delay(300);
   const liveList = manager.list({});
@@ -1336,8 +1530,8 @@ async function managerTests() {
   const twoSlow = queuedManager.runWorkflow(parent2Id, {
     name: 'queued',
     nodes: [
-      { id: 'slow', prompt: 'hang tight forever' },
-      { id: 'quick', prompt: 'quick reply please' },
+      { id: 'slow', prompt: 'hang tight forever', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'quick', prompt: 'quick reply please', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   await delay(300);
@@ -1361,6 +1555,18 @@ async function managerTests() {
     'queued child aborted without spawning',
     queuedResult.nodes.some((l) => l.includes('queued:quick')) && queuedDisk.length === 1,
     JSON.stringify(queuedDisk.map((r) => [r.label, r.status])),
+  );
+  const queuedSlowMeta = queuedDisk.find((r) => r.label === 'queued:slow');
+  report(
+    'aborted running child report.txt records status: aborted',
+    typeof queuedSlowMeta?.report === 'string' &&
+      fs.readFileSync(queuedSlowMeta.report, 'utf8') === 'status: aborted\nerror: parent aborted',
+    String(queuedSlowMeta?.report),
+  );
+  report(
+    'aborted children settle the reports map: written path for the runner, null for the queued',
+    typeof queuedResult.reports.slow === 'string' && queuedResult.reports.quick === null,
+    JSON.stringify(queuedResult.reports),
   );
   const promptsForParent2 = childPrompts().filter((p) => p.file.includes('parent-2'));
   report(
@@ -1584,6 +1790,19 @@ async function managerTests() {
       tierNodeMeta?.thinkingApplied === 'low',
     JSON.stringify([rTierNode.error, tierNodeMeta?.modelApplied, tierNodeMeta?.thinkingApplied]),
   );
+  const rTierThink = await tierManager.runWorkflow(parentId, {
+    name: 'tier-think',
+    tier: 'high',
+    nodes: [{ id: 'a', prompt: 'tier probe', thinking: 'low' }],
+  });
+  const tierThinkMeta = readChildResults('parent-1').find((r) => r.label === 'tier-think:a');
+  report(
+    'node thinking overrides the tier thinking while keeping the tier model',
+    rTierThink.ok &&
+      tierThinkMeta?.modelApplied === 'stub/stub-pro' &&
+      tierThinkMeta?.thinkingApplied === 'low',
+    JSON.stringify([rTierThink.error, tierThinkMeta?.modelApplied, tierThinkMeta?.thinkingApplied]),
+  );
   const rExplicit = await tierManager.runWorkflow(parentId, {
     name: 'tier-explicit',
     tier: 'high',
@@ -1682,38 +1901,40 @@ async function managerTests() {
     !flashBadWf.ok && flashBadWf.error.includes("unsupported thinking level 'medium' for model stub-flash"),
     flashBadWf.error,
   );
-  appendChildRule({ match: 'inherit probe', behavior: 'reply', reply: 'inherited config' });
-  const wfInherit = await manager.runWorkflow(parentId, {
-    name: 'inherit',
+  appendChildRule({ match: 'inherit probe', behavior: 'reply', reply: 'spec model config' });
+  const wfSpecModel = await manager.runWorkflow(parentId, {
+    name: 'specmodel',
+    model: 'stub/stub-pro',
+    thinking: 'off',
     nodes: [{ id: 'a', prompt: 'inherit probe' }],
   });
-  report('node without model/thinking runs on session config', wfInherit.ok, wfInherit.error);
-  const inheritMeta = readChildResults('parent-1').find((r) => r.label === 'inherit:a');
+  report('workflow spec.model default runs the node', wfSpecModel.ok, wfSpecModel.error);
+  const specModelMeta = readChildResults('parent-1').find((r) => r.label === 'specmodel:a');
   report(
-    'result.json records inherited model + session thinking (requested null, applied low)',
-    inheritMeta?.model === null &&
-      inheritMeta?.modelApplied === 'stub/stub-pro' &&
-      inheritMeta?.thinking === null &&
-      inheritMeta?.thinkingApplied === 'low',
+    'result.json records the workflow default model as applied (no session-model fallback)',
+    specModelMeta?.model === 'stub/stub-pro' &&
+      specModelMeta?.modelApplied === 'stub/stub-pro' &&
+      specModelMeta?.thinking === 'off' &&
+      specModelMeta?.thinkingApplied === 'off',
     JSON.stringify([
-      inheritMeta?.model,
-      inheritMeta?.modelApplied,
-      inheritMeta?.thinking,
-      inheritMeta?.thinkingApplied,
+      specModelMeta?.model,
+      specModelMeta?.modelApplied,
+      specModelMeta?.thinking,
+      specModelMeta?.thinkingApplied,
     ]),
   );
   report(
-    'child session ran at the inherited session thinking level',
-    childSessions().some((s) => s.file.includes(inheritMeta.id) && s.thinkingLevel === 'low'),
+    'child session ran at the spec thinking level',
+    childSessions().some((s) => s.file.includes(specModelMeta.id) && s.thinkingLevel === 'off'),
     JSON.stringify(childSessions().map((s) => [s.file.split('/').pop(), s.thinkingLevel])),
   );
   const thinkOnlyWf = await manager.runWorkflow(parentId, {
     name: 'thinkonly',
-    nodes: [{ id: 'a', prompt: 'thinking alone probe', thinking: 'high' }],
+    nodes: [{ id: 'a', prompt: 'thinking alone probe', model: 'stub/stub-pro', thinking: 'high' }],
   });
   const thinkOnlyMeta = readChildResults('parent-1').find((r) => r.label === 'thinkonly:a');
   report(
-    'thinking alone keeps the session model at the explicit level',
+    'node model + explicit high thinking applies both',
     thinkOnlyWf.ok &&
       thinkOnlyMeta?.modelApplied === 'stub/stub-pro' &&
       thinkOnlyMeta?.thinkingApplied === 'high',
@@ -1838,7 +2059,10 @@ async function managerTests() {
     const midCtrl = new AbortController();
     const midPromise = manager.runWorkflow(
       parentId,
-      { name: 'abortmid', nodes: [{ id: 'a', prompt: 'hang tight signal-mid' }] },
+      {
+        name: 'abortmid',
+        nodes: [{ id: 'a', prompt: 'hang tight signal-mid', model: 'stub/stub-pro', thinking: 'off' }],
+      },
       { signal: midCtrl.signal },
     );
     await delay(300);
@@ -1860,7 +2084,7 @@ async function managerTests() {
     const wfAborted = await manager
       .runWorkflow(
         parentId,
-        { name: 'abortspec', nodes: [{ id: 'a', prompt: 'x' }] },
+        { name: 'abortspec', nodes: [{ id: 'a', prompt: 'x', model: 'stub/stub-pro', thinking: 'off' }] },
         { signal: wfCtrl.signal },
       )
       .then(
@@ -1876,6 +2100,72 @@ async function managerTests() {
       JSON.stringify(wfAborted?.nodes ?? String(wfAborted?.message ?? '').slice(0, 80)),
     );
   }
+  console.log('abort path (forEach report slots)');
+  {
+    const abortManager = createSubagentManager({
+      sessionsRoot: SESSIONS_ROOT,
+      getSession: (id) => (id === parentId ? parentSession : null),
+      limits: { globalMax: 1, providerMax: 1, modelMax: 1 },
+    });
+    appendChildRule({ match: 'abortfan list probe', behavior: 'reply', reply: 'af-one\naf-two\naf-three' });
+    appendChildRule({ match: 'abortfan item probe', behavior: 'hang' });
+    const abortFanSpec = {
+      name: 'abortfan',
+      nodes: [
+        { id: 'list', prompt: 'abortfan list probe', model: 'stub/stub-pro', thinking: 'off' },
+        {
+          id: 'fan',
+          needs: ['list'],
+          forEach: 'list',
+          prompt: 'abortfan item probe {{item}}',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+        },
+        {
+          id: 'gather',
+          needs: ['fan'],
+          prompt: 'abortfan gather never runs',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+        },
+      ],
+    };
+    const abortFanCtrl = new AbortController();
+    const abortFanTool = abortManager.toolsFor(parentId).find((t) => t.name === 'workflow');
+    const abortFanRun = abortFanTool.execute('wf-abortfan', { spec: abortFanSpec }, abortFanCtrl.signal).then(
+      (v) => v,
+      (e) => e,
+    );
+    await delay(300);
+    abortFanCtrl.abort();
+    const abortFanResult = await abortFanRun;
+    const abortFanText = String(abortFanResult?.message ?? '');
+    const abortFanSlot = abortFanText.match(/^ {2}fan: (.+)$/m)?.[1] ?? '';
+    report(
+      'aborted forEach slots join without null entries or stray commas',
+      abortFanResult instanceof Error &&
+        abortFanSlot.startsWith('/') &&
+        !abortFanSlot.includes(', ') &&
+        !abortFanSlot.includes('null') &&
+        abortFanSlot.endsWith('report.txt'),
+      abortFanSlot,
+    );
+    report(
+      'aborted-run dependent renders a dash reports slot',
+      /^ {2}gather: -$/m.test(abortFanText),
+      abortFanText.match(/^ {2}gather: .*$/m)?.[0] ?? '',
+    );
+    const abortFanMetas = readChildResults('parent-1').filter((r) =>
+      String(r.label).startsWith('abortfan:fan#'),
+    );
+    report(
+      'aborted fan child report.txt records status: aborted',
+      abortFanMetas.length === 1 &&
+        typeof abortFanMetas[0]?.report === 'string' &&
+        fs.readFileSync(abortFanMetas[0].report, 'utf8') === 'status: aborted\nerror: parent aborted',
+      JSON.stringify([abortFanMetas.length, abortFanMetas[0]?.report]),
+    );
+  }
   manager.gc({ session: parentId });
 
   console.log('dynamic readiness (event-driven scheduling)');
@@ -1886,10 +2176,10 @@ async function managerTests() {
   const dyn = await manager.runWorkflow(parentId, {
     name: 'dyn',
     nodes: [
-      { id: 'a1', prompt: 'dyn slow a1' },
-      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 waits a1' },
-      { id: 'b1', prompt: 'dyn b1 quick' },
-      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 follows b1' },
+      { id: 'a1', prompt: 'dyn slow a1', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 waits a1', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b1', prompt: 'dyn b1 quick', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 follows b1', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   const dynMs = Date.now() - dynStart;
@@ -1920,10 +2210,10 @@ async function managerTests() {
   const iso = await manager.runWorkflow(parentId, {
     name: 'isolate',
     nodes: [
-      { id: 'a1', prompt: 'dyn fail a1' },
-      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs' },
-      { id: 'b1', prompt: 'dyn b1 quick' },
-      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 follows b1' },
+      { id: 'a1', prompt: 'dyn fail a1', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b1', prompt: 'dyn b1 quick', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 follows b1', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   report(
@@ -1955,10 +2245,10 @@ async function managerTests() {
     name: 'abortall',
     failure: 'abort-all',
     nodes: [
-      { id: 'a1', prompt: 'dyn fail a1' },
-      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs' },
-      { id: 'b1', prompt: 'dyn slow b1' },
-      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 never runs' },
+      { id: 'a1', prompt: 'dyn fail a1', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b1', prompt: 'dyn slow b1', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'b2', needs: ['b1'], prompt: 'dyn b2 never runs', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   report(
@@ -1985,9 +2275,9 @@ async function managerTests() {
     name: 'cont',
     output: 'out',
     nodes: [
-      { id: 'a1', prompt: 'dyn fail a1', onFailure: 'continue' },
-      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs' },
-      { id: 'out', prompt: 'dyn out node ok' },
+      { id: 'a1', prompt: 'dyn fail a1', model: 'stub/stub-pro', thinking: 'off', onFailure: 'continue' },
+      { id: 'a2', needs: ['a1'], prompt: 'dyn a2 never runs', model: 'stub/stub-pro', thinking: 'off' },
+      { id: 'out', prompt: 'dyn out node ok', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   report(
@@ -2006,8 +2296,15 @@ async function managerTests() {
   const fan = await manager.runWorkflow(parentId, {
     name: 'fanfail',
     nodes: [
-      { id: 'up', prompt: 'dyn fail a1' },
-      { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'dyn fan item {{item}}' },
+      { id: 'up', prompt: 'dyn fail a1', model: 'stub/stub-pro', thinking: 'off' },
+      {
+        id: 'fan',
+        needs: ['up'],
+        forEach: 'up',
+        prompt: 'dyn fan item {{item}}',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+      },
     ],
   });
   report(
@@ -2030,9 +2327,16 @@ async function managerTests() {
     name: 'fancount',
     failure: 'abort-all',
     nodes: [
-      { id: 'up', prompt: 'dyn fail a1', onFailure: 'continue' },
-      { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'dyn fan item {{item}}' },
-      { id: 'side', prompt: 'acct slow side' },
+      { id: 'up', prompt: 'dyn fail a1', model: 'stub/stub-pro', thinking: 'off', onFailure: 'continue' },
+      {
+        id: 'fan',
+        needs: ['up'],
+        forEach: 'up',
+        prompt: 'dyn fan item {{item}}',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+      },
+      { id: 'side', prompt: 'acct slow side', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   report(
@@ -2049,9 +2353,17 @@ async function managerTests() {
     name: 'fanspare',
     output: 'out',
     nodes: [
-      { id: 'up', prompt: 'dyn fail a1', onFailure: 'continue' },
-      { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'dyn fan item {{item}}', onFailure: 'continue' },
-      { id: 'out', prompt: 'dyn out node ok' },
+      { id: 'up', prompt: 'dyn fail a1', model: 'stub/stub-pro', thinking: 'off', onFailure: 'continue' },
+      {
+        id: 'fan',
+        needs: ['up'],
+        forEach: 'up',
+        prompt: 'dyn fan item {{item}}',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+        onFailure: 'continue',
+      },
+      { id: 'out', prompt: 'dyn out node ok', model: 'stub/stub-pro', thinking: 'off' },
     ],
   });
   report(
@@ -2081,7 +2393,7 @@ async function managerTests() {
     const capStart = Date.now();
     const cappedWf = await cappedManager.runWorkflow(parentId, {
       name: 'envcap',
-      nodes: [{ id: 'a', prompt: 'hang tight under env cap' }],
+      nodes: [{ id: 'a', prompt: 'hang tight under env cap', model: 'stub/stub-pro', thinking: 'off' }],
     });
     const capMs = Date.now() - capStart;
     report(
@@ -2158,389 +2470,559 @@ async function managerTests() {
     (await sweepRunServices(path.join(TMP, 'nothing-here'))).killed.length === 0,
   );
 
-  console.log('run threads (forum store)');
+  console.log('report files (workflow reports on disk)');
   const { createForumStore } = await import(pathToFileURL(path.join(NEST, 'forum-store.mjs')).href);
   const forumDir = path.join(TMP, 'forum');
   const prevGitFlag = process.env.FORUM_GIT;
   process.env.FORUM_GIT = '0';
-  let threadManager = null;
-  let noTierManager = null;
+  let reportManager = null;
+  let parityManager = null;
   try {
     const forumStore = createForumStore({ dir: forumDir });
-    threadManager = createSubagentManager({
+    reportManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === parentId ? parentSession : null),
       limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
       resolveTierConfig: tierFixture,
       forumStore,
     });
-    appendChildRule({ match: 'thread probe', behavior: 'reply', reply: 'thread node done' });
+    appendChildRule({ match: 'report scan probe', behavior: 'reply', reply: 'src/a.ts\nsrc/b.ts' });
     appendChildRule({
-      match: 'audit [forum post',
-      behavior: 'call-tool',
-      tool: 'forum-write',
-      args: {
-        command: 'note',
-        kind: 'blocker',
-        title: 'scan preview insufficient',
-        body: 'the scan reference block truncates the full result; fetching with forum-read before auditing',
-        topic: 'workspace-conventions',
-      },
-      reply: 'audit done; posted a blocker note into the run thread',
+      match: 'report audit probe',
+      behavior: 'reply',
+      reply: 'audit settled: all routes clean',
     });
-    appendChildRule({
-      match: 'run summarizer',
-      behavior: 'call-tool',
-      tool: 'forum-read',
-      args: { command: 'run', kind: 'all' },
-      reply: 'run summary: all nodes completed, zero open questions, zero blockers',
-    });
-    const threaded = await threadManager.runWorkflow(parentId, {
-      name: 'threaded',
+    const scanAudit = await reportManager.runWorkflow(parentId, {
+      name: 'scanaudit',
       tier: 'high',
       nodes: [
-        { id: 'scan', prompt: 'thread probe scan' },
-        { id: 'audit', needs: ['scan'], prompt: 'audit {{scan}} now' },
+        { id: 'scan', prompt: 'report scan probe' },
+        { id: 'audit', needs: ['scan'], prompt: 'report audit probe: {{scan}}' },
+      ],
+    });
+    report('two-node workflow completes', scanAudit.ok, scanAudit.error);
+    report(
+      'workflow return carries reports with absolute report paths per node',
+      typeof scanAudit.reports.scan === 'string' &&
+        path.isAbsolute(scanAudit.reports.scan) &&
+        typeof scanAudit.reports.audit === 'string' &&
+        path.isAbsolute(scanAudit.reports.audit),
+      JSON.stringify(scanAudit.reports),
+    );
+    report(
+      'report.txt exists next to each child transcript',
+      fs.existsSync(scanAudit.reports.scan) &&
+        fs.existsSync(scanAudit.reports.audit) &&
+        scanAudit.reports.scan.endsWith('report.txt'),
+      JSON.stringify(scanAudit.reports),
+    );
+    report(
+      'report.txt holds the child final answer verbatim',
+      fs.readFileSync(scanAudit.reports.scan, 'utf8') === 'src/a.ts\nsrc/b.ts' &&
+        fs.readFileSync(scanAudit.reports.audit, 'utf8') === 'audit settled: all routes clean',
+      JSON.stringify([
+        fs.readFileSync(scanAudit.reports.scan, 'utf8'),
+        fs.readFileSync(scanAudit.reports.audit, 'utf8'),
+      ]),
+    );
+    const scanMeta = readChildResults('parent-1').find((r) => r.label === 'scanaudit:scan');
+    report(
+      'result.json carries report and no forum thread fields',
+      scanMeta?.report === scanAudit.reports.scan &&
+        scanMeta.forumThread === undefined &&
+        scanMeta.forumHandle === undefined &&
+        scanMeta.forumPosts === undefined,
+      JSON.stringify([scanMeta?.report, scanMeta?.forumThread, scanMeta?.forumHandle, scanMeta?.forumPosts]),
+    );
+    report(
+      'no run thread is created: the configured store dir stays untouched (no runs/ directory)',
+      !fs.existsSync(forumDir) && !fs.existsSync(path.join(forumDir, 'runs')),
+      String(fs.existsSync(forumDir)),
+    );
+    report(
+      'no summarizer child spawns',
+      !readChildResults('parent-1').some((r) => String(r.label).includes(':summarizer')),
+      JSON.stringify(readChildResults('parent-1').map((r) => r.label)),
+    );
+    const auditPrompt = childPrompts().find((p) => p.message.startsWith('report audit probe:'));
+    report(
+      'dependent prompt carries the report reference block and the upstream manifest',
+      Boolean(auditPrompt) &&
+        auditPrompt.message.includes(
+          `[node 'scan' completed — report: ${scanAudit.reports.scan} — preview: src/a.ts src/b.ts]`,
+        ) &&
+        auditPrompt.message.includes('Upstream reports (fetch full text with the read tool):') &&
+        auditPrompt.message.includes(
+          `- node 'scan' (node:scan) completed — report: ${scanAudit.reports.scan} — preview: src/a.ts src/b.ts`,
+        ) &&
+        auditPrompt.message.includes('Previews truncate: read the report file before relying on it.'),
+      (auditPrompt?.message ?? '').slice(0, 160),
+    );
+    const fanout = await reportManager.runWorkflow(parentId, {
+      name: 'fanout',
+      tier: 'high',
+      nodes: [
+        { id: 'list', prompt: 'report scan probe' },
+        { id: 'fan', needs: ['list'], forEach: 'list', prompt: 'report fan audit {{item}} closely' },
       ],
     });
     report(
-      'threaded workflow returns thread + post map + summary',
-      threaded.ok &&
-        Number.isInteger(threaded.thread) &&
-        Number.isInteger(threaded.posts.scan) &&
-        Number.isInteger(threaded.posts.audit) &&
-        threaded.summary.includes('run summary'),
-      JSON.stringify([threaded.ok, threaded.error, threaded.thread, threaded.posts]),
-    );
-    const threadRead = await forumStore.runThread(threaded.thread);
-    const kinds = threadRead.entries.map((e) => e.kind);
-    report(
-      'run thread holds plan root + roster/prompt per child + per-node results + summary',
-      threadRead.root.kind === 'plan' &&
-        kinds.filter((k) => k === 'roster').length === 3 &&
-        kinds.filter((k) => k === 'prompt').length === 3 &&
-        kinds.filter((k) => k === 'result').length === 2 &&
-        kinds.filter((k) => k === 'summary').length === 1,
-      JSON.stringify(kinds),
+      'forEach node reports is an array of item-order paths with per-item answers',
+      fanout.ok &&
+        Array.isArray(fanout.reports.fan) &&
+        fanout.reports.fan.length === 2 &&
+        fanout.reports.fan.every((p) => typeof p === 'string' && path.isAbsolute(p)) &&
+        fs.readFileSync(fanout.reports.fan[0], 'utf8').includes('src/a.ts') &&
+        !fs.readFileSync(fanout.reports.fan[0], 'utf8').includes('src/b.ts') &&
+        fs.readFileSync(fanout.reports.fan[1], 'utf8').includes('src/b.ts'),
+      JSON.stringify(fanout.reports.fan),
     );
     report(
-      'run thread archived after the summary post',
-      threadRead.archived === true &&
-        fs.existsSync(path.join(forumDir, 'runs', 'archive', `run-${threaded.thread}.jsonl`)),
-      threadRead.slug,
+      'single-instance upstream node reports its own path in the same map',
+      typeof fanout.reports.list === 'string' && fs.existsSync(fanout.reports.list),
+      JSON.stringify(fanout.reports.list),
+    );
+    appendChildRule({ match: 'fan3 list probe', behavior: 'reply', reply: 'f3-alpha\nf3-beta\nf3-gamma' });
+    appendChildRule({
+      match: 'fan3 item probe',
+      behavior: 'reply',
+      reply: `FAN3-HEAD ${'z'.repeat(3000)} FAN3-TAIL`,
+    });
+    const fan3 = await reportManager.runWorkflow(parentId, {
+      name: 'fan3need',
+      tier: 'high',
+      nodes: [
+        { id: 'list', prompt: 'fan3 list probe' },
+        { id: 'fan', needs: ['list'], forEach: 'list', prompt: 'fan3 item probe {{item}} deeply' },
+        { id: 'gather', needs: ['fan'], prompt: 'fan3 gather probe: {{fan}} then stop' },
+      ],
+    });
+    const fan3Paths = Array.isArray(fan3.reports.fan) ? fan3.reports.fan : [];
+    const fan3Joined = fan3Paths.join(', ');
+    const fan3Ref = `[node 'fan' completed — reports: ${fan3Joined} — preview: FAN3-HEAD`;
+    const fan3ManifestLine = `- node 'fan' (node:fan) completed — reports: ${fan3Joined} — preview: FAN3-HEAD`;
+    const fan3Gather = childPrompts().find((p) => p.message.startsWith('fan3 gather probe:'));
+    report(
+      'dependent on a forEach upstream gets the report paths, never the joined text',
+      fan3.ok &&
+        Boolean(fan3Gather) &&
+        fan3Gather.message.includes(fan3Ref) &&
+        fan3Gather.message.includes(fan3ManifestLine) &&
+        !fan3Gather.message.includes('FAN3-TAIL') &&
+        !fan3Gather.message.includes('z'.repeat(600)) &&
+        fan3Gather.message.length < 2600,
+      `${fan3Gather?.message.length ?? 0} chars`,
     );
     report(
-      'summarizer child spawned under the tier fixture and completed',
-      readChildResults('parent-1').some((r) => r.label === 'threaded:summarizer' && r.status === 'completed'),
-      JSON.stringify(readChildResults('parent-1').map((r) => [r.label, r.status])),
-    );
-    const summaryEntry = threadRead.entries.find((e) => e.kind === 'summary');
-    report(
-      'summarizer output posted as the summary entry',
-      typeof summaryEntry?.body === 'string' &&
-        summaryEntry.body.includes('all nodes completed') &&
-        summaryEntry.body.includes('zero blockers'),
-      String(summaryEntry?.body ?? '').slice(0, 80),
-    );
-    const auditPrompt = childPrompts().find(
-      (p) => p.message.includes("node 'scan' completed — preview:") && p.message.includes('Upstream posts'),
+      'forEach node reports map stays the 3-path item-order array',
+      fan3Paths.length === 3 &&
+        fan3Paths.every((p) => typeof p === 'string' && path.isAbsolute(p) && p.endsWith('report.txt')),
+      JSON.stringify(fan3Paths),
     );
     report(
-      'child prompt carries reference block + upstream manifest with post ids',
-      Boolean(auditPrompt) &&
-        auditPrompt.message.includes('forum post #') &&
-        auditPrompt.message.includes('forum-read'),
-      (auditPrompt?.message ?? '').slice(0, 120),
+      'the full joined fan text lives on disk, outside the dependent prompt',
+      fan3.ok &&
+        fan3Paths.length === 3 &&
+        fan3Paths.every((p) => fs.readFileSync(p, 'utf8').includes('FAN3-TAIL')),
+      JSON.stringify(fan3Paths.map((p) => fs.existsSync(p))),
     );
-    noTierManager = createSubagentManager({
+    appendChildRule({ match: 'report fail probe', behavior: 'fail' });
+    const failRep = await reportManager.runWorkflow(parentId, {
+      name: 'failrep',
+      tier: 'high',
+      nodes: [
+        { id: 'boom', prompt: 'report fail probe' },
+        { id: 'after', needs: ['boom'], prompt: 'never runs after boom' },
+      ],
+    });
+    report(
+      'failing node workflow is not ok and the dependent is skipped as today',
+      !failRep.ok &&
+        failRep.error.includes('boom: stub child failure') &&
+        failRep.nodes.some((l) => l.startsWith('skipped\tafter') && l.includes("upstream 'boom' failed")),
+      JSON.stringify([failRep.ok, failRep.error, failRep.nodes]),
+    );
+    report(
+      'failed child report.txt holds the status and error lines',
+      typeof failRep.reports.boom === 'string' &&
+        fs.readFileSync(failRep.reports.boom, 'utf8') === 'status: failed\nerror: stub child failure',
+      typeof failRep.reports.boom === 'string' ? fs.readFileSync(failRep.reports.boom, 'utf8') : '',
+    );
+    report(
+      'skipped dependent has no report instance (null in the reports map)',
+      failRep.reports.after === null,
+      JSON.stringify(failRep.reports.after),
+    );
+    parityManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === parentId ? parentSession : null),
       limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
-      forumStore,
     });
-    appendChildRule({ match: 'thread probe plain', behavior: 'reply', reply: 'plain node done' });
-    const skipped = await noTierManager.runWorkflow(parentId, {
-      name: 'plainthread',
-      nodes: [{ id: 'a', prompt: 'thread probe plain' }],
-    });
-    report(
-      'summarizer skipped gracefully without a tier fixture',
-      skipped.ok &&
-        skipped.summary === '' &&
-        !readChildResults('parent-1').some((r) => r.label === 'plainthread:summarizer'),
-      JSON.stringify([skipped.ok, skipped.error]),
-    );
-    const skippedThread = await forumStore.runThread(skipped.thread);
-    report(
-      'skipped-summarizer run still journals results and archives without a summary entry',
-      skippedThread.archived === true &&
-        skippedThread.entries.some((e) => e.kind === 'result') &&
-        !skippedThread.entries.some((e) => e.kind === 'summary'),
-      JSON.stringify(skippedThread.entries.map((e) => e.kind)),
-    );
-    console.log('run thread isolation (store-backed)');
-    appendChildRule({ match: 'iso fail a', behavior: 'fail' });
-    appendChildRule({ match: 'iso c ok', behavior: 'reply', reply: 'iso c completed' });
-    appendChildRule({
-      match: "run summarizer for workflow 'iso'",
-      behavior: 'call-tool',
-      tool: 'forum-read',
-      args: { command: 'run', kind: 'all' },
-      reply: 'iso summary: a failed, b skipped, c completed',
-    });
-    const isoStore = await threadManager.runWorkflow(parentId, {
-      name: 'iso',
+    const parity = await parityManager.runWorkflow(parentId, {
+      name: 'parity',
       nodes: [
-        { id: 'a', prompt: 'iso fail a' },
-        { id: 'b', needs: ['a'], prompt: 'iso b never runs' },
-        { id: 'c', prompt: 'iso c ok' },
+        { id: 'scan', prompt: 'report scan probe', model: 'stub/stub-pro', thinking: 'off' },
+        {
+          id: 'audit',
+          needs: ['scan'],
+          prompt: 'report audit probe: {{scan}}',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+        },
       ],
     });
-    const isoRead = await forumStore.runThread(isoStore.thread);
-    const isoResultOf = (nodeId) =>
-      isoRead.entries.find((e) => e.kind === 'result' && e.title.startsWith(`${nodeId}:`));
     report(
-      'store-backed isolation posts each node result with its reason',
-      isoResultOf('a')?.body.includes('stub child failure') &&
-        isoResultOf('b')?.body.includes("skipped: upstream 'a' failed") &&
-        isoResultOf('c')?.body.includes('iso c completed'),
-      JSON.stringify(
-        isoRead.entries.filter((e) => e.kind === 'result').map((e) => [e.title, e.body.slice(0, 60)]),
-      ),
+      'degraded parity: no forum store produces byte-identical reports',
+      parity.ok &&
+        typeof parity.reports.scan === 'string' &&
+        typeof parity.reports.audit === 'string' &&
+        fs.readFileSync(parity.reports.scan, 'utf8') === fs.readFileSync(scanAudit.reports.scan, 'utf8') &&
+        fs.readFileSync(parity.reports.audit, 'utf8') === fs.readFileSync(scanAudit.reports.audit, 'utf8'),
+      JSON.stringify([parity.ok, parity.error]),
     );
-    const isoSummary = isoRead.entries.find((e) => e.kind === 'summary');
-    report(
-      'summarizer still runs after a counted isolate failure (parity)',
-      !isoStore.ok &&
-        isoStore.error.includes('stub child failure') &&
-        isoSummary?.body.includes('iso summary'),
-      JSON.stringify([isoStore.ok, isoStore.error, isoSummary?.body?.slice(0, 40)]),
-    );
-    report(
-      'degraded manager returns null thread with empty posts/notes/summary',
-      par.thread === null &&
-        Object.keys(par.posts ?? {}).length === 0 &&
-        Array.isArray(par.notes) &&
-        par.notes.length === 0 &&
-        par.summary === '',
-      JSON.stringify([par.thread, par.posts, par.notes, par.summary]),
-    );
-    console.log('run threads (child forum tools)');
+    console.log('report files (child tool surface)');
     const childCustomTools = () =>
       childSessionRecords().filter((s) => Array.isArray(s.customTools) && s.customTools.length > 0);
     report(
-      'store-backed children receive the built forum tools',
-      childCustomTools().some((s) => s.customTools.map((t) => t.name).join(',') === 'forum-read,forum-write'),
+      'store-backed children receive exactly the main-shaped forum-read as their only custom tool',
+      childCustomTools().length > 0 &&
+        childCustomTools().every((s) => s.customTools.map((t) => t.name).join(',') === 'forum-read'),
       JSON.stringify(childCustomTools().map((s) => s.customTools.map((t) => t.name))),
     );
-    const childWriteTool = () =>
-      childCustomTools()
-        .flatMap((s) => s.customTools)
-        .find((t) => t.name === 'forum-write');
     report(
-      'child forum-write description offers only the own-thread note',
-      typeof childWriteTool()?.description === 'string' &&
-        childWriteTool().description.includes('your own workflow run thread') &&
-        childWriteTool().description.includes('the only write you have') &&
-        !childWriteTool().description.includes('start-run') &&
-        !childWriteTool().description.includes('promote'),
-      String(childWriteTool()?.description ?? '').slice(0, 80),
+      'child forum-read is the main-shaped board tool (no run-thread params)',
+      childCustomTools().every((s) => commandUnion(s.customTools[0]) === 'topics,show,search,digest,tags'),
+      JSON.stringify(childCustomTools().map((s) => commandUnion(s.customTools[0]))),
     );
     report(
       'write-mode child without a store carries no custom tools',
       childSessionRecords().some(
         (s) =>
           Array.isArray(s.tools) &&
-          s.tools.includes('forum-write') &&
+          s.tools.join(',') === 'read,grep,find,ls,forum-read,edit,write,bash' &&
           Array.isArray(s.customTools) &&
           s.customTools.length === 0,
       ),
     );
-    const note = threadRead.entries.find((e) => e.kind === 'blocker');
-    report(
-      'child note lands in its own run thread with child author_info',
-      note?.run === threaded.thread &&
-        note?.topic === `run-${threaded.thread}` &&
-        note?.parent_id === threaded.thread &&
-        note?.author === 'node:audit' &&
-        note?.author_info?.role === 'child' &&
-        note?.author_info?.node === 'audit' &&
-        note?.title === 'scan preview insufficient' &&
-        note?.body.includes('forum-read before auditing'),
-      JSON.stringify([note?.author, note?.author_info, note?.topic]),
-    );
-    const auditRow = readChildResults('parent-1').find((r) => r.label === 'threaded:audit');
-    const auditTranscript = auditRow?.transcript ? fs.readFileSync(auditRow.transcript, 'utf8') : '';
-    report(
-      'forum-write note result flows back into the child transcript',
-      auditTranscript.includes('"name":"forum-write"') &&
-        auditTranscript.includes('"toolName":"forum-write"') &&
-        auditTranscript.includes('note posted as run post #'),
-      auditTranscript.slice(-80),
+    const reportTranscripts = readChildResults('parent-1').map((r) =>
+      r.transcript ? fs.readFileSync(r.transcript, 'utf8') : '',
     );
     report(
-      'child forum-write command union schema is exactly note',
-      commandUnion(childWriteTool()) === 'note',
-      commandUnion(childWriteTool()),
-    );
-    report(
-      'child note cannot reach a board topic (topic param ignored)',
-      !fs.existsSync(path.join(forumDir, 'topics', 'workspace-conventions.jsonl')),
-    );
-    report(
-      'run thread author_info splits engine posts from the child note',
-      threadRead.entries.every((e) =>
-        e.kind === 'blocker' ? e.author_info?.role === 'child' : e.author_info?.role === 'engine',
-      ),
-      JSON.stringify(threadRead.entries.map((e) => [e.kind, e.author_info?.role])),
-    );
-    const manifestRef = Number((auditPrompt?.message ?? '').match(/- post #(\d+)/)?.[1] ?? 0);
-    const manifestEntry = manifestRef > 0 ? await forumStore.getEntry(manifestRef) : null;
-    report(
-      'manifest post id resolves to the scan result entry in the store',
-      manifestRef === threaded.posts.scan &&
-        manifestEntry?.run === true &&
-        manifestEntry?.entry?.kind === 'result' &&
-        manifestEntry?.entry?.author_info?.role === 'engine' &&
-        manifestEntry?.entry?.author_info?.node === 'scan' &&
-        manifestEntry?.entry?.body.includes('thread node done'),
-      JSON.stringify([manifestRef, threaded.posts.scan, manifestEntry?.entry?.kind]),
-    );
-    const scanResultEntry = threadRead.entries.find(
-      (e) => e.kind === 'result' && e.author_info?.node === 'scan',
-    );
-    const auditRosterEntry = threadRead.entries.find(
-      (e) => e.kind === 'roster' && e.author_info?.node === 'audit',
-    );
-    report(
-      'dependent launches only after its upstream result post exists',
-      Number(scanResultEntry?.id ?? 0) > 0 &&
-        Number(auditRosterEntry?.id ?? 0) > Number(scanResultEntry?.id ?? 0),
-      JSON.stringify([scanResultEntry?.id, auditRosterEntry?.id]),
-    );
-    report(
-      'run root plan post carries the spec and engine author_info',
-      threadRead.root.author_info?.role === 'engine' &&
-        threadRead.root.author_info?.session === parentId &&
-        threadRead.root.run === threaded.thread &&
-        threadRead.root.body.includes('thread probe scan') &&
-        threadRead.root.body.includes('"tier": "high"'),
-      JSON.stringify(threadRead.root.author_info),
-    );
-    report(
-      'prompt entry carries the exact interpolated child prompt',
-      threadRead.entries.some(
-        (e) =>
-          e.kind === 'prompt' &&
-          e.author_info?.node === 'audit' &&
-          typeof auditPrompt?.message === 'string' &&
-          e.body.includes(auditPrompt.message),
-      ),
-      String(
-        threadRead.entries.find((e) => e.kind === 'prompt' && e.author_info?.node === 'audit')?.body ?? '',
-      ).slice(0, 80),
-    );
-    const sumRow = readChildResults('parent-1').find((r) => r.label === 'threaded:summarizer');
-    const sumTranscript = sumRow?.transcript ? fs.readFileSync(sumRow.transcript, 'utf8') : '';
-    report(
-      'summarizer reads the run thread through forum-read end-to-end',
-      sumTranscript.includes('"toolName":"forum-read"') &&
-        sumTranscript.includes('== run thread run-') &&
-        sumTranscript.includes('[result]') &&
-        sumTranscript.includes('thread node done'),
-      String(sumTranscript.length),
+      'no child transcript contains a forum-write tool call',
+      reportTranscripts.length > 0 && reportTranscripts.every((t) => !t.includes('forum-write')),
+      String(reportTranscripts.length),
     );
     appendChildRule({
-      match: 'note kind probe',
+      match: 'child write probe',
       behavior: 'call-tool',
       tool: 'forum-write',
-      args: { command: 'note', kind: 'banana', body: 'bad kind' },
-      reply: 'noted anyway',
+      args: { command: 'note', kind: 'friction', body: 'should be unavailable to children' },
+      reply: 'probe done',
     });
-    const noteProbe = await threadManager.runWorkflow(parentId, {
-      name: 'noteprobe',
-      nodes: [{ id: 'a', prompt: 'note kind probe' }],
+    const childWriteWf = await reportManager.runWorkflow(parentId, {
+      name: 'childwrite',
+      tier: 'high',
+      nodes: [{ id: 'a', prompt: 'child write probe' }],
     });
-    const noteProbeRow = readChildResults('parent-1').find((r) => r.label === 'noteprobe:a');
-    const noteProbeTranscript = noteProbeRow?.transcript
-      ? fs.readFileSync(noteProbeRow.transcript, 'utf8')
-      : '';
     report(
-      'child note kind validation runs in the tool layer',
-      noteProbe.ok &&
-        noteProbeTranscript.includes('note kind must be one of question|blocker|friction|decision|fyi'),
-      noteProbeTranscript.slice(-90),
+      'a child attempting forum-write fails: the tool is absent from its toolset',
+      !childWriteWf.ok && String(childWriteWf.error).includes("no custom tool 'forum-write'"),
+      JSON.stringify([childWriteWf.ok, childWriteWf.error]),
     );
-    console.log('run threads (maintainer surface, start-run, spec.thread)');
-    const plainWrite = threadManager.toolsFor(parentId).find((t) => t.name === 'forum-write');
-    const storeCapWrite = threadManager
+    console.log('report files (workflow tool rendering)');
+    const wfTool = reportManager.toolsFor(parentId).find((t) => t.name === 'workflow');
+    const rendered = await wfTool.execute('wf-render', {
+      spec: {
+        name: 'renderprobe',
+        tier: 'high',
+        nodes: [{ id: 'solo', prompt: 'render probe' }],
+      },
+    });
+    const renderText = String(rendered?.content?.[0]?.text ?? '');
+    const renderMeta = readChildResults('parent-1').find((r) => r.label === 'renderprobe:solo');
+    report(
+      'workflow result text renders the reports section with the absolute path',
+      renderText.includes('reports:') &&
+        renderText.includes(`solo: ${renderMeta?.report}`) &&
+        renderText.includes('output (renderprobe/ok):'),
+      renderText.split('\n').slice(0, 8).join(' | '),
+    );
+    report(
+      'workflow result text drops the summary/thread/posts/notes sections',
+      !renderText.includes('summary:') &&
+        !renderText.includes('run thread:') &&
+        !renderText.includes('posts:') &&
+        !renderText.includes('notes:'),
+      renderText.split('\n').slice(0, 8).join(' | '),
+    );
+    let threadErr = '';
+    const preThreadChildren = subagentDirs('parent-1').length;
+    try {
+      await reportManager.runWorkflow(parentId, {
+        name: 'ghostthread',
+        thread: 424242,
+        tier: 'high',
+        nodes: [{ id: 'a', prompt: 'never runs' }],
+      });
+    } catch (e) {
+      threadErr = String(e?.message ?? e);
+    }
+    report(
+      'spec.thread is rejected before spawn with the no-longer-supported error',
+      threadErr.includes('spec.thread is no longer supported') &&
+        subagentDirs('parent-1').length === preThreadChildren,
+      threadErr,
+    );
+    const renderedFan = await wfTool.execute('wf-render-2', {
+      spec: {
+        name: 'renderfan',
+        tier: 'high',
+        nodes: [
+          { id: 'list', prompt: 'report scan probe' },
+          { id: 'fan', needs: ['list'], forEach: 'list', prompt: 'report fan audit {{item}} closely' },
+        ],
+      },
+    });
+    const renderFanText = String(renderedFan?.content?.[0]?.text ?? '');
+    const fanLine = renderFanText.match(/^ {2}fan: (.+)$/m)?.[1] ?? '';
+    const listLine = renderFanText.match(/^ {2}list: (.+)$/m)?.[1] ?? '';
+    const fanPaths = fanLine.split(', ');
+    report(
+      'workflow result text renders forEach reports as comma-joined item-order paths',
+      fanPaths.length === 2 &&
+        fanPaths.every((p) => path.isAbsolute(p) && p.endsWith('report.txt')) &&
+        fs.readFileSync(fanPaths[0], 'utf8').includes('src/a.ts') &&
+        !fs.readFileSync(fanPaths[0], 'utf8').includes('src/b.ts') &&
+        fs.readFileSync(fanPaths[1], 'utf8').includes('src/b.ts') &&
+        path.isAbsolute(listLine) &&
+        listLine.endsWith('report.txt'),
+      `${fanLine} | ${listLine}`,
+    );
+    const renderNull = await wfTool
+      .execute('wf-render-3', {
+        spec: {
+          name: 'rendernull',
+          tier: 'high',
+          nodes: [
+            { id: 'boom', prompt: 'report fail probe' },
+            { id: 'after', needs: ['boom'], prompt: 'never runs after boom' },
+          ],
+        },
+      })
+      .then(
+        (v) => v,
+        (e) => e,
+      );
+    const renderNullText = String(renderNull?.message ?? '');
+    report(
+      'workflow result text renders a null report slot as a dash',
+      renderNull instanceof Error &&
+        /^ {2}after: -$/m.test(renderNullText) &&
+        /^ {2}boom: \//m.test(renderNullText),
+      renderNullText.split('\n').slice(1, 5).join(' | '),
+    );
+    const renderEmpty = await wfTool
+      .execute('wf-render-4', {
+        spec: {
+          name: 'renderempty',
+          tier: 'high',
+          nodes: [
+            { id: 'up', prompt: 'report fail probe' },
+            { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'never fan item {{item}}' },
+          ],
+        },
+      })
+      .then(
+        (v) => v,
+        (e) => e,
+      );
+    const renderEmptyText = String(renderEmpty?.message ?? '');
+    report(
+      'workflow result text renders an empty forEach reports array as a dash',
+      renderEmpty instanceof Error &&
+        /^ {2}fan: -$/m.test(renderEmptyText) &&
+        /^ {2}up: \//m.test(renderEmptyText),
+      renderEmptyText.split('\n').slice(1, 5).join(' | '),
+    );
+    console.log('forum board surface (main tools over the v2 store)');
+    const plainWrite = reportManager.toolsFor(parentId).find((t) => t.name === 'forum-write');
+    const storeCapWrite = reportManager
       .toolsFor(parentId, { capability: FORUM_MAINTAINER_CAPABILITY })
       .find((t) => t.name === 'forum-write');
+    report(
+      'store-backed main forum-write carries the v2 board commands regardless of capability',
+      commandUnion(plainWrite) === 'post,reply,tag,untag,group' &&
+        commandUnion(storeCapWrite) === 'post,reply,tag,untag,group',
+      `${commandUnion(plainWrite)} | ${commandUnion(storeCapWrite)}`,
+    );
+    let groundErr = '';
+    try {
+      await plainWrite.execute('gr-0', {
+        command: 'post',
+        title: 'grounding probe',
+        body: 'b',
+        tags: ['tool:banana'],
+      });
+    } catch (e) {
+      groundErr = String(e?.message ?? e);
+    }
+    report(
+      'post with a tool: tag but no excerpt is rejected with the grounding error',
+      groundErr.includes('forum-write post failed') && groundErr.includes('grounding required'),
+      groundErr,
+    );
     const posted = await plainWrite.execute('board-1', {
       command: 'post',
-      topic: 'probe-topic',
-      kind: 'note',
       title: 'board probe',
       body: 'board body',
+      tags: ['probe', 'tool:workflow'],
+      excerpt: 'board probe excerpt',
+      ref: 'b9eaa4c',
     });
-    const boardId = Number(String(posted?.content?.[0]?.text ?? '').match(/posted #(\d+)/)?.[1] ?? 0);
-    report('main forum-write posts to a board topic', boardId > 0, String(posted?.content?.[0]?.text ?? ''));
-    const boardEntry = boardId > 0 ? (await forumStore.getEntry(boardId)).entry : null;
+    const postedText = String(posted?.content?.[0]?.text ?? '');
+    const boardId = Number(postedText.match(/posted #(\d+)/)?.[1] ?? 0);
+    const boardSlug = boardId > 0 ? `${boardId}-board-probe` : '';
+    const boardFile = path.join(forumDir, 'topics', `${boardSlug}.jsonl`);
+    const rootLine = () =>
+      fs.existsSync(boardFile) ? JSON.parse(fs.readFileSync(boardFile, 'utf8').split('\n')[0]) : null;
+    const boardLines = () =>
+      fs.existsSync(boardFile)
+        ? fs
+            .readFileSync(boardFile, 'utf8')
+            .split('\n')
+            .filter(Boolean)
+            .map((l) => JSON.parse(l))
+        : [];
+    const dbTags = (topicId) => {
+      const db = new DatabaseSync(path.join(forumDir, 'meta.db'), { readOnly: true });
+      try {
+        return db
+          .prepare('SELECT tag AS tag FROM topic_tags WHERE topic_id = ? ORDER BY tag')
+          .all(topicId)
+          .map((r) => r.tag);
+      } finally {
+        db.close();
+      }
+    };
     report(
-      'board post carries main role + session author_info',
-      boardEntry?.author_info?.role === 'main' && boardEntry?.author_info?.session === parentId,
-      JSON.stringify(boardEntry?.author_info),
+      'main forum-write posts a tagged topic and reports id, slug and tags',
+      boardId > 0 && postedText.includes(boardSlug) && postedText.includes('probe, tool:workflow'),
+      postedText,
     );
-    let capErr = '';
+    report(
+      'the board post lands as the jsonl root line with tags, grounding, author_info and ref',
+      rootLine()?.tags?.join(',') === 'probe,tool:workflow' &&
+        rootLine()?.author_info?.role === 'main' &&
+        rootLine()?.author_info?.session === parentId &&
+        rootLine()?.grounding?.excerpt === 'board probe excerpt' &&
+        rootLine()?.ref === 'b9eaa4c',
+      JSON.stringify(rootLine()),
+    );
+    report(
+      'meta.db mirrors the topic tags',
+      dbTags(boardId).join(',') === 'probe,tool:workflow',
+      dbTags(boardId).join(','),
+    );
+    const replied = await plainWrite.execute('rp-1', {
+      command: 'reply',
+      id: boardId,
+      body: 'board reply body',
+      excerpt: 'reply cite',
+    });
+    const repliedText = String(replied?.content?.[0]?.text ?? '');
+    const replyId = Number(repliedText.match(/replied #(\d+)/)?.[1] ?? 0);
+    report(
+      'reply lands under the topic root and reports both ids',
+      replyId > 0 &&
+        repliedText.includes(`to #${boardId}`) &&
+        repliedText.includes(boardSlug) &&
+        boardLines()[1]?.id === replyId &&
+        boardLines()[1]?.parent_id === boardId,
+      `${repliedText} | ${JSON.stringify(boardLines().map((l) => [l.id, l.parent_id]))}`,
+    );
+    report(
+      'reply lines carry no tags',
+      boardLines()[1]?.tags === undefined,
+      JSON.stringify(boardLines()[1]?.tags ?? null),
+    );
+    const tagged = await plainWrite.execute('tg-1', {
+      command: 'tag',
+      topic: String(boardId),
+      tags: ['open'],
+    });
+    const taggedText = String(tagged?.content?.[0]?.text ?? '');
+    report(
+      'tag via the tool echoes the resulting tags',
+      taggedText.includes(`#${boardId} ${boardSlug}`) && taggedText.includes('open'),
+      taggedText,
+    );
+    report(
+      'the tag lands in the jsonl root line and meta.db',
+      rootLine().tags.includes('open') && dbTags(boardId).includes('open'),
+      JSON.stringify([rootLine()?.tags, dbTags(boardId)]),
+    );
+    await plainWrite.execute('gp-1', { command: 'group', group: 'status', tags: ['open', 'done', 'wip'] });
+    const swapped = await plainWrite.execute('tg-2', {
+      command: 'tag',
+      topic: boardSlug,
+      tags: ['done'],
+    });
+    const swappedText = String(swapped?.content?.[0]?.text ?? '');
+    report(
+      'tagging an exclusive-group member swaps siblings through the tool',
+      swappedText.includes('replaced: open') &&
+        rootLine().tags.includes('done') &&
+        !rootLine().tags.includes('open') &&
+        !dbTags(boardId).includes('open'),
+      `${swappedText} | ${JSON.stringify(rootLine()?.tags)}`,
+    );
+    const untagged = await plainWrite.execute('ut-1', {
+      command: 'untag',
+      topic: boardSlug,
+      tags: ['done'],
+    });
+    const untaggedText = String(untagged?.content?.[0]?.text ?? '');
+    report(
+      'untag via the tool echoes the resulting tags and clears jsonl + meta.db',
+      untaggedText.includes(`#${boardId} ${boardSlug}`) &&
+        !rootLine().tags.includes('done') &&
+        !dbTags(boardId).includes('done'),
+      `${untaggedText} | ${JSON.stringify(rootLine()?.tags)}`,
+    );
+    await plainWrite.execute('gp-2', {
+      command: 'post',
+      title: 'group conflict probe',
+      body: 'b',
+      tags: ['xgroup', 'ygroup'],
+    });
+    let groupErr = '';
     try {
-      await plainWrite.execute('st-1', { command: 'status', id: boardId, status: 'confirmed' });
+      await plainWrite.execute('gp-3', { command: 'group', group: 'conflicter', tags: ['xgroup', 'ygroup'] });
     } catch (e) {
-      capErr = String(e?.message ?? e);
+      groupErr = String(e?.message ?? e);
     }
     report(
-      'status without the capability is refused in the tool layer',
-      capErr.includes('requires the forum-maintainer capability'),
-      capErr,
+      'declaring a group over conflicting topics fails loud through the tool',
+      groupErr.includes('forum-write group failed') &&
+        groupErr.includes('conflicts with existing topics') &&
+        groupErr.includes('untag first'),
+      groupErr,
     );
-    const st = await storeCapWrite.execute('st-2', { command: 'status', id: boardId, status: 'confirmed' });
+    const dissolved = await plainWrite.execute('gp-4', { command: 'group', group: 'status', dissolve: true });
     report(
-      'status with the capability lands in the store',
-      String(st?.content?.[0]?.text ?? '').includes('status -> confirmed') &&
-        (await forumStore.getEntry(boardId)).entry.status === 'confirmed',
-      String(st?.content?.[0]?.text ?? ''),
+      'group dissolve reports through the tool',
+      String(dissolved?.content?.[0]?.text ?? '').includes('dissolved group status'),
+      String(dissolved?.content?.[0]?.text ?? ''),
     );
-    await storeCapWrite.execute('ar-1', { command: 'archive', topic: 'probe-topic' });
-    report(
-      'archive with the capability moves the topic file',
-      !fs.existsSync(path.join(forumDir, 'topics', 'probe-topic.jsonl')) &&
-        fs.existsSync(path.join(forumDir, 'archive', 'probe-topic.jsonl')),
-    );
-    const promoted = await plainWrite.execute('pr-1', {
-      command: 'promote',
-      id: note.id,
-      topic: 'probe-topic-2',
+    const capTagged = await storeCapWrite.execute('tg-3', {
+      command: 'tag',
+      topic: boardSlug,
+      tags: ['probed'],
     });
-    const promotedText = String(promoted?.content?.[0]?.text ?? '');
-    const promotedId = Number(promotedText.match(/board post #(\d+)/)?.[1] ?? 0);
-    const promotedEntry = promotedId > 0 ? (await forumStore.getEntry(promotedId)).entry : null;
     report(
-      'promote copies the run note to the board with provenance',
-      promotedText.includes(`promoted run post #${note.id}`) &&
-        promotedEntry?.topic === 'probe-topic-2' &&
-        promotedEntry?.body.includes(`promoted from run post #${note.id} (run thread #${threaded.thread})`) &&
-        promotedEntry?.body.includes('forum-read before auditing'),
-      promotedText,
-    );
-    let promoteErr = '';
-    try {
-      await plainWrite.execute('pr-2', { command: 'promote', id: boardId, topic: 'probe-topic-3' });
-    } catch (e) {
-      promoteErr = String(e?.message ?? e);
-    }
-    report(
-      'promote refuses a board post id',
-      promoteErr.includes('is a board post, not a run-thread post'),
-      promoteErr,
+      'tag ops need no capability: the capability-carrying surface is the same open tool',
+      String(capTagged?.content?.[0]?.text ?? '').includes('probed') && rootLine().tags.includes('probed'),
+      String(capTagged?.content?.[0]?.text ?? ''),
     );
     appendChildRule({
       match: 'unlisted tool probe',
@@ -2549,8 +3031,9 @@ async function managerTests() {
       args: { path: 'x.txt', oldText: 'a', newText: 'b' },
       reply: 'should not get here',
     });
-    const unlisted = await threadManager.runWorkflow(parentId, {
+    const unlisted = await reportManager.runWorkflow(parentId, {
       name: 'unlisted-tool',
+      tier: 'high',
       nodes: [{ id: 'solo', prompt: 'unlisted tool probe' }],
     });
     report(
@@ -2558,38 +3041,156 @@ async function managerTests() {
       !unlisted.ok && String(unlisted.error).includes("no custom tool 'edit'"),
       JSON.stringify([unlisted.ok, unlisted.error]),
     );
-    const bigReply = 'x'.repeat(300 * 1024);
-    appendChildRule({ match: 'big result probe', behavior: 'reply', reply: bigReply });
-    const bigWf = await threadManager.runWorkflow(parentId, {
-      name: 'bigpost',
-      nodes: [{ id: 'big', prompt: 'big result probe' }],
+    console.log('forum-read v2: filters, search, digest, tags census, show, budgets');
+    const mainRead = reportManager.toolsFor(parentId).find((t) => t.name === 'forum-read');
+    const wfTopic = await forumStore.post({
+      title: 'wf friction',
+      body: 'workflow friction body seekmarker',
+      tags: ['tool:workflow', 'maintainer'],
+      excerpt: 'wf friction cite',
     });
-    const bigRead = await forumStore.runThread(bigWf.thread);
-    const bigEntry = bigRead.entries.find((e) => e.kind === 'result' && e.title.startsWith('big:'));
-    report(
-      'oversized node result truncates with a pointer to the result file',
-      !!bigEntry &&
-        bigEntry.body.includes('[truncated — full text:') &&
-        bigEntry.body.includes('result.json'),
-      JSON.stringify([bigWf.ok, bigEntry?.body.length]),
-    );
-    const started = await plainWrite.execute('sr-1', {
-      command: 'start-run',
-      title: 'manual thread',
-      body: 'plan-first entry point',
+    await forumStore.post({
+      title: 'ff done',
+      body: 'ff done body',
+      tags: ['tool:forum', 'maintainer', 'done'],
+      excerpt: 'ff done cite',
     });
-    const manualThread = Number(
-      String(started?.content?.[0]?.text ?? '').match(/run thread #(\d+)/)?.[1] ?? 0,
+    await forumStore.post({
+      title: 'ff open',
+      body: 'ff open body seekmarker',
+      tags: ['tool:forum'],
+      excerpt: 'ff open cite',
+    });
+    const userFilter = "('tool:workflow' OR 'tool:forum') AND 'maintainer' AND NOT ('done' OR 'wip')";
+    const filtered = await mainRead.execute('fr-1', { command: 'topics', filter: userFilter });
+    const filteredText = String(filtered?.content?.[0]?.text ?? '');
+    report(
+      'topics runs the user example filter through the tool with the echo header',
+      filteredText.includes('wf friction') &&
+        !filteredText.includes('ff done') &&
+        !filteredText.includes('ff open') &&
+        filteredText.includes(`filter: ${userFilter}`) &&
+        filteredText.includes('archived excluded'),
+      filteredText.split('\n')[0],
     );
     report(
-      'forum-write start-run returns the run root post id',
-      manualThread > 0,
-      String(started?.content?.[0]?.text ?? ''),
+      'topics needs no screening param and lists every non-archived topic',
+      String((await mainRead.execute('fr-2', { command: 'topics' }))?.content?.[0]?.text ?? '').includes(
+        'ff open',
+      ),
     );
-    const mainRead = threadManager.toolsFor(parentId).find((t) => t.name === 'forum-read');
-    const pagedShow = await mainRead.execute('fr-1', {
+    let filterErr = '';
+    try {
+      await mainRead.execute('fr-3', { command: 'topics', filter: "('foo'" });
+    } catch (e) {
+      filterErr = String(e?.message ?? e);
+    }
+    report(
+      'a malformed filter surfaces wrapped with position info',
+      filterErr.includes('forum-read topics failed') && filterErr.includes('filter parse error at position'),
+      filterErr,
+    );
+    const warned = await mainRead.execute('fr-4', {
+      command: 'topics',
+      filter: "'tool:lforum' OR 'tool:workflow'",
+    });
+    const warnedText = String(warned?.content?.[0]?.text ?? '');
+    report(
+      'zero-match atoms warn with the closest-tag hint through the tool',
+      warnedText.includes("warn: atom 'tool:lforum' matches 0 topics - closest: tool:forum"),
+      warnedText.split('\n')[1] ?? '',
+    );
+    const pagedTopics = await mainRead.execute('fr-5', { command: 'topics', offset: 1, limit: 2 });
+    const pagedTopicsText = String(pagedTopics?.content?.[0]?.text ?? '');
+    report(
+      'topics pages rows via offset/limit with the store continuation footer',
+      pagedTopicsText.startsWith('topics: ') && pagedTopicsText.includes('more topics (topics offset=3)'),
+      pagedTopicsText.split('\n').slice(0, 2).join(' | '),
+    );
+    const searched = await mainRead.execute('fr-6', {
+      command: 'search',
+      query: 'seekmarker',
+      filter: 'tool:workflow',
+    });
+    const searchedText = String(searched?.content?.[0]?.text ?? '');
+    report(
+      'search scopes text hits to the tag filter',
+      searchedText.includes('wf friction') && !searchedText.includes('ff open'),
+      searchedText.split('\n').slice(0, 2).join(' | '),
+    );
+    await forumStore.post({
+      title: 'archived probe',
+      body: 'archived body archtokenxyz',
+      tags: ['archived'],
+    });
+    const archOff = await mainRead.execute('fr-7', { command: 'search', query: 'archtokenxyz' });
+    const archOn = await mainRead.execute('fr-8', {
+      command: 'search',
+      query: 'archtokenxyz',
+      includeArchived: true,
+    });
+    report(
+      'search hides archived-tagged topics unless includeArchived is set',
+      !String(archOff?.content?.[0]?.text ?? '').includes('archived probe') &&
+        String(archOn?.content?.[0]?.text ?? '').includes('archived probe'),
+      String(archOn?.content?.[0]?.text ?? '').split('\n')[0],
+    );
+    const digested = await mainRead.execute('fr-9', {
+      command: 'digest',
+      filter: "tool:workflow OR 'tool:forum'",
+      since: '1d',
+    });
+    const digestedText = String(digested?.content?.[0]?.text ?? '');
+    report(
+      'digest honors filter + since through the tool',
+      digestedText.startsWith('digest: ') &&
+        digestedText.includes("filter: tool:workflow OR 'tool:forum'") &&
+        digestedText.includes('since 1d') &&
+        digestedText.includes('wf friction') &&
+        digestedText.includes('ff done'),
+      digestedText.split('\n')[0],
+    );
+    await forumStore.group({ group: 'status', tags: ['open', 'done', 'wip'] });
+    const census = await mainRead.execute('fr-10', { command: 'tags' });
+    const censusText = String(census?.content?.[0]?.text ?? '');
+    report(
+      'tags census lists the live vocabulary and the exclusive groups',
+      censusText.includes('tags in use') &&
+        censusText.includes('tool:workflow × 2') &&
+        censusText.includes('maintainer × 2') &&
+        censusText.includes('exclusive groups') &&
+        censusText.includes('status: done | open | wip'),
+      censusText.split('\n').slice(0, 4).join(' | '),
+    );
+    const showBySlug = await mainRead.execute('fr-11', {
       command: 'show',
-      id: threaded.thread,
+      topic: `${wfTopic.id}-wf-friction`,
+    });
+    const showBySlugText = String(showBySlug?.content?.[0]?.text ?? '');
+    report(
+      'show by slug renders the topic header, tags and grounding',
+      showBySlugText.includes(`== ${wfTopic.id}-wf-friction ==`) &&
+        showBySlugText.includes('tags: tool:workflow, maintainer') &&
+        showBySlugText.includes('cite: wf friction cite'),
+      showBySlugText.split('\n')[0],
+    );
+    const wfReply = await forumStore.reply({ id: wfTopic.id, body: 'wf reply level one' });
+    await forumStore.reply({ id: wfReply.id, body: 'wf reply level two' });
+    const depthShow = await mainRead.execute('sh-3', { command: 'show', id: wfReply.id, depth: 2 });
+    const depthText = String(depthShow?.content?.[0]?.text ?? '');
+    const depthAlone = await mainRead.execute('sh-3b', { command: 'show', id: wfReply.id });
+    const depthAloneText = String(depthAlone?.content?.[0]?.text ?? '');
+    report(
+      'show id depth=2 renders the neighborhood while the default stays post-only',
+      depthText.includes('wf reply level one') &&
+        depthText.includes('wf reply level two') &&
+        depthText.includes('wf friction') &&
+        !depthAloneText.includes('wf reply level two'),
+      depthText.split('\n').slice(0, 2).join(' | '),
+    );
+    const pagedShow = await mainRead.execute('fr-12', {
+      command: 'show',
+      id: wfTopic.id,
       offset: 1,
       limit: 2,
     });
@@ -2599,218 +3200,7 @@ async function managerTests() {
       /^lines 2-3 of \d+\n/.test(pagedText),
       pagedText.split('\n')[0],
     );
-    appendChildRule({ match: 'attach probe', behavior: 'reply', reply: 'attached node done' });
-    const attachWf = await threadManager.runWorkflow(parentId, {
-      name: 'attached',
-      thread: manualThread,
-      nodes: [{ id: 'a', prompt: 'attach probe' }],
-    });
-    const attachRead = await forumStore.runThread(manualThread);
-    report(
-      'spec.thread attaches the workflow to the existing run thread',
-      attachWf.ok &&
-        attachWf.thread === manualThread &&
-        Number.isInteger(attachWf.posts.a) &&
-        attachRead.root.title === 'manual thread' &&
-        attachRead.root.body.includes('plan-first entry point') &&
-        attachRead.entries.filter((e) => e.kind === 'plan').length === 1,
-      JSON.stringify([attachWf.ok, attachWf.error, attachWf.thread, attachRead.root.title]),
-    );
-    report(
-      'attached run journals into the existing thread and archives it',
-      attachRead.archived === true &&
-        attachRead.entries.some((e) => e.kind === 'roster' && e.author_info?.node === 'a') &&
-        attachRead.entries.some((e) => e.kind === 'result' && e.body.includes('attached node done')) &&
-        attachRead.entries.some((e) => e.kind === 'summary'),
-      JSON.stringify(attachRead.entries.map((e) => e.kind)),
-    );
-    let ghostErr = '';
-    try {
-      await threadManager.runWorkflow(parentId, {
-        name: 'ghost',
-        thread: 424242,
-        nodes: [{ id: 'a', prompt: 'never runs' }],
-      });
-    } catch (e) {
-      ghostErr = String(e?.message ?? e);
-    }
-    report('unknown spec.thread fails before spawn', ghostErr.includes('no run thread'), ghostErr);
-    let notRunErr = '';
-    try {
-      await threadManager.runWorkflow(parentId, {
-        name: 'notrun',
-        thread: note.id,
-        nodes: [{ id: 'a', prompt: 'never runs' }],
-      });
-    } catch (e) {
-      notRunErr = String(e?.message ?? e);
-    }
-    report(
-      'run-thread reply id as spec.thread rejected (not a run root)',
-      notRunErr.includes('is not a run root'),
-      notRunErr,
-    );
-    let boardErr = '';
-    try {
-      await threadManager.runWorkflow(parentId, {
-        name: 'boardthread',
-        thread: promotedId,
-        nodes: [{ id: 'a', prompt: 'never runs' }],
-      });
-    } catch (e) {
-      boardErr = String(e?.message ?? e);
-    }
-    report(
-      'board post id as spec.thread rejected before spawn',
-      boardErr.includes(`no run thread #${promotedId}`),
-      boardErr,
-    );
-    const abortCtrl = new AbortController();
-    appendChildRule({ match: 'hang tight store', behavior: 'hang' });
-    const abortStorePromise = threadManager.runWorkflow(
-      parentId,
-      { name: 'abortstore', nodes: [{ id: 'a', prompt: 'hang tight store' }] },
-      { signal: abortCtrl.signal },
-    );
-    await delay(300);
-    abortCtrl.abort();
-    const abortStore = await abortStorePromise;
-    const abortRead = await forumStore.runThread(abortStore.thread);
-    report(
-      'aborted run posts failed results, skips the summarizer, and archives',
-      !abortStore.ok &&
-        abortStore.summary === '' &&
-        abortRead.archived === true &&
-        abortRead.entries.some((e) => e.kind === 'result' && e.body.includes('parent aborted')) &&
-        !abortRead.entries.some((e) => e.kind === 'summary') &&
-        !childPrompts().some((p) => p.message.includes("'abortstore'")),
-      JSON.stringify([abortStore.error, abortRead.entries.map((e) => e.kind)]),
-    );
-    console.log('forum-read screening, budgets, and notes inlining');
-    report(
-      'workflow return carries the run-thread notes inline with bodies',
-      Array.isArray(threaded.notes) &&
-        threaded.notes.some(
-          (n) =>
-            Number.isInteger(n.id) &&
-            n.kind === 'blocker' &&
-            n.author === 'node:audit' &&
-            n.body.includes('the scan reference block truncates the full result'),
-        ),
-      JSON.stringify((threaded.notes ?? []).map((n) => [n.id, n.kind, n.author])),
-    );
-    let runKindErr = '';
-    try {
-      await mainRead.execute('rk-1', { command: 'run', root: threaded.thread });
-    } catch (e) {
-      runKindErr = String(e?.message ?? e);
-    }
-    report(
-      'run without kind errors naming the remedy and the valid kinds',
-      runKindErr.includes('kind is required') &&
-        runKindErr.includes('plan|roster|prompt|result|summary|note'),
-      runKindErr,
-    );
-    let runBadKindErr = '';
-    try {
-      await mainRead.execute('rk-1b', { command: 'run', root: threaded.thread, kind: 'banana' });
-    } catch (e) {
-      runBadKindErr = String(e?.message ?? e);
-    }
-    report(
-      'run with an invalid kind errors listing the valid kinds',
-      runBadKindErr.includes("invalid kind 'banana'") &&
-        runBadKindErr.includes('plan|roster|prompt|result|summary|note'),
-      runBadKindErr,
-    );
-    const commaKinds = await mainRead.execute('rk-2', {
-      command: 'run',
-      root: threaded.thread,
-      kind: 'result,note',
-    });
-    const commaText = String(commaKinds?.content?.[0]?.text ?? '');
-    report(
-      'run kind=result,note filters both kinds and renders the root header-only',
-      commaText.includes('[result]') &&
-        commaText.includes('[blocker]') &&
-        commaText.includes('scan preview insufficient') &&
-        !commaText.includes('"tier": "high"') &&
-        !commaText.includes('[prompt]') &&
-        !commaText.includes('[roster]') &&
-        commaText.includes('== run thread run-'),
-      commaText.split('\n').slice(0, 2).join(' | '),
-    );
-    const runPaged = await mainRead.execute('rk-3', {
-      command: 'run',
-      root: threaded.thread,
-      kind: 'all',
-      offset: 1,
-      limit: 2,
-    });
-    const runPagedText = String(runPaged?.content?.[0]?.text ?? '');
-    report(
-      'run honors offset/limit with the lines header',
-      /^lines 2-3 of \d+\n/.test(runPagedText) && runPagedText.includes('[plan]'),
-      runPagedText.split('\n')[0],
-    );
-    let showStatusErr = '';
-    try {
-      await mainRead.execute('sh-1', { command: 'show', topic: 'probe-topic' });
-    } catch (e) {
-      showStatusErr = String(e?.message ?? e);
-    }
-    report(
-      'show of a topic without status errors naming the remedy',
-      showStatusErr.includes('status is required') &&
-        showStatusErr.includes('open|confirmed|addressed|wontfix|unresolved|all'),
-      showStatusErr,
-    );
-    const toolOpenRoot = await forumStore.post({
-      topic: 'toolread',
-      kind: 'note',
-      title: 'toolread open root',
-      body: 'toolread open body',
-    });
-    await forumStore.reply({ id: toolOpenRoot.id, body: 'toolread open reply' });
-    const toolAddrRoot = await forumStore.post({
-      topic: 'toolread',
-      kind: 'note',
-      title: 'toolread addressed root',
-      body: 'toolread addressed body',
-    });
-    await forumStore.setStatus(toolAddrRoot.id, 'addressed', { maintainer: true });
-    const showOpen = await mainRead.execute('sh-2', { command: 'show', topic: 'toolread', status: 'open' });
-    const showOpenText = String(showOpen?.content?.[0]?.text ?? '');
-    report(
-      'show topic status=open filters through the tool',
-      showOpenText.includes('toolread open root') &&
-        showOpenText.includes('toolread open reply') &&
-        !showOpenText.includes('toolread addressed root'),
-      showOpenText.split('\n').slice(0, 2).join(' | '),
-    );
-    const depthRoot = await forumStore.startRun({ title: 'depth probe', body: 'depth probe root' });
-    const depthChild = await forumStore.runPost({ run: depthRoot.id, kind: 'fyi', body: 'depth level one' });
-    await forumStore.runPost({
-      run: depthRoot.id,
-      replyTo: depthChild.id,
-      kind: 'fyi',
-      body: 'depth level two',
-    });
-    const depthShow = await mainRead.execute('sh-3', { command: 'show', id: depthChild.id, depth: 2 });
-    const depthText = String(depthShow?.content?.[0]?.text ?? '');
-    const depthAlone = await mainRead.execute('sh-3b', { command: 'show', id: depthChild.id });
-    const depthAloneText = String(depthAlone?.content?.[0]?.text ?? '');
-    report(
-      'show id depth=2 renders the neighborhood while the default stays post-only',
-      depthText.includes('depth level one') &&
-        depthText.includes('depth level two') &&
-        depthText.includes('depth probe root') &&
-        !depthAloneText.includes('depth level two'),
-      depthText.split('\n').slice(0, 2).join(' | '),
-    );
     const mbPost = await forumStore.post({
-      topic: 'budget-topic',
-      kind: 'note',
       title: 'multibyte probe',
       body: `${'é'.repeat(60000)}mb-tail-marker`,
     });
@@ -2825,8 +3215,6 @@ async function managerTests() {
       `${Buffer.byteLength(mbText, 'utf8')} bytes`,
     );
     const bigPost = await forumStore.post({
-      topic: 'budget-topic',
-      kind: 'note',
       title: 'budget probe',
       body: `${'y'.repeat(6000)}tail-marker`,
     });
@@ -2838,8 +3226,6 @@ async function managerTests() {
       String(bigText.length),
     );
     const longPost = await forumStore.post({
-      topic: 'budget-topic',
-      kind: 'note',
       title: 'long probe',
       body: Array.from({ length: 2400 }, (_, i) => `row-${i}`).join('\n'),
     });
@@ -2851,8 +3237,6 @@ async function managerTests() {
       longText.split('\n')[0],
     );
     const hugePost = await forumStore.post({
-      topic: 'budget-topic',
-      kind: 'note',
       title: 'huge probe',
       body: `${'q'.repeat(60000)}huge-tail-marker`,
     });
@@ -2865,304 +3249,44 @@ async function managerTests() {
         hugeText.length < 52000,
       String(hugeText.length),
     );
-    const capRoot = await forumStore.startRun({ title: 'cap probe', body: 'cap probe root' });
-    for (let i = 0; i < 8; i++) {
-      await forumStore.runPost({
-        run: capRoot.id,
-        kind: 'result',
-        title: `cap result ${i}`,
-        body: 'z'.repeat(1200),
-      });
-    }
-    const capRun = await mainRead.execute('rk-4', { command: 'run', root: capRoot.id, kind: 'all' });
-    const capText = String(capRun?.content?.[0]?.text ?? '');
-    report(
-      'run output over 4000 chars stays capped with an honest footer',
-      capText.length < 4500 &&
-        /truncated - \d+ of \d+ matching run entries cut/.test(capText) &&
-        capText.includes('kind=') &&
-        capText.includes('show id='),
-      String(capText.length),
-    );
-    let listErr = '';
-    try {
-      await mainRead.execute('ls-1', { command: 'list' });
-    } catch (e) {
-      listErr = String(e?.message ?? e);
-    }
-    report(
-      'list without status errors naming the remedy',
-      listErr.includes('status is required') &&
-        listErr.includes('open|confirmed|addressed|wontfix|unresolved|all'),
-      listErr,
-    );
-    const listUnresolved = await mainRead.execute('ls-2', { command: 'list', status: 'unresolved' });
-    const listUnresolvedText = String(listUnresolved?.content?.[0]?.text ?? '');
-    report(
-      'list status=unresolved keeps open+confirmed roots and drops addressed',
-      listUnresolvedText.includes('toolread open root') &&
-        !listUnresolvedText.includes('toolread addressed root'),
-      listUnresolvedText.split('\n').slice(0, 2).join(' | '),
-    );
-    const listOpen = await mainRead.execute('ls-3', { command: 'list', status: 'open' });
-    const listOpenText = String(listOpen?.content?.[0]?.text ?? '');
-    report(
-      'list status=open filters to open roots; the schema keeps no open boolean',
-      listOpenText.includes('toolread open root') &&
-        !listOpenText.includes('toolread addressed root') &&
-        mainRead.parameters?.properties?.open === undefined,
-      listOpenText.split('\n').slice(0, 2).join(' | '),
-    );
-    let searchErr = '';
-    try {
-      await mainRead.execute('se-1', { command: 'search', query: 'toolread' });
-    } catch (e) {
-      searchErr = String(e?.message ?? e);
-    }
-    report(
-      'search without status errors naming the remedy',
-      searchErr.includes('status is required') &&
-        searchErr.includes('open|confirmed|addressed|wontfix|unresolved|all'),
-      searchErr,
-    );
-    const searchOpen = await mainRead.execute('se-2', {
-      command: 'search',
-      query: 'toolread',
-      status: 'open',
-    });
-    const searchOpenText = String(searchOpen?.content?.[0]?.text ?? '');
-    report(
-      'search status=open keeps hits in open threads only',
-      searchOpenText.includes('toolread open root') && !searchOpenText.includes('toolread addressed root'),
-      searchOpenText.split('\n').slice(0, 2).join(' | '),
-    );
-    const archToken = 'archprobe-marker-xyzzy';
-    await forumStore.post({
-      topic: `archprobenote-${archToken}`,
-      kind: 'note',
-      title: 'archived probe root',
-      body: `archived body mentions ${archToken}`,
-    });
-    await forumStore.archiveTopic(`archprobenote-${archToken}`, { maintainer: true });
-    const searchArchOff = await mainRead.execute('se-3', {
-      command: 'search',
-      query: archToken,
-      status: 'all',
-    });
-    const searchArchOn = await mainRead.execute('se-4', {
-      command: 'search',
-      query: archToken,
-      status: 'all',
-      includeArchived: true,
-    });
-    report(
-      'search includeArchived surfaces archived-topic hits the default omits; schema has includeArchived, no all boolean',
-      !String(searchArchOff?.content?.[0]?.text ?? '').includes(archToken) &&
-        String(searchArchOn?.content?.[0]?.text ?? '').includes(archToken) &&
-        mainRead.parameters?.properties?.includeArchived !== undefined &&
-        mainRead.parameters?.properties?.all === undefined,
-      String(searchArchOn?.content?.[0]?.text ?? '').split('\n')[0],
-    );
-    const digestAll = await mainRead.execute('dg-1', { command: 'digest', status: 'all' });
-    const digestAllText = String(digestAll?.content?.[0]?.text ?? '');
-    const digestOpen = await mainRead.execute('dg-2', {
-      command: 'digest',
-      status: 'open',
-      topic: 'toolread',
-      days: '30',
-    });
-    const digestOpenText = String(digestOpen?.content?.[0]?.text ?? '');
-    let digestErr = '';
-    try {
-      await mainRead.execute('dg-3', { command: 'digest' });
-    } catch (e) {
-      digestErr = String(e?.message ?? e);
-    }
-    report(
-      'digest executes against the fixture store and honors status',
-      digestAllText.includes('==') &&
-        digestOpenText.includes('toolread open root') &&
-        !digestOpenText.includes('toolread addressed root') &&
-        digestErr.includes('status is required') &&
-        digestErr.includes('open|confirmed|addressed|wontfix|all'),
-      digestOpenText.split('\n').slice(0, 2).join(' | '),
-    );
-    let digestBadErr = '';
-    try {
-      await mainRead.execute('dg-4', { command: 'digest', status: 'nope' });
-    } catch (e) {
-      digestBadErr = String(e?.message ?? e);
-    }
-    report(
-      'digest with an invalid status errors naming the valid values',
-      digestBadErr.includes("invalid status 'nope'") &&
-        digestBadErr.includes('open|confirmed|addressed|wontfix|all'),
-      digestBadErr,
-    );
     for (let i = 0; i < 8; i++) {
       await forumStore.post({
-        topic: 'footerprobe',
-        kind: 'note',
         title: `footer pad ${i} ${'T'.repeat(500)} seekfooter`,
         body: 'footer probe body',
       });
     }
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 48; i++) {
       await forumStore.post({
-        topic: `footerprobe topic ${i} ${'x'.repeat(70)}`,
-        kind: 'note',
-        title: 'topics footer pad',
+        title: `topics footer pad ${i} ${'x'.repeat(70)}`,
         body: 'topics footer probe body',
       });
     }
-    const capSearch = await mainRead.execute('cap-s', {
-      command: 'search',
-      query: 'seekfooter',
-      status: 'all',
+    await forumStore.post({
+      title: 'tags footer pad',
+      body: 'b',
+      tags: Array.from({ length: 400 }, (_, i) => `footerpad${i}`),
     });
+    const capSearch = await mainRead.execute('cap-s', { command: 'search', query: 'seekfooter' });
     const capSearchText = String(capSearch?.content?.[0]?.text ?? '');
-    const capList = await mainRead.execute('cap-l', { command: 'list', status: 'all' });
-    const capListText = String(capList?.content?.[0]?.text ?? '');
-    const capDigest = await mainRead.execute('cap-d', { command: 'digest', status: 'all' });
-    const capDigestText = String(capDigest?.content?.[0]?.text ?? '');
     const capTopics = await mainRead.execute('cap-t', { command: 'topics' });
     const capTopicsText = String(capTopics?.content?.[0]?.text ?? '');
+    const capDigest = await mainRead.execute('cap-d', { command: 'digest' });
+    const capDigestText = String(capDigest?.content?.[0]?.text ?? '');
+    const capTags = await mainRead.execute('cap-ta', { command: 'tags' });
+    const capTagsText = String(capTags?.content?.[0]?.text ?? '');
     report(
       'board caps carry per-command honest footers',
-      capSearchText.includes('refine the query or the status= filter') &&
-        capListText.includes('refine the status=/kind= filters') &&
-        capDigestText.includes('refine the status=/since=/topic= filters') &&
-        capTopicsText.includes('topics is a bounded overview with no filters') &&
-        !capTopicsText.includes('refine'),
-      [capSearchText, capListText, capDigestText, capTopicsText].map((t) => t.split('\n').pop()).join(' | '),
+      capSearchText.includes('refine the query or the filter= expression') &&
+        capTopicsText.includes('refine the filter= expression or page with offset/limit') &&
+        capDigestText.includes('refine the filter=/since= filters') &&
+        capTagsText.includes('tags is a bounded census with no filters'),
+      [capSearchText, capTopicsText, capDigestText, capTagsText].map((t) => t.split('\n').pop()).join(' | '),
     );
-    appendChildRule({
-      match: 'big note probe',
-      behavior: 'call-tool',
-      tool: 'forum-write',
-      args: {
-        command: 'note',
-        kind: 'fyi',
-        title: 'big note',
-        body: `${'bigbody-'.repeat(300)}END-MARKER`,
-      },
-      reply: 'big note node done',
-    });
-    const bigNoteWf = await threadManager.runWorkflow(parentId, {
-      name: 'bignote',
-      nodes: [{ id: 'a', prompt: 'big note probe' }],
-    });
-    const bigNote = (bigNoteWf.notes ?? []).find((n) => n.kind === 'fyi');
-    report(
-      'notes bodies cap at 2000 chars with a pointer to the run post',
-      bigNoteWf.ok &&
-        Number.isInteger(bigNote?.id) &&
-        bigNote?.author === 'node:a' &&
-        String(bigNote?.body ?? '').startsWith('bigbody-') &&
-        !String(bigNote?.body ?? '').includes('END-MARKER') &&
-        String(bigNote?.body ?? '').includes('forum-read show id=') &&
-        String(bigNote?.body ?? '').length < 2100,
-      JSON.stringify([bigNoteWf.ok, bigNote?.body?.length]),
-    );
-    appendChildRule({
-      match: 'notes composer probe',
-      behavior: 'call-tool',
-      tool: 'forum-write',
-      args: {
-        command: 'note',
-        kind: 'friction',
-        title: 'composer note',
-        body: 'friction marker body',
-      },
-      reply: 'composer node done',
-    });
-    const wfTool = threadManager.toolsFor(parentId).find((t) => t.name === 'workflow');
-    const composerRun = await wfTool.execute('wf-1', {
-      spec: { name: 'notecomposer', nodes: [{ id: 'a', prompt: 'notes composer probe' }] },
-    });
-    const composerText = String(composerRun?.content?.[0]?.text ?? '');
-    report(
-      'workflow result text renders a notes section after the posts lines',
-      composerText.includes('posts: a=#') &&
-        composerText.includes('notes:') &&
-        composerText.includes('[friction] node:a (#') &&
-        composerText.includes('friction marker body'),
-      composerText.split('\n').slice(0, 8).join(' | '),
-    );
-    appendChildRule({
-      match: 'notes order a',
-      behavior: 'call-tool',
-      tool: 'forum-write',
-      args: { command: 'note', kind: 'question', title: 'first note', body: 'question order marker body' },
-      reply: 'noted a',
-    });
-    appendChildRule({
-      match: 'notes order b',
-      behavior: 'call-tool',
-      tool: 'forum-write',
-      args: { command: 'note', kind: 'friction', title: 'second note', body: 'friction order marker body' },
-      reply: 'noted b',
-    });
-    const orderNodes = [
-      { id: 'a', prompt: 'notes order a' },
-      { id: 'b', needs: ['a'], prompt: 'notes order b' },
-    ];
-    const orderWf = await threadManager.runWorkflow(parentId, { name: 'notesorder', nodes: orderNodes });
-    const orderNotes = orderWf.notes ?? [];
-    report(
-      'workflow notes array is sorted by post id with both bodies',
-      orderWf.ok &&
-        orderNotes.length === 2 &&
-        orderNotes[0].id < orderNotes[1].id &&
-        orderNotes[0].kind === 'question' &&
-        orderNotes[0].body.includes('question order marker body') &&
-        orderNotes[1].kind === 'friction' &&
-        orderNotes[1].body.includes('friction order marker body'),
-      JSON.stringify(orderNotes.map((n) => [n.id, n.kind])),
-    );
-    const orderRun = await wfTool.execute('wf-2', {
-      spec: { name: 'notesordertext', nodes: orderNodes.map((n) => ({ ...n })) },
-    });
-    const orderText = String(orderRun?.content?.[0]?.text ?? '');
-    report(
-      'result text renders both note bodies in post-id order',
-      orderText.indexOf('question order marker body') >= 0 &&
-        orderText.indexOf('friction order marker body') > orderText.indexOf('question order marker body'),
-      orderText
-        .split('\n')
-        .filter((l) => l.includes('order marker body'))
-        .join(' | '),
-    );
-    const notesOutageStore = {
-      ...forumStore,
-      runThread: () => Promise.reject(new Error('simulated store outage')),
-    };
-    const outageManager = createSubagentManager({
-      sessionsRoot: SESSIONS_ROOT,
-      getSession: (id) => (id === parentId ? parentSession : null),
-      limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
-      forumStore: notesOutageStore,
-    });
-    appendChildRule({ match: 'notes outage probe', behavior: 'reply', reply: 'outage node done' });
-    const outageWf = await outageManager.runWorkflow(parentId, {
-      name: 'notesoutage',
-      nodes: [{ id: 'a', prompt: 'notes outage probe' }],
-    });
-    report(
-      'store failure at the notes read-back degrades to empty notes, never fails the run',
-      outageWf.ok &&
-        Number.isInteger(outageWf.thread) &&
-        Array.isArray(outageWf.notes) &&
-        outageWf.notes.length === 0 &&
-        outageWf.summary === '',
-      JSON.stringify([outageWf.ok, outageWf.error, outageWf.thread, outageWf.notes]),
-    );
-    outageManager.gc({ session: parentId });
   } finally {
     if (prevGitFlag === undefined) delete process.env.FORUM_GIT;
     else process.env.FORUM_GIT = prevGitFlag;
-    threadManager?.gc({ session: parentId });
-    noTierManager?.gc({ session: parentId });
+    reportManager?.gc({ session: parentId });
+    parityManager?.gc({ session: parentId });
   }
 
   console.log('job input');

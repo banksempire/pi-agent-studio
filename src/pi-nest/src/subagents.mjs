@@ -15,7 +15,7 @@ import {
 } from './workflow-engine.mjs';
 
 export const SUBAGENTS_DIRNAME = '_subagents';
-export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read', 'forum-write'];
+export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read'];
 export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
 export { FORUM_MAINTAINER_CAPABILITY };
 
@@ -42,7 +42,6 @@ export const SUBAGENT_CONTRACT = [
   'You are read-only: gather and report; do not attempt changes.',
   'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
   'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
-  'If your toolset has forum-write, post questions, blockers, and friction as run-thread notes while you work; your final message stays self-contained and adds one line noting anything important you posted.',
   'Do not spawn further agents. Do not prefix shell paths with cd - work from your current directory.',
 ].join(' ');
 
@@ -53,7 +52,6 @@ export const SUBAGENT_CONTRACT_WRITE = [
   'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
   'Never git commit, git push, or create branches or worktrees - the coordinator owns version control.',
   'Run the checks relevant to your change before finishing.',
-  'If your toolset has forum-write, post questions, blockers, and friction as run-thread notes while you work; your final message stays self-contained and adds one line noting anything important you posted.',
   'Your final message is the only thing the coordinator receives - end with a structured summary:',
   'files changed, what and why, checks run with results, anything deferred.',
   'Do not spawn further agents. Do not prefix shell paths with cd - work from your current directory.',
@@ -178,135 +176,10 @@ export function truncate(text, cap = TOOL_RESULT_CAP, location = '') {
   return `${t.slice(0, cap)}\n… [truncated - full result: ${location || 'not persisted'}]`;
 }
 
-const NOTE_KINDS = ['question', 'blocker', 'friction', 'decision', 'fyi'];
-const NOTE_KIND_LIST = NOTE_KINDS.join('|');
-const NOTE_BODY_CHARS = 2000;
-const RUN_BODY_PREVIEW_CHARS = 600;
-const RUN_KIND_TOKENS = ['plan', 'roster', 'prompt', 'result', 'summary', 'note'];
-const RUN_KIND_LIST = RUN_KIND_TOKENS.join('|');
-const SCREEN_STATUSES = ['open', 'confirmed', 'addressed', 'wontfix', 'unresolved', 'all'];
-const DIGEST_STATUSES = ['open', 'confirmed', 'addressed', 'wontfix', 'all'];
 const SHOW_RESULT_MAX_LINES = 2000;
 const SHOW_RESULT_MAX_BYTES = 50 * 1024;
 const FORUM_UNCONFIGURED =
   'forum store is not configured on this backend (PI_STUDIO_FORUM_DIR / FORUM_ROOT unset) - the forum is unavailable, keep everything in your messages';
-
-function collapseText(text, cap = RUN_BODY_PREVIEW_CHARS) {
-  const t = String(text ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return t.length > cap ? `${t.slice(0, cap)}…` : t;
-}
-
-function authorMatches(entry, handle) {
-  const h = String(handle ?? '').trim();
-  if (!h) return true;
-  const a = String(entry.author ?? '');
-  return a === h || a.startsWith(`${h}#`);
-}
-
-function entryMatches(entry, author, kinds) {
-  return authorMatches(entry, author) && (!kinds || kinds.has(entry.kind));
-}
-
-function subtreeMatches(entries, id, author, kinds) {
-  return entries.some(
-    (e) =>
-      e.parent_id === id && (entryMatches(e, author, kinds) || subtreeMatches(entries, e.id, author, kinds)),
-  );
-}
-
-function requireStatus(value, command, allowed = SCREEN_STATUSES) {
-  const s = typeof value === 'string' ? value.trim() : '';
-  if (!s) throw new Error(`${command}: status is required (one of: ${allowed.join('|')})`);
-  if (!allowed.includes(s)) {
-    throw new Error(`${command}: invalid status '${value}' (one of: ${allowed.join('|')})`);
-  }
-  return s;
-}
-
-function runKindSet(value) {
-  const raw = typeof value === 'string' ? value.trim() : '';
-  if (!raw) {
-    throw new Error(
-      `run: kind is required (comma-separated kinds from: ${RUN_KIND_LIST}, or 'all' for no filter)`,
-    );
-  }
-  if (raw === 'all') return null;
-  const tokens = raw
-    .split(',')
-    .map((t) => t.trim())
-    .filter(Boolean);
-  const bad = tokens.filter((t) => !RUN_KIND_TOKENS.includes(t));
-  if (tokens.length === 0 || bad.length > 0) {
-    throw new Error(
-      `run: invalid kind '${raw}' (comma-separated kinds from: ${RUN_KIND_LIST}, or 'all' for no filter)`,
-    );
-  }
-  const set = new Set();
-  for (const token of tokens) {
-    if (token === 'note') {
-      set.add('note');
-      for (const k of NOTE_KINDS) set.add(k);
-    } else {
-      set.add(token);
-    }
-  }
-  return set;
-}
-
-function runEntryHead(e) {
-  return `#${e.id} [${e.kind}] [${e.status}] ${e.author}${e.title ? ` — ${e.title}` : ''}`;
-}
-
-function runEntryBlock(e, indent = '') {
-  return [
-    `${indent}${runEntryHead(e)}`,
-    `${indent}    ${new Date(e.ts).toISOString()} · ${collapseText(e.body)}`,
-  ];
-}
-
-function renderRunFlat(entries, author, kinds) {
-  const lines = [];
-  for (const e of [...entries].sort((a, b) => a.id - b.id)) {
-    if (!entryMatches(e, author, kinds)) continue;
-    lines.push(...runEntryBlock(e));
-  }
-  return lines;
-}
-
-function renderRunTree(entries, parentId, indent, author, kinds) {
-  const lines = [];
-  for (const e of entries.filter((x) => x.parent_id === parentId).sort((a, b) => a.id - b.id)) {
-    if (!entryMatches(e, author, kinds) && !subtreeMatches(entries, e.id, author, kinds)) continue;
-    lines.push(`${indent}→ ${runEntryHead(e)}`);
-    lines.push(`${indent}    ${new Date(e.ts).toISOString()} · ${collapseText(e.body)}`);
-    lines.push(...renderRunTree(entries, e.id, `${indent}  `, author, kinds));
-  }
-  return lines;
-}
-
-function renderRunThread(thread, tree, author, kinds) {
-  const lines = [`== run thread ${thread.slug} (root #${thread.root.id}) ==`];
-  if (!kinds) lines.push(...runEntryBlock(thread.root));
-  else lines.push(runEntryHead(thread.root));
-  const rest = thread.entries.filter((e) => e.id !== thread.root.id);
-  const body = tree
-    ? renderRunTree(rest, thread.root.id, '', author, kinds)
-    : renderRunFlat(rest, author, kinds);
-  lines.push(...(body.length > 0 ? body : ['(no matching entries)']));
-  return `${lines.join('\n')}\n`;
-}
-
-function sliceLines(text, offset, limit) {
-  const lines = String(text ?? '').split('\n');
-  const start = Math.min(Math.max(0, Math.trunc(Number(offset) || 0)), lines.length);
-  const n = Number(limit);
-  const count =
-    Number.isFinite(n) && n > 0 ? Math.min(Math.trunc(n), lines.length - start) : lines.length - start;
-  const picked = lines.slice(start, start + count);
-  return `lines ${start + 1}-${start + picked.length} of ${lines.length}\n${picked.join('\n')}`;
-}
 
 function showPaged(rendered, offset, limit) {
   const all = String(rendered ?? '').split('\n');
@@ -334,24 +207,6 @@ function showPaged(rendered, offset, limit) {
   return `${head}\n${bodyText}\n… [truncated - showing lines ${start + 1}-${end} of ${all.length} - use offset=${end} to continue]`;
 }
 
-function runHeadCount(text) {
-  return (String(text ?? '').match(/(^|\n) *(?:→ )?#\d+ \[/g) ?? []).length;
-}
-
-function capRunResult(text) {
-  const t = String(text ?? '');
-  if (t.length <= TOOL_RESULT_CAP) return t;
-  const kept = t.slice(0, TOOL_RESULT_CAP);
-  const total = runHeadCount(t);
-  const shown = runHeadCount(kept);
-  const remedy = 'narrow with kind= or fetch full entries with show id=<post id>';
-  const tail =
-    total > shown
-      ? `… [truncated - ${total - shown} of ${total} matching run entries cut by the ${TOOL_RESULT_CAP}-char cap - ${remedy}]`
-      : `… [truncated at the ${TOOL_RESULT_CAP}-char cap - ${remedy}]`;
-  return `${kept}\n${tail}`;
-}
-
 function capBoardResult(text, remedy) {
   const t = String(text ?? '');
   if (t.length <= TOOL_RESULT_CAP) return t;
@@ -369,13 +224,6 @@ function byteSafeCut(text, maxBytes) {
     cut += code >= 0x10000 ? 2 : 1;
   }
   return text.slice(0, cut);
-}
-
-function notePreview(body, id) {
-  const t = String(body ?? '');
-  return t.length > NOTE_BODY_CHARS
-    ? `${t.slice(0, NOTE_BODY_CHARS)}… [truncated - full note text: forum-read show id=${id}]`
-    : t;
 }
 
 export function createSubagentManager({
@@ -480,158 +328,6 @@ export function createSubagentManager({
     return path.join(baseDir(run.parent), run.id, 'transcript.jsonl');
   }
 
-  function childForumTools(run) {
-    return [buildForumReadTool(run), buildForumWriteTool({ run })];
-  }
-
-  async function forumOp(op, what) {
-    try {
-      return await op();
-    } catch (e) {
-      console.error(`[subagents] forum ${what} failed:`, e?.message ?? e);
-      return null;
-    }
-  }
-
-  function rosterBodyOf(run) {
-    const lines = [`handle: ${run.forumHandle}`, `node: ${run.nodeId}`];
-    if (run.item != null) lines.push(`item: ${run.item}`);
-    if (run.modelApplied) lines.push(`model: ${run.modelApplied}`);
-    if (run.thinkingApplied) lines.push(`thinking: ${run.thinkingApplied}`);
-    lines.push(`mode: ${run.mode}`);
-    if (run.cwd) lines.push(`cwd: ${run.cwd}`);
-    return lines.join('\n');
-  }
-
-  function promptBodyOf(run) {
-    const contract = run.mode === 'write' ? SUBAGENT_CONTRACT_WRITE : SUBAGENT_CONTRACT;
-    return [`role: ${run.role ?? '-'}`, `contract: ${contract}`, '', run.prompt].join('\n');
-  }
-
-  async function journalChildPosts(run, itemIndex) {
-    if (run.forumThread == null) return;
-    const roster = await forumOp(
-      () =>
-        forumStore.runPost({
-          run: run.forumThread,
-          kind: 'roster',
-          title: run.forumHandle,
-          body: rosterBodyOf(run),
-          authorInfo: {
-            role: 'engine',
-            node: run.nodeId,
-            ...(itemIndex != null ? { item: String(itemIndex) } : {}),
-            ...(run.modelApplied ? { model: run.modelApplied } : {}),
-          },
-        }),
-      'roster post',
-    );
-    const promptEntry = await forumOp(
-      () =>
-        forumStore.runPost({
-          run: run.forumThread,
-          kind: 'prompt',
-          title: run.forumHandle,
-          body: promptBodyOf(run),
-          authorInfo: { role: 'engine', node: run.nodeId, session: run.id },
-        }),
-      'prompt post',
-    );
-    if (roster) run.forumPosts.roster = roster.id;
-    if (promptEntry) run.forumPosts.prompt = promptEntry.id;
-  }
-
-  async function resolveThreadRoot(parentAgentId, norm, spec) {
-    if (norm.thread != null) {
-      const t = await forumStore.runThread(norm.thread);
-      return t.root.id;
-    }
-    const root = await forumStore.startRun({
-      title: norm.name,
-      body: `${norm.name}\n${JSON.stringify(spec, null, 2)}`,
-      authorInfo: { role: 'engine', session: parentAgentId },
-    });
-    return root.id;
-  }
-
-  function resultPostBodyOf(node, list, r, isForEach = false) {
-    if (!r) return 'skipped: node never launched';
-    if (r.status === 'skipped') return r.error || 'skipped';
-    if (list.length > 0 && (isForEach || list.length > 1)) {
-      return list
-        .map((run, i) => {
-          const body = run.status === 'completed' ? (run.result ?? '') : `${run.status}: ${run.error ?? ''}`;
-          return `## item ${i + 1}: ${run.item ?? ''}\n${body}`;
-        })
-        .join('\n\n');
-    }
-    if (r.status === 'completed') return r.text || `(node ${node.id} completed with empty output)`;
-    return `${r.status}: ${r.error ?? ''}`;
-  }
-
-  async function runSummarizer(parentAgentId, parent, norm, threadId, onUpdate) {
-    const tiered = resolveTier(null, 'low', resolveTierConfig);
-    if (tiered.error) return '';
-    const resolved = resolveModelAndThinking(parent, tiered.model, tiered.thinking);
-    if (resolved.error) return '';
-    const run = {
-      id: `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
-      parent: parentAgentId,
-      kind: 'workflow',
-      label: `${norm.name}:summarizer`,
-      role: null,
-      prompt: [
-        `You are the run summarizer for workflow '${norm.name}'.`,
-        `Read the run thread with the forum-read tool (run root ${threadId} kind=all) - it holds the plan root, roster, prompt, result, and note entries.`,
-        'Produce the run summary: per-node status, failures, counts of open question/blocker/friction notes posted in the thread, key outcomes.',
-        'Your final message is posted verbatim as the summary entry of the thread - end with the summary text itself.',
-      ].join(' '),
-      model: tiered.model ?? null,
-      tier: 'low',
-      modelApplied: resolved.model ? modelKeyOf(resolved.model).model : null,
-      thinking: tiered.thinking ?? null,
-      thinkingApplied: resolved.thinking?.level ?? null,
-      cwd: null,
-      mode: 'read',
-      branch: null,
-      timeoutSec: 300,
-      timeoutMs: null,
-      timedOut: false,
-      errorDetail: null,
-      nodeId: 'summarizer',
-      forumThread: threadId,
-      forumHandle: 'summarizer',
-      forumPosts: {},
-      item: null,
-      status: 'queued',
-      result: '',
-      error: '',
-      startedAt: null,
-      finishedAt: null,
-    };
-    await journalChildPosts(run, null);
-    await runOne(run, {
-      parentSession: parent,
-      modelRuntime: parent.modelRuntime,
-      model: resolved.model,
-      thinkingLevel: resolved.thinking?.level ?? undefined,
-      onUpdate,
-    });
-    if (run.status !== 'completed' || !run.result) return '';
-    await forumOp(
-      () =>
-        forumStore.runPost({
-          run: threadId,
-          kind: 'summary',
-          title: `${norm.name}: summary`,
-          body: run.result,
-          authorInfo: { role: 'engine', node: 'summarizer' },
-        }),
-      'summary post',
-    );
-    return run.result;
-  }
-
   function childSession(run, parentSession, modelRuntime, model, thinkingLevel) {
     const parent = parentSession ?? getSession(run.parent);
     const cwd = resolveRunCwd(run, parent);
@@ -656,7 +352,7 @@ export function createSubagentManager({
       model: model ?? parent?.model ?? undefined,
       thinkingLevel: thinkingLevel ?? undefined,
       tools: run.mode === 'write' ? CHILD_TOOLS_WRITE : CHILD_TOOLS,
-      customTools: forumStore ? childForumTools(run) : [],
+      customTools: forumStore ? [buildForumReadTool()] : [],
     });
   }
 
@@ -695,6 +391,7 @@ export function createSubagentManager({
       governor.release(slot);
       run.finishedAt = Date.now();
       release(run);
+      writeReport(run);
       writeResultFile(run);
       feed.status(run.status);
       return;
@@ -776,9 +473,26 @@ export function createSubagentManager({
           child.session.dispose();
         } catch {}
       }
+      writeReport(run);
       writeResultFile(run);
       feed.stop();
       feed.status(run.status);
+    }
+  }
+
+  function writeReport(run) {
+    try {
+      const dir = path.join(baseDir(run.parent), run.id);
+      if (!existsSync(dir)) return;
+      const reportPath = path.join(dir, 'report.txt');
+      const content =
+        run.status === 'completed'
+          ? (run.result ?? '')
+          : [`status: ${run.status}`, `error: ${run.error ?? ''}`].join('\n');
+      writeFileSync(reportPath, content);
+      run.reportPath = reportPath;
+    } catch (e) {
+      console.error('[subagents] report write failed:', e?.message ?? e);
     }
   }
 
@@ -805,9 +519,7 @@ export function createSubagentManager({
             cwd: run.cwd ?? null,
             mode: run.mode ?? 'read',
             branch: run.branch ?? null,
-            forumThread: run.forumThread ?? null,
-            forumHandle: run.forumHandle ?? null,
-            forumPosts: run.forumPosts ?? null,
+            report: run.reportPath ?? null,
             timeoutSec: run.timeoutSec ?? null,
             timeoutMs: run.timeoutMs ?? null,
             timedOut: !!run.timedOut,
@@ -844,42 +556,29 @@ export function createSubagentManager({
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort);
     }
-    let threadId = null;
-    if (forumStore) threadId = await resolveThreadRoot(parentAgentId, norm, spec);
-    const postIds = new Map();
-    const postedNodes = new Set();
-    const postResultEntry = async (nodeId) => {
-      postedNodes.add(nodeId);
-      const r = results.get(nodeId);
-      const node = byId.get(nodeId);
-      const list = instances.get(nodeId) ?? [];
-      const created = await forumOp(
-        () =>
-          forumStore.runPost({
-            run: threadId,
-            kind: 'result',
-            title: `${nodeId}: ${r?.status ?? 'skipped'}`,
-            body: resultPostBodyOf(node, list, r, node?.forEach != null),
-            truncatePointer: list.length > 0 ? list.map(resultPathFor).join(', ') : null,
-            authorInfo: { role: 'engine', node: nodeId },
-          }),
-        'result post',
-      );
-      if (created) postIds.set(nodeId, created.id);
-    };
+    const reports = new Map(norm.nodes.map((n) => [n.id, n.forEach != null ? [] : null]));
     const upstreamSection = (node) => {
       if (node.needs.length === 0) return '';
-      const lines = ['Upstream posts (fetch full text with the forum-read tool, show post id):'];
+      const lines = ['Upstream reports (fetch full text with the read tool):'];
       for (const need of node.needs) {
-        const postId = postIds.get(need);
+        const reportPath = reports.get(need);
         const r = results.get(need);
-        if (postId == null || !r) continue;
+        if (!r) continue;
+        if (Array.isArray(reportPath)) {
+          const paths = reportPath.filter((p) => typeof p === 'string' && p);
+          if (paths.length === 0) continue;
+          lines.push(
+            `- node '${need}' (node:${need}) ${r.status} — reports: ${paths.join(', ')} — preview: ${previewOf(r.text)}`,
+          );
+          continue;
+        }
+        if (typeof reportPath !== 'string' || !reportPath) continue;
         lines.push(
-          `- post #${postId} — node '${need}' (node:${need}) ${r.status} — preview: ${previewOf(r.text)}`,
+          `- node '${need}' (node:${need}) ${r.status} — report: ${reportPath} — preview: ${previewOf(r.text)}`,
         );
       }
       if (lines.length === 1) return '';
-      lines.push('Previews truncate: fetch a post full text with forum-read before relying on it.');
+      lines.push('Previews truncate: read the report file before relying on it.');
       return lines.join('\n');
     };
     const dependents = new Map();
@@ -974,7 +673,10 @@ export function createSubagentManager({
             error: failedRuns.map((r) => `${r.label}: ${r.error}`).join('; '),
           });
         }
-        if (threadId != null) await postResultEntry(nodeId);
+        reports.set(
+          nodeId,
+          node?.forEach != null ? list.map((r) => r.reportPath ?? null) : (list[0]?.reportPath ?? null),
+        );
         const r = results.get(nodeId);
         if (r && r.status === 'failed' && node.onFailure !== 'continue' && countedFailure === null) {
           countedFailure = `${nodeId}: ${r.error ?? r.status}`;
@@ -990,13 +692,24 @@ export function createSubagentManager({
     async function runNode(nodeId) {
       const node = byId.get(nodeId);
       try {
-        const tiered = node.model ? { tier: null } : resolveTier(norm.tier, node.tier, resolveTierConfig);
-        if (tiered.error) {
-          results.set(nodeId, { status: 'failed', text: '', error: tiered.error });
-          return;
+        let tiered = { tier: null };
+        let wantedModel;
+        let wantedThinking;
+        if (node.model) {
+          wantedModel = node.model;
+          wantedThinking = node.thinking;
+        } else if (node.tier || norm.tier) {
+          tiered = resolveTier(norm.tier, node.tier, resolveTierConfig);
+          if (tiered.error) {
+            results.set(nodeId, { status: 'failed', text: '', error: tiered.error });
+            return;
+          }
+          wantedModel = tiered.model;
+          wantedThinking = node.thinking ?? tiered.thinking;
+        } else {
+          wantedModel = norm.model;
+          wantedThinking = node.thinking ?? norm.thinking;
         }
-        const wantedModel = tiered.tier ? tiered.model : node.model;
-        const wantedThinking = tiered.tier ? (node.thinking ?? tiered.thinking) : node.thinking;
         const resolved = resolveModelAndThinking(parent, wantedModel, wantedThinking);
         if (resolved.error) {
           results.set(nodeId, { status: 'failed', text: '', error: resolved.error });
@@ -1005,9 +718,9 @@ export function createSubagentManager({
         const model = resolved.model;
         const thinking = resolved.thinking;
         const instanceJobs = [];
-        const launch = async (suffix, item, itemIndex) => {
-          const prompt = applyItem(interpolatePrompt(node.prompt, results, postIds), item ?? '');
-          const manifest = threadId != null ? upstreamSection(node) : '';
+        const launch = async (suffix, item) => {
+          const prompt = applyItem(interpolatePrompt(node.prompt, results, reports), item ?? '');
+          const manifest = upstreamSection(node);
           const run = {
             id: `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
             parent: parentAgentId,
@@ -1028,9 +741,6 @@ export function createSubagentManager({
             timedOut: false,
             errorDetail: null,
             nodeId,
-            forumThread: threadId,
-            forumHandle: `node:${nodeId}${suffix}`,
-            forumPosts: threadId != null ? {} : null,
             item: item ?? null,
             status: 'queued',
             result: '',
@@ -1038,16 +748,14 @@ export function createSubagentManager({
             startedAt: null,
             finishedAt: null,
           };
-          await journalChildPosts(run, itemIndex);
+          if (!instances.has(nodeId)) instances.set(nodeId, []);
+          instances.get(nodeId).push(run);
           const done = runOne(run, {
             parentSession: parent,
             modelRuntime: parent.modelRuntime,
             model,
             thinkingLevel: thinking?.level ?? undefined,
             onUpdate,
-          }).then(() => {
-            if (!instances.has(nodeId)) instances.set(nodeId, []);
-            instances.get(nodeId).push(run);
           });
           instanceJobs.push(done);
         };
@@ -1062,9 +770,9 @@ export function createSubagentManager({
             });
             return;
           }
-          for (const [i, item] of items.entries()) await launch(`#${i + 1}`, item, i + 1);
+          for (const [i, item] of items.entries()) await launch(`#${i + 1}`, item);
         } else {
-          await launch('', null, null);
+          await launch('', null);
         }
         await Promise.all(instanceJobs);
       } catch (e) {
@@ -1083,26 +791,6 @@ export function createSubagentManager({
     } finally {
       if (signal) signal.removeEventListener('abort', onAbort);
     }
-    if (threadId != null) {
-      for (const n of norm.nodes) {
-        if (!postedNodes.has(n.id)) await postResultEntry(n.id);
-      }
-    }
-    let summary = '';
-    if (forumStore && threadId != null && !signal?.aborted) {
-      summary = await runSummarizer(parentAgentId, parent, norm, threadId, onUpdate);
-    }
-    if (forumStore && threadId != null) {
-      await forumOp(() => forumStore.archiveRun(threadId), 'run archive');
-    }
-    let notes = [];
-    if (forumStore && Number.isInteger(threadId)) {
-      const readBack = await forumOp(() => forumStore.runThread(threadId), 'run notes read-back');
-      notes = (readBack?.entries ?? [])
-        .filter((e) => NOTE_KINDS.includes(e.kind))
-        .sort((a, b) => a.id - b.id)
-        .map((e) => ({ id: e.id, kind: e.kind, author: e.author, body: notePreview(e.body, e.id) }));
-    }
     const output = results.get(norm.output);
     const nodeLines = norm.nodes.map((n) => {
       const r = results.get(n.id);
@@ -1118,105 +806,72 @@ export function createSubagentManager({
       output: output?.text ?? '',
       nodes: nodeLines,
       outputFiles: (instances.get(norm.output) ?? []).map((r) => resultPathFor(r)),
-      thread: threadId,
-      posts: Object.fromEntries(postIds),
-      notes,
-      summary,
+      reports: Object.fromEntries(reports),
     };
   }
 
-  function buildForumReadTool(run = null) {
-    const child = run !== null;
+  function buildForumReadTool() {
     return sdk.defineTool({
       name: 'forum-read',
       label: 'Forum read',
       description: [
-        'Read the shared forum board and workflow run threads.',
-        'Commands: show (a topic slug - status required - or a post id with optional depth; body paging via offset/limit),',
-        'search (board text search - status required, all = no filtering),',
-        child
-          ? 'run (list the entries of a run thread, flat or as a tree, filterable by author handle; kind required - comma-separated or all; omit root to list your own run thread),'
-          : 'run (list the entries of a run thread, flat or as a tree, filterable by author handle; kind required - comma-separated or all),',
-        'list (board roots - status required), digest (prioritized board digest with telemetry join - status required), topics (board overview).',
-        'Blank or missing screening params (status, run kind) are errors naming the valid values.',
-        'Reads are unrestricted: children may read board topics and other run threads too.',
-        'Before heavy use of a PAS tool or a skill, show its tool:/skill: topic - known issues and workarounds live there.',
+        'Read the shared forum board: one topic = one discussion thread, classified by free-form tags.',
+        'Commands: topics (list topics; filter is a tag expression, includeArchived toggles the archived-tag exclusion, offset/limit page rows),',
+        'show (a topic by id or slug, or a post id with optional depth; body paging via offset/limit),',
+        'search (text search over titles, bodies and grounding excerpts; filter/includeArchived as on topics),',
+        'digest (board digest sorted by last activity and reply count; filter/since/days),',
+        'tags (the tag census in use plus the exclusive-group declarations - learn the live vocabulary before coining tags).',
+        "Filter expressions combine tag atoms with AND/OR/NOT and parentheses, e.g. ('tool:workflow' OR 'tool:forum') AND 'maintainer' AND NOT ('done' OR 'wip');",
+        'topics/search/digest exclude topics tagged archived unless the filter mentions archived or includeArchived is true.',
+        'List-style reads cap at 4000 chars (footers name the remedy); show returns up to 2000 lines / 50KB with a lines X-Y of Z header - page with offset/limit.',
+        'Reads are unrestricted: children may read board topics too.',
+        'Before heavy use of a PAS tool or a skill, show its topic tagged tool:/skill: - known issues and workarounds live there.',
       ].join(' '),
       promptSnippet:
-        'forum-read: read forum board topics and workflow run threads (show/search/run/list/digest/topics; kind/status screening required)',
+        'forum-read: read forum board topics (topics/show/search/digest/tags; tag-filter expressions; show pages with offset/limit)',
       parameters: typebox.Type.Object({
         command: typebox.Type.Union(
           [
+            typebox.Type.Literal('topics'),
             typebox.Type.Literal('show'),
             typebox.Type.Literal('search'),
-            typebox.Type.Literal('run'),
-            typebox.Type.Literal('list'),
             typebox.Type.Literal('digest'),
-            typebox.Type.Literal('topics'),
+            typebox.Type.Literal('tags'),
           ],
           { description: 'which read to perform' },
         ),
-        topic: typebox.Type.Optional(
-          typebox.Type.String({ description: 'topic slug (show; requires status)' }),
-        ),
-        id: typebox.Type.Optional(
-          typebox.Type.Integer({
-            description: 'post id - show that single post (works for run posts too) (show)',
-          }),
-        ),
+        topic: typebox.Type.Optional(typebox.Type.String({ description: 'topic id or slug (show)' })),
+        id: typebox.Type.Optional(typebox.Type.Integer({ description: 'post id - show that post (show)' })),
         depth: typebox.Type.Optional(
           typebox.Type.Integer({
             description: 'show by id: neighborhood levels around the post (0 = the post alone) (show)',
           }),
         ),
-        root: typebox.Type.Optional(
-          typebox.Type.Integer({
-            description: child
-              ? 'run root post id (run); omit to list your own run thread'
-              : 'run root post id (run)',
-          }),
-        ),
         query: typebox.Type.Optional(typebox.Type.String({ description: 'search text (search)' })),
-        author: typebox.Type.Optional(
-          typebox.Type.String({
-            description: 'filter by author handle, e.g. node:imp or node:imp#2 (run)',
-          }),
-        ),
-        kind: typebox.Type.Optional(
+        filter: typebox.Type.Optional(
           typebox.Type.String({
             description:
-              'filter by entry kind (run: comma-separated plan|roster|prompt|result|summary|note, or all = unfiltered; list: single kind)',
-          }),
-        ),
-        status: typebox.Type.Optional(
-          typebox.Type.String({
-            description:
-              'screening status, required (show/list/search: open|confirmed|addressed|wontfix|unresolved|all - all = no filtering; digest: open|confirmed|addressed|wontfix|all)',
+              "tag filter expression, e.g. ('tool:workflow' OR 'tool:forum') AND NOT done (topics, search, digest)",
           }),
         ),
         includeArchived: typebox.Type.Optional(
-          typebox.Type.Boolean({ description: 'include archived topics (search)' }),
-        ),
-        tree: typebox.Type.Optional(
-          typebox.Type.Boolean({
-            description: 'render the run thread as a reply tree instead of a flat list (run)',
-          }),
-        ),
-        offset: typebox.Type.Optional(
-          typebox.Type.Integer({
-            description: 'line offset into the rendered result, for paging (show, run)',
-          }),
-        ),
-        limit: typebox.Type.Optional(
-          typebox.Type.Integer({ description: 'max lines returned, for paging (show, run)' }),
+          typebox.Type.Boolean({ description: 'include topics tagged archived (topics, search)' }),
         ),
         since: typebox.Type.Optional(
           typebox.Type.String({
-            description: 'only threads newer than this (Nd like 7d, or an ISO date) (digest)',
+            description: 'only topics active since this (Nd like 7d, or an ISO date) (digest)',
           }),
         ),
         days: typebox.Type.Optional(
           typebox.Type.String({ description: 'telemetry window in days for the digest join (digest)' }),
+        ),
+        offset: typebox.Type.Optional(
+          typebox.Type.Integer({
+            description: 'paging offset: rendered lines (show) or topic rows (topics)',
+          }),
+        ),
+        limit: typebox.Type.Optional(
+          typebox.Type.Integer({ description: 'paging limit: max lines (show) or max topics (topics)' }),
         ),
       }),
       async execute(_callId, params) {
@@ -1224,18 +879,26 @@ export function createSubagentManager({
         try {
           let text;
           switch (params.command) {
+            case 'topics':
+              text = capBoardResult(
+                await forumStore.topics({
+                  filter: params.filter,
+                  includeArchived: params.includeArchived === true,
+                  offset: params.offset,
+                  limit: params.limit,
+                }),
+                'refine the filter= expression or page with offset/limit',
+              );
+              break;
             case 'show': {
               let rendered;
               if (params.id !== undefined) {
                 rendered = await forumStore.show({ id: params.id, depth: params.depth ?? 0 });
               } else {
                 if (typeof params.topic !== 'string' || !params.topic.trim()) {
-                  throw new Error('show: pass a topic slug (with status) or a post id');
+                  throw new Error('show: pass a topic id or slug (or a post id)');
                 }
-                rendered = await forumStore.show({
-                  topic: params.topic,
-                  status: requireStatus(params.status, 'show'),
-                });
+                rendered = await forumStore.show({ topic: params.topic, depth: params.depth });
               }
               text = showPaged(rendered, params.offset, params.limit);
               break;
@@ -1244,60 +907,24 @@ export function createSubagentManager({
               text = capBoardResult(
                 await forumStore.search({
                   query: params.query,
-                  all: params.includeArchived === true,
-                  status: requireStatus(params.status, 'search'),
+                  filter: params.filter,
+                  includeArchived: params.includeArchived === true,
                 }),
-                'refine the query or the status= filter',
+                'refine the query or the filter= expression',
               );
               break;
-            case 'run': {
-              const kinds = runKindSet(params.kind);
-              const root = params.root ?? (child ? run.forumThread : undefined);
-              if (!Number.isInteger(root)) {
-                text = child
-                  ? 'no run thread is attached to this session yet - keep your report in the final message'
-                  : 'run: pass the run root post id (root)';
-                break;
-              }
-              const rendered = renderRunThread(
-                await forumStore.runThread(root),
-                params.tree === true,
-                params.author,
-                kinds,
-              );
-              text = capRunResult(sliceLines(rendered, params.offset, params.limit));
-              break;
-            }
-            case 'list': {
-              const status = requireStatus(params.status, 'list');
-              text = capBoardResult(
-                await forumStore.list({
-                  status: status === 'all' || status === 'unresolved' ? undefined : status,
-                  kind: params.kind,
-                  open: status === 'unresolved' ? true : undefined,
-                }),
-                'refine the status=/kind= filters',
-              );
-              break;
-            }
-            case 'digest': {
-              const status = requireStatus(params.status, 'digest', DIGEST_STATUSES);
+            case 'digest':
               text = capBoardResult(
                 await forumStore.digest({
-                  status: status === 'all' ? undefined : status,
+                  filter: params.filter,
                   since: params.since,
-                  topic: params.topic,
                   days: params.days,
                 }),
-                'refine the status=/since=/topic= filters',
+                'refine the filter=/since= filters',
               );
               break;
-            }
-            case 'topics':
-              text = capBoardResult(
-                await forumStore.topics(),
-                'topics is a bounded overview with no filters',
-              );
+            case 'tags':
+              text = capBoardResult(await forumStore.tags(), 'tags is a bounded census with no filters');
               break;
             default:
               throw new Error(`unknown command '${params.command}'`);
@@ -1312,76 +939,57 @@ export function createSubagentManager({
     });
   }
 
-  function buildForumWriteTool({ agentId, maintainer = false, run = null } = {}) {
-    const child = run !== null;
-    const commands = child
-      ? ['note']
-      : ['post', 'reply', 'start-run', 'promote', ...(maintainer ? ['status', 'archive'] : [])];
-    const author = child ? null : `main:${parentFolderId(agentId)}`;
+  function buildForumWriteTool({ agentId } = {}) {
+    const author = `main:${parentFolderId(agentId)}`;
     const mainInfo = { role: 'main', session: agentId };
-    const commandLiterals = commands.map((c) => typebox.Type.Literal(c));
     return sdk.defineTool({
       name: 'forum-write',
       label: 'Forum write',
-      description: child
-        ? [
-            'Post a note into your own workflow run thread (the only write you have).',
-            `note: kind ${NOTE_KIND_LIST} - post questions, blockers, friction, decisions, or fyi notes as you work;`,
-            'optionally replyTo another post id from the same thread.',
-            'Default-on duty: whenever a tool call fails, an instruction misleads you, or you see an improvement opportunity, post a friction note quoting the exact trigger - do not filter - plus a one-line mention in your final message.',
-          ].join(' ')
-        : [
-            'Write to the shared forum board and to workflow run threads.',
-            'Commands: post (new board topic entry; tool:/skill: topics require grounding excerpt), reply (respond to a post id),',
-            'start-run (create a run thread root; returns the post id to pass as spec.thread),',
-            'promote (copy a run-thread note onto a board topic, carrying a provenance link back to the run post)',
-            ...(maintainer
-              ? [
-                  ', status (set a post status), archive (archive a board topic) - you carry the forum-maintainer capability.',
-                ]
-              : ['.']),
-            'Report friction and improvement advice here: kind friction on the tool:/skill: topic of whatever misbehaved or misled you, excerpt quoting the exact tool args/result or instruction text;',
-            'kind proposal for improvement ideas (a future agent or the maintainer would act differently after reading it);',
-            'reply to an existing thread instead of posting a duplicate.',
-          ].join(' '),
-      promptSnippet: child
-        ? 'forum-write: post a note (question/blocker/friction/decision/fyi) into your own run thread'
-        : 'forum-write: post/reply on board topics, start-run threads, promote run notes to the board',
-      promptGuidelines: child
-        ? [
-            'Post a note as soon as you hit a blocker or make a decision others depend on - do not wait until your final message.',
-            'Your final message stays self-contained; add one line noting anything important you posted.',
-          ]
-        : [
-            'Post feedback about broken tools or misleading skills (kind friction) and improvement ideas (kind proposal) to tool:/skill: topics, always with an excerpt quoting the trigger.',
-            'Start run threads with start-run and pass the returned post id as spec.thread so workflow nodes can read and note into it.',
-          ],
+      description: [
+        'Write to the shared forum board: one topic = one discussion thread, classified by free-form tags.',
+        'Commands: post (create a topic with its initial tags), reply (respond to any post id),',
+        'tag/untag (retag a topic by id or slug; tagging one member of an exclusive group swaps out its siblings),',
+        'group (declare, extend, or dissolve a mutually exclusive tag group; fails loud if existing topics would violate it).',
+        'Grounding: post requires excerpt when any tag is tool:*/skill:* (quote the relevant tool args/result or skill passage);',
+        'replies accept grounding but never require it.',
+        'All commands are open to any main session; children never carry this tool.',
+        'Learn the live tag vocabulary with forum-read tags before coining new ones,',
+        'and reply to an existing topic instead of posting a near-duplicate (check topics with a filter first).',
+      ].join(' '),
+      promptSnippet:
+        'forum-write: post/reply/tag/untag/group on board topics (free-form tags; tool:*/skill:* tags require a grounding excerpt; prefer replying over duplicates)',
+      promptGuidelines: [
+        'Post feedback about broken tools or misleading skills to a topic tagged tool:<name>/skill:<name>, always with an excerpt quoting the exact tool args/result or instruction text; tag improvement ideas so the next reader can filter for them.',
+        'Discover the tag vocabulary with forum-read tags (census plus exclusive groups) before coining new tags; check forum-read topics with a filter for an existing thread and reply to it rather than posting a duplicate.',
+      ],
       parameters: typebox.Type.Object({
-        command: typebox.Type.Union(commandLiterals, { description: 'which write to perform' }),
-        topic: typebox.Type.Optional(
-          typebox.Type.String({ description: 'board topic slug (post, promote target, archive)' }),
+        command: typebox.Type.Union(
+          [
+            typebox.Type.Literal('post'),
+            typebox.Type.Literal('reply'),
+            typebox.Type.Literal('tag'),
+            typebox.Type.Literal('untag'),
+            typebox.Type.Literal('group'),
+          ],
+          { description: 'which write to perform' },
         ),
-        kind: typebox.Type.Optional(
-          typebox.Type.String({ description: `entry kind (post: any board kind; note: ${NOTE_KIND_LIST})` }),
+        title: typebox.Type.Optional(typebox.Type.String({ description: 'topic title (post)' })),
+        body: typebox.Type.Optional(typebox.Type.String({ description: 'body text (post, reply)' })),
+        tags: typebox.Type.Optional(
+          typebox.Type.Array(typebox.Type.String(), {
+            description: 'tags (post: initial topic tags; tag/untag: tags to add/remove; group: members)',
+          }),
         ),
-        title: typebox.Type.Optional(
-          typebox.Type.String({ description: 'entry title (post, note, promote override)' }),
+        topic: typebox.Type.Optional(typebox.Type.String({ description: 'topic id or slug (tag, untag)' })),
+        group: typebox.Type.Optional(typebox.Type.String({ description: 'exclusive group name (group)' })),
+        dissolve: typebox.Type.Optional(
+          typebox.Type.Boolean({ description: 'dissolve the group instead of declaring it (group)' }),
         ),
-        body: typebox.Type.Optional(
-          typebox.Type.String({ description: 'entry body text (post, reply, note, start-run)' }),
-        ),
-        id: typebox.Type.Optional(
-          typebox.Type.Integer({ description: 'post id (reply target, promote source, status target)' }),
-        ),
-        replyTo: typebox.Type.Optional(
-          typebox.Type.Integer({ description: 'post id in the same run thread to reply to (note)' }),
-        ),
-        status: typebox.Type.Optional(
-          typebox.Type.String({ description: 'new status: open|confirmed|addressed|wontfix (status)' }),
-        ),
+        id: typebox.Type.Optional(typebox.Type.Integer({ description: 'post id to reply to (reply)' })),
         excerpt: typebox.Type.Optional(
           typebox.Type.String({
-            description: 'grounding excerpt quoting the tool result or instruction (post, reply)',
+            description:
+              'grounding excerpt quoting the tool result or instruction text (post: required when tags include tool:*/skill:*; reply: optional)',
           }),
         ),
         session: typebox.Type.Optional(
@@ -1390,64 +998,34 @@ export function createSubagentManager({
         entry: typebox.Type.Optional(
           typebox.Type.String({ description: 'session entry id for grounding (post, reply)' }),
         ),
+        ref: typebox.Type.Optional(
+          typebox.Type.String({ description: 'provenance reference, e.g. a commit id (post, reply)' }),
+        ),
       }),
       async execute(_callId, params) {
         if (!forumStore) return { content: [{ type: 'text', text: FORUM_UNCONFIGURED }] };
-        if ((params.command === 'status' || params.command === 'archive') && !maintainer) {
-          throw new Error(
-            `forum-write ${params.command} requires the forum-maintainer capability, which this session does not carry`,
-          );
-        }
         try {
-          if (child) {
-            const thread = run.forumThread;
-            if (!Number.isInteger(thread)) {
-              return {
-                content: [
-                  {
-                    type: 'text',
-                    text: 'no run thread is attached to this session yet - put the note content in your final message instead',
-                  },
-                ],
-              };
-            }
-            if (!NOTE_KINDS.includes(params.kind)) {
-              throw new Error(`note kind must be one of ${NOTE_KIND_LIST}`);
-            }
-            const created = await forumStore.runPost({
-              run: thread,
-              replyTo: params.replyTo,
-              kind: params.kind,
-              title: params.title ?? '',
-              body: params.body,
-              author: run.forumHandle ?? `node:${run.nodeId ?? 'child'}`,
-              authorInfo: { role: 'child', node: run.nodeId, model: run.modelApplied ?? run.model },
-            });
-            return {
-              content: [
-                {
-                  type: 'text',
-                  text: `note posted as run post #${created.id} in ${created.topic} (${params.kind})`,
-                },
-              ],
-            };
-          }
           switch (params.command) {
             case 'post': {
               const created = await forumStore.post({
-                topic: params.topic,
-                kind: params.kind,
                 title: params.title,
                 body: params.body,
+                tags: params.tags,
                 excerpt: params.excerpt,
                 session: params.session,
                 entry: params.entry,
+                ref: params.ref,
                 author,
                 authorInfo: mainInfo,
               });
               return {
                 content: [
-                  { type: 'text', text: `posted #${created.id} to ${created.topic}: ${created.title}` },
+                  {
+                    type: 'text',
+                    text: `posted #${created.id} as ${created.slug}${
+                      created.tags.length > 0 ? ` [${created.tags.join(', ')}]` : ''
+                    }: ${created.title}`,
+                  },
                 ],
               };
             }
@@ -1455,23 +1033,10 @@ export function createSubagentManager({
               const created = await forumStore.reply({
                 id: params.id,
                 body: params.body,
-                kind: params.kind,
                 excerpt: params.excerpt,
                 session: params.session,
                 entry: params.entry,
-                author,
-                authorInfo: mainInfo,
-              });
-              return {
-                content: [
-                  { type: 'text', text: `replied #${created.id} to #${params.id} in ${created.topic}` },
-                ],
-              };
-            }
-            case 'start-run': {
-              const created = await forumStore.startRun({
-                title: params.title,
-                body: params.body ?? '',
+                ref: params.ref,
                 author,
                 authorInfo: mainInfo,
               });
@@ -1479,47 +1044,46 @@ export function createSubagentManager({
                 content: [
                   {
                     type: 'text',
-                    text: `started run thread #${created.id} (${created.topic}) - attach a workflow with spec.thread: ${created.id}`,
+                    text: `replied #${created.id} to #${created.parent_id} in ${created.slug}`,
                   },
                 ],
               };
             }
-            case 'promote': {
-              const source = await forumStore.getEntry(params.id);
-              const e = source.entry;
-              if (e.run == null) {
-                throw new Error(
-                  `entry #${e.id} is a board post, not a run-thread post - promote only run-thread entries`,
-                );
-              }
-              const g = typeof e.grounding === 'object' && e.grounding ? e.grounding : {};
-              const created = await forumStore.post({
-                topic: params.topic,
-                kind: params.kind || e.kind,
-                title: params.title || e.title || `run post #${e.id}`,
-                body: `${e.body}\n\n— promoted from run post #${e.id}${e.run ? ` (run thread #${e.run})` : ''} by ${e.author}`,
-                excerpt: params.excerpt ?? g.excerpt,
-                session: params.session ?? g.session_file,
-                entry: params.entry ?? g.entry_id,
-                author,
-                authorInfo: mainInfo,
+            case 'tag': {
+              const r = await forumStore.tag({ topic: params.topic, tags: params.tags });
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: `tagged #${r.id} ${r.slug}: [${r.tags.join(', ')}]${
+                      r.removed.length > 0 ? ` (replaced: ${r.removed.join(', ')})` : ''
+                    }`,
+                  },
+                ],
+              };
+            }
+            case 'untag': {
+              const r = await forumStore.untag({ topic: params.topic, tags: params.tags });
+              return {
+                content: [{ type: 'text', text: `untagged #${r.id} ${r.slug}: [${r.tags.join(', ')}]` }],
+              };
+            }
+            case 'group': {
+              const r = await forumStore.group({
+                group: params.group,
+                tags: params.tags,
+                dissolve: params.dissolve === true,
               });
               return {
                 content: [
                   {
                     type: 'text',
-                    text: `promoted run post #${e.id} to board post #${created.id} on ${created.topic}`,
+                    text: r.dissolved
+                      ? `dissolved group ${r.group}`
+                      : `group ${r.group}: [${r.tags.join(' | ')}]`,
                   },
                 ],
               };
-            }
-            case 'status': {
-              const r = await forumStore.setStatus(params.id, params.status, { maintainer: true });
-              return { content: [{ type: 'text', text: `#${r.id} status -> ${r.status} (${r.topic})` }] };
-            }
-            case 'archive': {
-              const r = await forumStore.archiveTopic(params.topic, { maintainer: true });
-              return { content: [{ type: 'text', text: `archived ${r.topic} (${r.entries} entries)` }] };
             }
             default:
               throw new Error(`unknown command '${params.command}'`);
@@ -1532,14 +1096,14 @@ export function createSubagentManager({
   }
 
   function toolsFor(agentId, { capability = null } = {}) {
-    const maintainer = capability === FORUM_MAINTAINER_CAPABILITY;
+    void capability;
     const workflowTool = sdk.defineTool({
       name: 'workflow',
       label: 'Workflow',
       description: [
         'Run a deterministic multi-step workflow of sub-agents from a JSON spec (read-only unless a node sets mode write).',
-        'Nodes inherit this session\'s model and thinking level by default; overrides must be provider-qualified "provider/model"',
-        'plus an explicit thinking level (bare model ids are rejected as ambiguous across providers).',
+        'Every node must resolve to an explicit model or tier - node model (provider-qualified, plus thinking),',
+        'node tier, spec.tier, or spec.model+spec.thinking as the workflow default; there is no session-model fallback.',
         'Set spec.tier or per-node tier to "high"|"mid"|"low" to run nodes on the model configured in Model Configs -',
         'the tier supplies model and thinking; an explicit node model+thinking overrides the workflow tier; unconfigured tiers fail the node.',
         'Nodes accept timeout in seconds; omitted timeout means unbounded (PI_STUDIO_SUBAGENT_TIMEOUT_MS /',
@@ -1552,9 +1116,8 @@ export function createSubagentManager({
         'counted failure, and the default (isolate) keeps the run going.',
         'A node prompt can reference upstream results with {{nodeId}}; a node with forEach splits an upstream result',
         'into entries and runs once per entry with {{item}}. Deterministic: the engine executes the plan, no runtime replanning.',
-        'Set spec.thread to a forum run-root post id (created via forum-write start-run) to attach the run to that thread -',
-        'the engine journals roster/prompt/result/summary posts there, returns thread/posts/notes/summary with run-thread',
-        'notes inlined into the result text, and archives the run; without a configured forum store the run proceeds without a thread.',
+        "Each child's final message is saved as report.txt next to its transcript under the sessions root -",
+        'the result returns the absolute report paths (reports map) for further handling; read them with the read tool.',
         'This call is synchronous and blocking: you cannot think, act, or reply while nodes run.',
         'Write nodes must each get their own task-worktree cwd (one writer per worktree); they never commit or merge.',
       ].join(' '),
@@ -1565,18 +1128,18 @@ export function createSubagentManager({
         'The workflow call runs to natural completion: a failed node skips its transitive dependents while unrelated',
         'nodes continue (spec.failure "abort-all" aborts the whole run instead) - never plan to keep working while it runs.',
         'For build pipelines: plan (read) -> implement (write, one task-worktree cwd per node) -> verify (write, run checks) -> review (read); merge task branches into your dev branch yourself afterwards.',
-        "Set thinking per node deliberately - omitting model and thinking inherits this session's model and thinking; override only with a provider-qualified model plus explicit thinking; non-reasoning models accept only off.",
+        'Every node needs an explicit model or tier - node-level or spec-level (spec.model+spec.thinking / spec.tier); model overrides are provider-qualified plus an explicit thinking level.',
         'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier - the tier supplies model and thinking, explicit node model+thinking overrides it, unconfigured tiers fail the node.',
         'On ladders without off (flash tiers) off/minimal map to the model floor; a per-node timeout in seconds bounds a node explicitly.',
-        'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model overrides provider-qualified with thinking stated.',
-        "If this tool fails, confuses you, or forces a workaround, file grounded feedback with this session's forum-write tool (post to topic tool:workflow, quoting the failing call in excerpt; improvement ideas go there as kind proposal); check that topic for known issues and workarounds before heavy use.",
+        'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model overrides provider-qualified with thinking stated, every node carries a model or tier.',
+        "If this tool fails, confuses you, or forces a workaround, file grounded feedback with this session's forum-write tool (post to a topic tagged tool:workflow, quoting the failing call in excerpt; improvement ideas go there too); check that topic for known issues and workarounds before heavy use.",
       ],
       parameters: typebox.Type.Object({
         spec: typebox.Type.Object(
           {},
           {
             description:
-              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), thread? (positive integer post id of an existing run root from forum-write start-run - the run records itself into that thread), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; omit to inherit the session model - bare ids rejected), thinking? (required when model is set; inherits session thinking otherwise), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), model?+thinking? (workflow default model, provider-qualified), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; needs thinking - bare ids rejected), thinking? (required when model is set), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),
@@ -1587,17 +1150,18 @@ export function createSubagentManager({
           ? `workflow '${r.name}' completed`
           : `workflow '${r.name}' did not complete: ${r.error}`;
         const outputFiles = (r.outputFiles ?? []).filter((f) => existsSync(f));
+        const renderSlot = (reportPath) => {
+          if (Array.isArray(reportPath)) {
+            const paths = reportPath.filter((p) => typeof p === 'string' && p);
+            return paths.length > 0 ? paths.join(', ') : '-';
+          }
+          return reportPath ? String(reportPath) : '-';
+        };
         const body = [];
-        if (r.summary) body.push(`summary: ${r.summary}`);
         body.push(`nodes:`, ...r.nodes.map((l) => `  ${l}`));
-        if (r.thread != null) body.push(`run thread: forum post #${r.thread}`);
-        const posts = Object.entries(r.posts ?? {});
-        if (posts.length > 0) {
-          body.push(`posts: ${posts.map(([node, post]) => `${node}=#${post}`).join(' ')}`);
-        }
-        if ((r.notes ?? []).length > 0) {
-          body.push('notes:');
-          for (const n of r.notes) body.push(`  [${n.kind}] ${n.author} (#${n.id})`, `    ${n.body}`);
+        body.push('reports:');
+        for (const [nodeId, reportPath] of Object.entries(r.reports ?? {})) {
+          body.push(`  ${nodeId}: ${renderSlot(reportPath)}`.trimEnd());
         }
         body.push(
           '',
@@ -1611,7 +1175,7 @@ export function createSubagentManager({
       },
     });
 
-    return [workflowTool, buildForumReadTool(), buildForumWriteTool({ agentId, maintainer })];
+    return [workflowTool, buildForumReadTool(), buildForumWriteTool({ agentId })];
   }
 
   function readChildRow(parentId, childId) {

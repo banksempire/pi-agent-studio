@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
-import { createForumStore, ForumError, resolveForumDir, STATUSES } from '../../pi-nest/src/forum-store.mjs';
+import { createForumStore, ForumError, resolveForumDir } from '../../pi-nest/src/forum-store.mjs';
 import { SlotGovernor } from '../../pi-nest/src/governor.mjs';
 import { openJournal } from '../../pi-nest/src/journal.mjs';
 import { createLocalClient } from '../../pi-nest/src/local-client.mjs';
@@ -1316,91 +1316,26 @@ function readBody(req) {
   });
 }
 
-function forumSlugOf(raw) {
-  let slug = raw;
+function forumRefOf(raw) {
+  let ref = raw;
   try {
-    slug = decodeURIComponent(raw);
+    ref = decodeURIComponent(raw);
   } catch {
     return raw;
   }
-  return slug.trim().toLowerCase().replace(/\s+/g, '-');
-}
-
-function forumRootPredicate(status) {
-  if (status === 'all') return null;
-  if (status === 'unresolved') return (s) => s === 'open' || s === 'confirmed';
-  return (s) => s === status;
-}
-
-function forumFilterValid(status) {
-  return status === 'all' || status === 'unresolved' || STATUSES.includes(status);
-}
-
-function forumFilterError(status) {
-  return `invalid status '${String(status)}' (one of: all, unresolved, ${STATUSES.join(', ')})`;
+  return ref.trim().toLowerCase();
 }
 
 function forumErrorStatus(e) {
   return String(e?.message ?? '').startsWith('no ') ? 404 : 400;
 }
 
-function forumThreadEntries(entries, status) {
-  const pred = forumRootPredicate(status);
-  if (!pred) return entries;
-  const keep = new Set();
-  const queue = entries.filter((e) => !e.parent_id && pred(e.status)).map((e) => e.id);
-  while (queue.length > 0) {
-    const id = queue.shift();
-    if (keep.has(id)) continue;
-    keep.add(id);
-    for (const e of entries) if (e.parent_id === id) queue.push(e.id);
-  }
-  return entries.filter((e) => keep.has(e.id));
+function forumWebAuthor() {
+  return { author: `${process.env.USER ?? 'human'} via web`, authorInfo: { role: 'human' } };
 }
 
-async function forumTopicRows(store, status) {
-  const slugs = new Map();
-  for (const dirName of ['topics', 'archive']) {
-    let names = [];
-    try {
-      names = await readdir(path.join(store.dir, dirName));
-    } catch {
-      continue;
-    }
-    for (const f of names) {
-      if (!f.endsWith('.jsonl')) continue;
-      const slug = f.slice(0, -6);
-      if (!slugs.has(slug)) slugs.set(slug, dirName === 'archive');
-    }
-  }
-  const pred = forumRootPredicate(status);
-  const rows = [];
-  for (const [slug, archived] of slugs) {
-    if (archived && pred) continue;
-    let entries = [];
-    try {
-      entries = await store.exportTopic({ topic: slug, json: true });
-    } catch (e) {
-      console.error(`[backend] forum topic "${slug}" export failed:`, e?.message ?? e);
-      continue;
-    }
-    const roots = entries.filter((e) => !e.parent_id);
-    if (pred && !roots.some((e) => pred(e.status))) continue;
-    let lastTs = null;
-    for (const e of entries) {
-      if (typeof e.ts === 'number' && (lastTs === null || e.ts > lastTs)) lastTs = e.ts;
-    }
-    rows.push({
-      topic: slug,
-      archived,
-      open: roots.filter((e) => e.status === 'open').length,
-      confirmed: roots.filter((e) => e.status === 'confirmed').length,
-      total: roots.length,
-      lastTs,
-    });
-  }
-  rows.sort((a, b) => (b.lastTs ?? 0) - (a.lastTs ?? 0));
-  return rows;
+function emitForumChangedIfWatcherBroken() {
+  if (forumWatchBroken) emit({ type: 'forum_changed' });
 }
 
 const server = createServer(async (req, res) => {
@@ -2258,67 +2193,172 @@ const server = createServer(async (req, res) => {
 
     if (p === '/api/forum/topics' && req.method === 'GET') {
       if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
-      const status = url.searchParams.get('status') ?? 'unresolved';
-      if (!forumFilterValid(status)) return sendJson(res, 400, { error: forumFilterError(status) });
-      sendJson(res, 200, { topics: await forumTopicRows(forumStore, status) });
+      const includeArchivedRaw = url.searchParams.get('includeArchived') ?? '';
+      const includeArchived = includeArchivedRaw === 'true' || includeArchivedRaw === '1';
+      const offsetRaw = Number(url.searchParams.get('offset'));
+      const limitParam = url.searchParams.get('limit');
+      const limitRaw = Number(limitParam);
+      const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
+      const limit =
+        limitParam !== null && limitParam.trim() !== '' && Number.isFinite(limitRaw)
+          ? Math.max(1, Math.min(500, Math.floor(limitRaw)))
+          : 100;
+      try {
+        const r = await forumStore.topicRows({
+          filter: url.searchParams.get('filter') ?? '',
+          includeArchived,
+          offset,
+          limit,
+        });
+        sendJson(res, 200, { rows: r.rows, total: r.total, offset, limit });
+      } catch (e) {
+        if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
+        throw e;
+      }
+      return;
+    }
+
+    if (p === '/api/forum/topic' && req.method === 'POST') {
+      if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        return sendJson(res, 400, { error: 'invalid JSON body' });
+      }
+      const { author, authorInfo } = forumWebAuthor();
+      try {
+        const entry = await forumStore.post({
+          title: body?.title,
+          body: body?.body,
+          tags: body?.tags,
+          excerpt: typeof body?.excerpt === 'string' ? body.excerpt : undefined,
+          author,
+          authorInfo,
+        });
+        emitForumChangedIfWatcherBroken();
+        sendJson(res, 200, { ok: true, topic: { id: entry.id, slug: entry.slug, tags: entry.tags } });
+      } catch (e) {
+        if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
+        throw e;
+      }
+      return;
+    }
+
+    if (p === '/api/forum/reply' && req.method === 'POST') {
+      if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        return sendJson(res, 400, { error: 'invalid JSON body' });
+      }
+      const { author, authorInfo } = forumWebAuthor();
+      try {
+        const entry = await forumStore.reply({
+          id: body?.id,
+          body: body?.body,
+          excerpt: typeof body?.excerpt === 'string' ? body.excerpt : undefined,
+          author,
+          authorInfo,
+        });
+        emitForumChangedIfWatcherBroken();
+        sendJson(res, 200, { ok: true, id: entry.id, slug: entry.slug });
+      } catch (e) {
+        if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
+        throw e;
+      }
       return;
     }
 
     if (p.startsWith('/api/forum/topic/') && req.method === 'GET') {
       if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
-      const status = url.searchParams.get('status') ?? 'all';
-      if (!forumFilterValid(status)) return sendJson(res, 400, { error: forumFilterError(status) });
-      const slug = forumSlugOf(p.slice('/api/forum/topic/'.length));
-      let all;
+      const ref = forumRefOf(p.slice('/api/forum/topic/'.length));
+      const offsetRaw = Number(url.searchParams.get('offset'));
+      const limitRaw = Number(url.searchParams.get('limit'));
+      const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
+      const limit = Number.isFinite(limitRaw) && limitRaw >= 1 ? Math.min(500, Math.floor(limitRaw)) : 200;
       try {
-        all = await forumStore.exportTopic({ topic: slug, json: true });
+        const r = await forumStore.topicEntries({ topic: ref, offset, limit });
+        sendJson(res, 200, r);
       } catch (e) {
         if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
         throw e;
       }
-      const ordered = [...all].sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
-      const entries = forumThreadEntries(ordered, status);
-      const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
-      const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 200));
-      sendJson(res, 200, {
-        topic: slug,
-        archived: !existsSync(path.join(forumStore.dir, 'topics', `${slug}.jsonl`)),
-        total: entries.length,
-        offset,
-        limit,
-        entries: entries.slice(offset, offset + limit),
-      });
       return;
     }
 
-    if (p === '/api/forum/status' && req.method === 'POST') {
+    if (p === '/api/forum/tags' && req.method === 'GET') {
       if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
-      const { id, status } = await readBody(req);
-      if (!Number.isInteger(id)) return sendJson(res, 400, { error: 'id must be an integer' });
-      if (!STATUSES.includes(status)) {
-        return sendJson(res, 400, {
-          error: `invalid status '${String(status)}' (one of: ${STATUSES.join(', ')})`,
+      try {
+        sendJson(res, 200, await forumStore.tagCensus());
+      } catch (e) {
+        if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
+        throw e;
+      }
+      return;
+    }
+
+    if (p === '/api/forum/tags' && req.method === 'POST') {
+      if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        return sendJson(res, 400, { error: 'invalid JSON body' });
+      }
+      const topic = body?.topic;
+      const add = body?.add;
+      const remove = body?.remove;
+      if (typeof topic !== 'string' && typeof topic !== 'number') {
+        return sendJson(res, 400, { error: 'topic required (id or slug)' });
+      }
+      if (!Array.isArray(add) || !Array.isArray(remove)) {
+        return sendJson(res, 400, { error: 'add and remove must be arrays of tags' });
+      }
+      if (add.some((t) => typeof t !== 'string') || remove.some((t) => typeof t !== 'string')) {
+        return sendJson(res, 400, { error: 'add and remove must be arrays of tags' });
+      }
+      try {
+        const page = await forumStore.topicEntries({ topic, limit: 1 });
+        const current = page.topic.tags.map((t) => String(t).trim().toLowerCase());
+        const drop = [...new Set(remove.map((t) => t.trim().toLowerCase()))].filter((t) =>
+          current.includes(t),
+        );
+        let tags = current;
+        if (drop.length > 0) {
+          const r = await forumStore.untag({ topic, tags: drop });
+          tags = r.tags;
+        }
+        if (add.length > 0) {
+          const r = await forumStore.tag({ topic, tags: add });
+          tags = r.tags;
+        }
+        emitForumChangedIfWatcherBroken();
+        sendJson(res, 200, { ok: true, topic: { id: page.topic.id, slug: page.topic.slug, tags } });
+      } catch (e) {
+        if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
+        throw e;
+      }
+      return;
+    }
+
+    if (p === '/api/forum/groups' && req.method === 'POST') {
+      if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        return sendJson(res, 400, { error: 'invalid JSON body' });
+      }
+      try {
+        const r = await forumStore.group({
+          group: body?.group,
+          tags: body?.tags,
+          dissolve: body?.dissolve === true,
         });
-      }
-      try {
-        const r = await forumStore.setStatus(id, status, { maintainer: true });
-        emit({ type: 'forum_changed' });
-        sendJson(res, 200, { ok: true, id: r.id, status: r.status, topic: r.topic });
-      } catch (e) {
-        if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
-        throw e;
-      }
-      return;
-    }
-
-    if (p === '/api/forum/archive' && req.method === 'POST') {
-      if (!forumStore) return sendJson(res, 503, { error: 'forum unavailable (no forum store configured)' });
-      const { topic } = await readBody(req);
-      if (typeof topic !== 'string' || !topic.trim()) return sendJson(res, 400, { error: 'topic required' });
-      try {
-        const r = await forumStore.archiveTopic(topic, { maintainer: true });
-        emit({ type: 'forum_changed' });
-        sendJson(res, 200, { ok: true, topic: r.topic });
+        emitForumChangedIfWatcherBroken();
+        sendJson(res, 200, { ok: true, group: r });
       } catch (e) {
         if (e instanceof ForumError) return sendJson(res, forumErrorStatus(e), { error: e.message });
         throw e;
@@ -2729,6 +2769,8 @@ function watchForumDir() {
   try {
     w = watch(forumStore.dir, { recursive: true }, () => emitForumChanged());
   } catch {
+    forumWatchBroken = true;
+    console.error('[backend] forum fs.watch failed — forum_changed now fires on API mutations only');
     return;
   }
   forumWatcher = w;
@@ -2743,6 +2785,9 @@ function watchForumDir() {
   });
   w.on('close', () => {
     if (forumWatcher === w) forumWatcher = null;
+    if (forumWatchBroken) return;
+    forumWatchBroken = true;
+    console.error('[backend] forum fs.watch failed — forum_changed now fires on API mutations only');
   });
 }
 

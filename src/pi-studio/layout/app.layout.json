@@ -192,28 +192,41 @@
                     "tooltip": "Refresh topics"
                   },
                   {
-                    "id": "forum-filter",
-                    "icon": "filter",
-                    "tooltip": "Filter topics by status"
+                    "id": "forum-compose",
+                    "icon": "✎",
+                    "tooltip": "New topic",
+                    "closeMobilePanel": true
+                  },
+                  {
+                    "id": "forum-groups",
+                    "icon": "🗂",
+                    "tooltip": "Tag groups",
+                    "closeMobilePanel": true
+                  },
+                  {
+                    "id": "forum-tags",
+                    "icon": "checks",
+                    "tooltip": "Add a tag to the filter"
                   }
                 ],
                 "components": [
                   {
-                    "type": "list",
-                    "bind": "forum-topics",
-                    "dismissOnActivate": true
-                  }
-                ]
-              },
-              {
-                "id": "threads",
-                "title": "Threads",
-                "height": "variable",
-                "minHeight": 80,
-                "components": [
+                    "type": "input",
+                    "bind": "forum-filter",
+                    "action": "forum-filter-typing",
+                    "placeholder": "filter: 'tool:forum' AND NOT 'archived'",
+                    "mono": true
+                  },
+                  {
+                    "type": "button",
+                    "label": "Apply",
+                    "bind": "forum-filter-apply",
+                    "action": "forum-filter-apply",
+                    "variant": "accent"
+                  },
                   {
                     "type": "list",
-                    "bind": "forum-threads",
+                    "bind": "forum-topics",
                     "dismissOnActivate": true
                   }
                 ]

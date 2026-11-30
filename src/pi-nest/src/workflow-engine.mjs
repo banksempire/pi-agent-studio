@@ -30,20 +30,37 @@ export function validateSpec(spec) {
     return {
       ok: false,
       error:
-        'spec.defaults is not supported: nodes inherit the session model and thinking level; set timeout per node',
+        'spec.defaults is not supported: set the model or tier per node, or spec.model+spec.thinking / spec.tier as workflow defaults',
     };
   }
   if (spec.tier !== undefined && (typeof spec.tier !== 'string' || !TIERS.includes(spec.tier))) {
     return { ok: false, error: `spec.tier must be one of ${TIERS.join('|')}` };
   }
-  let thread = null;
+  const specModel = typeof spec.model === 'string' && spec.model.trim() ? spec.model : null;
+  if (specModel !== null && !specModel.includes('/')) {
+    return {
+      ok: false,
+      error: `spec.model must be provider-qualified 'provider/model' (bare '${specModel}' is ambiguous across providers)`,
+    };
+  }
+  if (specModel !== null && spec.thinking === undefined) {
+    return { ok: false, error: 'spec.thinking is required when spec.model is set' };
+  }
+  if (spec.thinking !== undefined && specModel === null) {
+    return { ok: false, error: 'spec.thinking requires spec.model' };
+  }
+  if (specModel !== null && spec.tier !== undefined) {
+    return { ok: false, error: 'set either spec.model or spec.tier, not both' };
+  }
+  if (spec.thinking !== undefined && !THINKING_LEVELS.includes(spec.thinking)) {
+    return { ok: false, error: `spec.thinking must be one of ${THINKING_LEVELS.join('|')}` };
+  }
   if (spec.thread !== undefined) {
-    const raw = typeof spec.thread === 'string' ? spec.thread.trim() : spec.thread;
-    const id = typeof raw === 'string' ? Number.parseInt(raw, 10) : raw;
-    if ((typeof raw === 'string' && !/^\d+$/.test(raw)) || !Number.isInteger(id) || id <= 0) {
-      return { ok: false, error: 'spec.thread must be a positive integer forum post id' };
-    }
-    thread = id;
+    return {
+      ok: false,
+      error:
+        "spec.thread is no longer supported - the workflow tool no longer records forum run threads; children's reports land as report files (absolute paths in the result)",
+    };
   }
   if (
     spec.failure !== undefined &&
@@ -90,6 +107,14 @@ export function validateSpec(spec) {
       return {
         ok: false,
         error: `node '${raw.id}': thinking must be one of ${THINKING_LEVELS.join('|')}`,
+      };
+    }
+    const effectiveModel = model ?? specModel;
+    const effectiveTier = raw.tier ?? spec.tier ?? null;
+    if (effectiveModel === null && effectiveTier === null) {
+      return {
+        ok: false,
+        error: `node '${raw.id}': must set a model (plus thinking) or a tier - the session model is no longer an implicit fallback (set node model/tier, or spec.model+spec.thinking / spec.tier as workflow defaults)`,
       };
     }
     const timeout = normalizeTimeoutSec(raw.timeout);
@@ -168,7 +193,8 @@ export function validateSpec(spec) {
       name,
       output,
       tier: spec.tier ?? null,
-      thread,
+      model: specModel,
+      thinking: spec.thinking ?? null,
       failure: spec.failure ?? 'isolate',
       nodes: [...byId.values()].map(({ raw, needs, forEach, model, thinking, tier, timeout }) => ({
         id: raw.id,
@@ -268,15 +294,20 @@ export function previewOf(text, cap = REF_PREVIEW_CHARS) {
   return t.length <= cap ? t : `${t.slice(0, cap)}…`;
 }
 
-export function interpolatePrompt(template, results, postIds = null) {
+export function interpolatePrompt(template, results, reportPaths = null) {
   return String(template).replace(REF_RE, (_, refRaw) => {
     const ref = refRaw.trim();
     if (ref === 'item') return '{{item}}';
     const r = results.get(ref);
     if (!r) return `[no result from ${ref}]`;
-    const postId = postIds?.get(ref);
-    if (postId != null) {
-      return `[forum post #${postId} — node '${ref}' ${r.status} — preview: ${previewOf(r.text)}]`;
+    const reportPath = reportPaths?.get(ref);
+    if (Array.isArray(reportPath)) {
+      const paths = reportPath.filter((p) => typeof p === 'string' && p);
+      if (paths.length > 0) {
+        return `[node '${ref}' ${r.status} — reports: ${paths.join(', ')} — preview: ${previewOf(r.text)}]`;
+      }
+    } else if (typeof reportPath === 'string' && reportPath) {
+      return `[node '${ref}' ${r.status} — report: ${reportPath} — preview: ${previewOf(r.text)}]`;
     }
     return r.text ?? '';
   });

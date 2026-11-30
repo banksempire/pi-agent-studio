@@ -777,10 +777,16 @@ async function seedForum() {
       body: 'Out-of-process live-refresh probe reply.',
       author: 'node:lurker',
     });
-    await tab.locator(liveReplySel(liveReply.id)).waitFor({ timeout: 6000 });
+    let liveAppeared = true;
+    try {
+      await tab.locator(liveReplySel(liveReply.id)).waitFor({ timeout: 6000 });
+    } catch {
+      liveAppeared = false;
+    }
     report(
       'UI: out-of-process reply appears in the open tab without manual refresh (watcher-driven SSE)',
-      true,
+      liveAppeared,
+      `appeared=${liveAppeared}`,
     );
 
     await topicsBody.locator(`.sf-pl-item[data-id="${pagRoot.slug}"]`).click();
@@ -931,8 +937,14 @@ async function seedForum() {
     const maintainerRow = page.locator('.sf-menu-row', { hasText: 'maintainer' });
     await maintainerRow.first().waitFor({ timeout: 10000 });
     await maintainerRow.first().click();
-    await page.keyboard.press('Escape');
     const draftAfterMenu = await filterInput.inputValue();
+    const openRow = page.locator('.sf-menu-row', { hasText: 'open' });
+    await openRow.first().waitFor({ timeout: 10000 });
+    await openRow.first().click();
+    const draftAfterAnd = await filterInput.inputValue();
+    await openRow.first().click();
+    const draftAfterRepeat = await filterInput.inputValue();
+    await page.keyboard.press('Escape');
     await applyBtn.click();
     const narrowedByMenu = !!(await waitUntil(
       async () => (await topicsBody.locator('.sf-pl-item').count()) === 1,
@@ -940,12 +952,14 @@ async function seedForum() {
     ));
     const labelsAfterMenu = await topicsBody.locator('.sf-pl-item .sf-pl-label').allTextContents();
     report(
-      'UI: tags menu appends the census atom to the filter draft and Apply narrows the list',
+      'UI: tags menu appends the census atom to the filter draft, AND-composes onto a non-empty draft without duplicates, and Apply narrows the list',
       draftAfterMenu === "'maintainer'" &&
+        draftAfterAnd === "'maintainer' AND 'open'" &&
+        draftAfterRepeat === draftAfterAnd &&
         narrowedByMenu &&
         labelsAfterMenu.length === 1 &&
         labelsAfterMenu[0] === 'workflow aborts the run on a needs-graph cycle',
-      `draft=${draftAfterMenu} labels=${labelsAfterMenu.join(',')}`,
+      `empty=${draftAfterMenu} and=${draftAfterAnd} repeat=${draftAfterRepeat} labels=${labelsAfterMenu.join(',')}`,
     );
     await filterInput.fill('');
     await applyBtn.click();
@@ -978,6 +992,27 @@ async function seedForum() {
       `first=${firstPageOk} label=${moreTopicsLabel} all=${allPagesOk} moreGone=${moreTopicsGone}`,
     );
 
+    const sseStore = storeMod.createForumStore({ dir: FORUM_DIR });
+    const expandedRows = await topicsBody.locator('.sf-pl-item').count();
+    await sseStore.post({
+      title: 'SSE expansion probe',
+      body: 'Out-of-process topic posted after the list was expanded.',
+      tags: ['paging-filler'],
+      author: 'node:filler',
+    });
+    const sseKept = !!(await waitUntil(
+      async () =>
+        (await topicsBody.locator('.sf-pl-item', { hasText: 'SSE expansion probe' }).count()) === 1 &&
+        (await topicsBody.locator('.sf-pl-item').count()) >= expandedRows,
+      20000,
+    ));
+    const rowsAfterSse = await topicsBody.locator('.sf-pl-item').count();
+    report(
+      'SSE: an out-of-process topic after expanding refreshes the list in place without collapsing it back to the page size',
+      sseKept && rowsAfterSse >= expandedRows,
+      `before=${expandedRows} after=${rowsAfterSse}`,
+    );
+
     report('UI: no page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
     await page.close();
     await browser.close().catch(() => {});
@@ -991,7 +1026,7 @@ async function seedForum() {
         pagedTopics.body.offset === 1 &&
         pagedTopics.body.limit === 2 &&
         pagedTopics.body.rows.length === 2 &&
-        pagedTopics.body.total === 126,
+        pagedTopics.body.total === 127,
       JSON.stringify({
         offset: pagedTopics.body?.offset,
         limit: pagedTopics.body?.limit,
@@ -999,13 +1034,19 @@ async function seedForum() {
       }),
     );
     const clampedTopics = await fetchRaw(backendPort, '/api/forum/topics?offset=-4&limit=9999');
+    const zeroLimitTopics = await fetchRaw(backendPort, '/api/forum/topics?limit=0');
+    const negLimitTopics = await fetchRaw(backendPort, '/api/forum/topics?limit=-3');
+    const defaultLimitTopics = await fetchRaw(backendPort, '/api/forum/topics?limit=abc');
     report(
-      'API: topics route clamps offset to >= 0 and limit to 500',
+      'API: topics route clamps offset to >= 0, limit to 500 and limit <= 0 to 1 (absent/non-numeric keeps the default 100)',
       clampedTopics.status === 200 &&
         clampedTopics.body.offset === 0 &&
         clampedTopics.body.limit === 500 &&
-        clampedTopics.body.total === 126,
-      `offset=${clampedTopics.body?.offset} limit=${clampedTopics.body?.limit}`,
+        clampedTopics.body.total === 127 &&
+        zeroLimitTopics.body.limit === 1 &&
+        negLimitTopics.body.limit === 1 &&
+        defaultLimitTopics.body.limit === 100,
+      `offset=${clampedTopics.body?.offset} limit=${clampedTopics.body?.limit} zero=${zeroLimitTopics.body?.limit} neg=${negLimitTopics.body?.limit} default=${defaultLimitTopics.body?.limit}`,
     );
 
     const apiCompose = await postJson(backendPort, '/api/forum/topic', {
@@ -1091,13 +1132,21 @@ async function seedForum() {
       add: ['x'],
       remove: [],
     });
+    const dTopicPost = await postJson(degradedPort, '/api/forum/topic', {
+      title: 'degraded compose probe',
+      body: 'Body that must not land anywhere.',
+      tags: [],
+    });
+    const dReplyPost = await postJson(degradedPort, '/api/forum/reply', { id: 1, body: 'nope' });
     report(
       'degraded: boot without a forum dir answers 503 on every forum route (API-only, no browser)',
       dTopics.status === 503 &&
         String(dTopics.body?.error ?? '').includes('forum') &&
         dTags.status === 503 &&
-        dPost.status === 503,
-      `topics=${dTopics.status} tags=${dTags.status} post=${dPost.status}`,
+        dPost.status === 503 &&
+        dTopicPost.status === 503 &&
+        dReplyPost.status === 503,
+      `topics=${dTopics.status} tags=${dTags.status} post=${dPost.status} topic=${dTopicPost.status} reply=${dReplyPost.status}`,
     );
     if (degraded.exitCode === null) {
       try {

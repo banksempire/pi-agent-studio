@@ -155,6 +155,7 @@ registerPanelData('forum-topics', () => {
             id: MORE_TOPICS_ITEM_ID,
             label: forum.loading ? 'Loading…' : `More topics (${remaining} more)`,
             title: 'Append the next page of topics',
+            disabled: forum.loading,
             action: 'forum-topics-more',
           }
         : undefined,
@@ -174,6 +175,7 @@ export function appendForumTagToFilter(tag: string): void {
     .trim()
     .toLowerCase();
   if (!t) return;
+  if (filterDraftHasTag(t)) return;
   const draft = forum.filterDraft.trim();
   forum.filterDraft = draft ? `${draft} AND '${t}'` : `'${t}'`;
 }

@@ -2196,9 +2196,13 @@ const server = createServer(async (req, res) => {
       const includeArchivedRaw = url.searchParams.get('includeArchived') ?? '';
       const includeArchived = includeArchivedRaw === 'true' || includeArchivedRaw === '1';
       const offsetRaw = Number(url.searchParams.get('offset'));
-      const limitRaw = Number(url.searchParams.get('limit'));
+      const limitParam = url.searchParams.get('limit');
+      const limitRaw = Number(limitParam);
       const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
-      const limit = Number.isFinite(limitRaw) && limitRaw >= 1 ? Math.min(500, Math.floor(limitRaw)) : 100;
+      const limit =
+        limitParam !== null && limitParam.trim() !== '' && Number.isFinite(limitRaw)
+          ? Math.max(1, Math.min(500, Math.floor(limitRaw)))
+          : 100;
       try {
         const r = await forumStore.topicRows({
           filter: url.searchParams.get('filter') ?? '',

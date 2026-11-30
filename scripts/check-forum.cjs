@@ -1043,6 +1043,32 @@ async function structuredReadTests() {
     'topicRows bad filter rejected',
     (await caught(store.topicRows({ filter: "('foo'" }))) instanceof ForumError,
   );
+  const pageOne = await store.topicRows({ includeArchived: true, offset: 0, limit: 1 });
+  const pageTwo = await store.topicRows({ includeArchived: true, offset: 1, limit: 1 });
+  report(
+    'topicRows pages by offset and limit (slice rows, unpaged total, offset/limit echo)',
+    pageOne.rows.length === 1 &&
+      pageOne.rows[0].id === b.id &&
+      pageOne.total === 2 &&
+      pageOne.offset === 0 &&
+      pageOne.limit === 1 &&
+      pageTwo.rows.length === 1 &&
+      pageTwo.rows[0].id === a.id &&
+      pageTwo.total === 2,
+    JSON.stringify({ total: pageOne.total, offset: pageOne.offset, limit: pageOne.limit }),
+  );
+  const pastEnd = await store.topicRows({ includeArchived: true, offset: 5, limit: 3 });
+  report(
+    'topicRows offset beyond the end returns empty rows with the correct total',
+    pastEnd.rows.length === 0 && pastEnd.total === 2,
+  );
+  const zeroLimit = await caught(store.topicRows({ limit: 0 }));
+  const negLimit = await caught(store.topicRows({ limit: -1 }));
+  const strLimit = await caught(store.topicRows({ limit: 'x' }));
+  report(
+    'topicRows invalid limit fails loud (ForumError on 0, -1, non-numeric)',
+    zeroLimit instanceof ForumError && negLimit instanceof ForumError && strLimit instanceof ForumError,
+  );
   const page = await store.topicEntries({ topic: a.id });
   report(
     'topicEntries returns topic meta, totals and entries in id order',

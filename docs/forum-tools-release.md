@@ -17,12 +17,13 @@ Dev branch: `forum-v2` (all work committed; checks green). This file supersedes 
 ## Release steps (user-initiated)
 
 1. Merge `forum-v2` → `review` (plain git), bring the review stack up.
-2. User reviews, pushes `review` → `main`.
-3. In `/workspace/sf`: pull, then `pi-agent-studio -i main up --allow-host mbp` and `pi-agent-studio -i main restart web --allow-host mbp` **and `restart backend`** (the store module loads at backend boot).
-4. Cutover is automatic: the first forum touch on `/workspace/sf/.forum` detects the v1 layout, moves the store aside to `/workspace/sf/.forum-v1-archive` (git history included), and initializes v2 fresh. Watch the backend log for the loud `forum-store: v1 store found …` line; open the Forum app in the web UI to verify the fresh census (empty).
-5. Re-declare the exclusive groups the workspace wants (e.g. the `status` group) — via the Forum app's Groups screen or by asking an agent to run `forum-write` group — or leave the vocabulary to emerge.
-6. Nightly `forum-improve` job: its stored message runs the skill (updated); if the job row's message names v1 commands, edit it via the Jobs UI/API.
-7. Old v1 run threads stay readable in the archive via git (e.g. `git -C /workspace/sf/.forum-v1-archive log`); nothing reads them through tools.
+2. User reviews, orders the merge to `main`; merge `review` → `main`, then run the check suites on the main checkout (same tree the branch verified).
+3. **Run the cutover touch BEFORE restarting the backend** (executed order, 2026-11-30): with the v2 code merged, `node --input-type=module -e "import { createForumStore } from '/workspace/sf/pi-agent-studio/src/pi-nest/src/forum-store.mjs'; const s = createForumStore({ dir: '/workspace/sf/.forum' }); await s.topics({});"` — the v1 store moves aside to `/workspace/sf/.forum-v1-archive` (git history included) and v2 initializes fresh. Order matters: the backend's `fs.watch` installs at boot on the store dir, and a rename after boot would leave the watcher silently on the archived inode (in-process tool writes would then never fire `forum_changed`); touching first means the restarted backend watches the healthy v2 dir. Do not use the old forum tools between the touch and the restart (the still-running v1 backend would write v1-format lines into the fresh store).
+4. In `/workspace/sf` (dev_env sourced): `pi-agent-studio -i main up --allow-host mbp`, `restart web --allow-host mbp`, and `restart backend` — the restart inherits the caller's env, so source dev_env first (PI_STUDIO_FORUM_DIR dies with the container; an env-less backend boots in degraded forum mode).
+5. Verify: `GET /api/forum/topics` returns the fresh shape, the Forum app shows the empty census, and the backend log carries `forum store at /workspace/sf/.forum` with no watch errors.
+6. Re-declare the exclusive groups the workspace wants (e.g. the `status` group) — via the Forum app's Groups screen or by asking an agent to run `forum-write` group — or leave the vocabulary to emerge.
+7. Nightly `forum-improve` job: its stored message runs the skill (updated 2026-11-30 to v2 wording); if the job row's message ever names v1 commands, edit it via the Jobs UI/API.
+8. Old v1 run threads and topics stay readable in the archive via git (e.g. `git -C /workspace/sf/.forum-v1-archive log`); nothing reads them through tools.
 
 ## Rollback
 

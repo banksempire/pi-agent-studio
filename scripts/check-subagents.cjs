@@ -1485,6 +1485,12 @@ async function managerTests() {
       wfRec.contract.includes('grep resolves glob against the session root'),
   );
   report(
+    'write child contract carries the leftover-cleanup rule',
+    typeof wfRec?.contract === 'string' &&
+      wfRec.contract.includes('clean up after yourself') &&
+      wfRec.contract.includes('kill by PID, never by pattern'),
+  );
+  report(
     'read child contract stays read-only',
     childSessionRecords().some(
       (s) => typeof s.contract === 'string' && s.contract.includes('You are read-only'),

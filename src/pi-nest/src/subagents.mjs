@@ -53,6 +53,7 @@ export const SUBAGENT_CONTRACT_WRITE = [
   'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
   'Never git commit, git push, or create branches or worktrees - the coordinator owns version control.',
   'Run the checks relevant to your change before finishing.',
+  'Before finishing, clean up after yourself: delete the temp files and scratch directories you created and stop any processes you started (kill by PID, never by pattern). Report anything you could not clean in your final summary.',
   'Your final message is the only thing the coordinator receives - end with a structured summary:',
   'files changed, what and why, checks run with results, anything deferred.',
   'Do not spawn further agents. Do not prefix shell paths with cd - work from your current directory.',

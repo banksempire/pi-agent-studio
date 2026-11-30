@@ -247,7 +247,7 @@ async function engineTests() {
   report(
     'bare node rejected: the session model is no longer an implicit fallback',
     !vPlain.ok &&
-      vPlain.error.includes('must set a model (plus thinking) or a tier') &&
+      vPlain.error.includes('must set a model (plus thinking), a tier, or a registered role') &&
       vPlain.error.includes('no longer an implicit fallback'),
     vPlain.error ?? 'accepted',
   );
@@ -456,8 +456,8 @@ async function engineTests() {
   );
   const vThinkOnly = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', thinking: 'high' }] });
   report(
-    'node thinking alone rejected: no model or tier to anchor it',
-    !vThinkOnly.ok && vThinkOnly.error.includes('must set a model (plus thinking) or a tier'),
+    'node thinking alone rejected: no model, tier, or role to anchor it',
+    !vThinkOnly.ok && vThinkOnly.error.includes('a tier, or a registered role'),
     vThinkOnly.error,
   );
   const vTo = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
@@ -589,6 +589,169 @@ async function engineTests() {
     !vSpecModelNodeModelNoThink.ok &&
       vSpecModelNodeModelNoThink.error.includes('thinking is required when overriding the model'),
     vSpecModelNodeModelNoThink.error,
+  );
+
+  console.log('role registry (discovery, strict validation)');
+  const rolesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'roles-'));
+  const w = (rel, body) => {
+    fs.mkdirSync(path.dirname(path.join(rolesRoot, rel)), { recursive: true });
+    fs.writeFileSync(path.join(rolesRoot, rel), body);
+  };
+  w(
+    'agent/skills/beta/roles.json',
+    JSON.stringify({
+      roles: {
+        r1: { tier: 'mid', contract: 'BETA-CONTRACT' },
+        bad: { tier: 'huge', contract: 'BETA-CONTRACT' },
+        empty: { tier: 'low', contract: '   ' },
+        shaped: { tier: 'low' },
+      },
+    }),
+  );
+  w(
+    'ws/deep/.pi/skills/alpha/roles.json',
+    JSON.stringify({ roles: { r1: { tier: 'high', contract: 'ALPHA-CONTRACT' } } }),
+  );
+  w(
+    'ws/deep/.pi/skills/twin/roles.json',
+    JSON.stringify({ roles: { r1: { tier: 'high', contract: 'TWIN-DEEP-CONTRACT' } } }),
+  );
+  w(
+    'ws/.pi/skills/twin/roles.json',
+    JSON.stringify({ roles: { r1: { tier: 'low', contract: 'TWIN-UP-CONTRACT' } } }),
+  );
+  w('ws/.pi/skills/broken/roles.json', '{not json');
+  w(
+    'ws/.agents/skills/delta/roles.json',
+    JSON.stringify({ roles: { probe: { tier: 'low', contract: 'DELTA-CONTRACT' } } }),
+  );
+  fs.mkdirSync(path.join(rolesRoot, 'ws', '.pi', 'skills', 'noroles'), { recursive: true });
+  const origConsoleError = console.error;
+  let roleWarnings = 0;
+  console.error = () => {
+    roleWarnings += 1;
+  };
+  let reg;
+  try {
+    reg = engine.loadRoleRegistry({
+      cwd: path.join(rolesRoot, 'ws', 'deep'),
+      agentDir: path.join(rolesRoot, 'agent'),
+    });
+  } finally {
+    console.error = origConsoleError;
+  }
+  report(
+    'loadRoleRegistry discovers agentDir + cwd + ancestor .pi/.agents skills, names namespaced skill-key',
+    JSON.stringify([...reg.keys()].sort()) ===
+      JSON.stringify(['alpha-r1', 'beta-r1', 'delta-probe', 'twin-r1']),
+    JSON.stringify([...reg.keys()].sort()),
+  );
+  report(
+    'agentDir skills are scanned before the cwd walk-up',
+    reg.get('beta-r1')?.contract === 'BETA-CONTRACT',
+  );
+  report(
+    'nearest twin wins over the ancestor twin (first scan wins)',
+    reg.get('twin-r1')?.contract === 'TWIN-DEEP-CONTRACT' && reg.get('twin-r1')?.tier === 'high',
+    JSON.stringify(reg.get('twin-r1')),
+  );
+  report(
+    'malformed files/entries warn on stderr and skip; a skill dir without roles.json is silently ignored',
+    roleWarnings === 5 &&
+      reg.get('beta-bad') === undefined &&
+      reg.get('beta-empty') === undefined &&
+      reg.get('beta-shaped') === undefined &&
+      ![...reg.keys()].some((k) => k.startsWith('broken-')),
+    String(roleWarnings),
+  );
+  const vRoleOnly = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', role: 'alpha-r1' }] }, reg);
+  report(
+    'registered role satisfies resolution and normalizes contract + roleTier',
+    vRoleOnly.ok &&
+      vRoleOnly.normalized.nodes[0].role === 'alpha-r1' &&
+      vRoleOnly.normalized.nodes[0].roleContract === 'ALPHA-CONTRACT' &&
+      vRoleOnly.normalized.nodes[0].roleTier === 'high',
+    vRoleOnly.error ?? JSON.stringify(vRoleOnly.normalized?.nodes?.[0]),
+  );
+  const vCustomBare = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', role: 'custom' }] });
+  report(
+    'custom alone fails validation (satisfies nothing)',
+    !vCustomBare.ok && vCustomBare.error.includes('a tier, or a registered role'),
+    vCustomBare.error ?? 'accepted',
+  );
+  const vCustomTier = engine.validateSpec({ tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 'custom' }] });
+  report(
+    'custom with a tier passes with no contract and no roleTier',
+    vCustomTier.ok &&
+      vCustomTier.normalized.nodes[0].role === 'custom' &&
+      vCustomTier.normalized.nodes[0].roleContract === null &&
+      vCustomTier.normalized.nodes[0].roleTier === null,
+    vCustomTier.error ?? '',
+  );
+  const vRoleType = engine.validateSpec({ tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 7 }] });
+  report(
+    'non-string role rejected',
+    !vRoleType.ok &&
+      vRoleType.error.includes('role must be a string') &&
+      vRoleType.error.includes("'custom'"),
+    vRoleType.error ?? 'accepted',
+  );
+  const vRolePad = engine.validateSpec(
+    { nodes: [{ id: 'a', prompt: 'x', role: '  alpha-r1  ', tier: 'low' }] },
+    reg,
+  );
+  report(
+    'whitespace-padded role resolves after trim',
+    vRolePad.ok && vRolePad.normalized.nodes[0].role === 'alpha-r1',
+    vRolePad.error ?? '',
+  );
+  const vRoleBlank = engine.validateSpec({
+    tier: 'low',
+    nodes: [{ id: 'a', prompt: 'x', role: '   ' }],
+  });
+  report(
+    'whitespace-only role treated as absent',
+    vRoleBlank.ok && vRoleBlank.normalized.nodes[0].role === null,
+    vRoleBlank.error ?? '',
+  );
+  const vGhost = engine.validateSpec(
+    { tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 'alpha-check' }] },
+    reg,
+  );
+  report(
+    'unknown role rejected listing the registered names',
+    !vGhost.ok &&
+      vGhost.error.includes("unknown role 'alpha-check'") &&
+      vGhost.error.includes('alpha-r1') &&
+      vGhost.error.includes('delta-probe'),
+    vGhost.error ?? 'accepted',
+  );
+  const vGhostNoReg = engine.validateSpec({
+    tier: 'low',
+    nodes: [{ id: 'a', prompt: 'x', role: 'alpha-r1' }],
+  });
+  report(
+    'unknown role with no registry lists none',
+    !vGhostNoReg.ok && vGhostNoReg.error.includes('registered roles: none'),
+    vGhostNoReg.error ?? 'accepted',
+  );
+  const vRoleAndTier = engine.validateSpec(
+    { nodes: [{ id: 'a', prompt: 'x', role: 'alpha-r1', tier: 'low' }] },
+    reg,
+  );
+  report(
+    'role + node tier accepted (node tier wins at runtime)',
+    vRoleAndTier.ok && vRoleAndTier.normalized.nodes[0].tier === 'low',
+    vRoleAndTier.error ?? '',
+  );
+  const vRoleAndModel = engine.validateSpec(
+    { nodes: [{ id: 'a', prompt: 'x', role: 'alpha-r1', model: 'prov/m', thinking: 'off' }] },
+    reg,
+  );
+  report(
+    'role + node model accepted (model wins, contract still applies)',
+    vRoleAndModel.ok && vRoleAndModel.normalized.nodes[0].roleContract === 'ALPHA-CONTRACT',
+    vRoleAndModel.error ?? '',
   );
 
   console.log('model resolution (qualified only)');
@@ -826,8 +989,34 @@ async function managerTests() {
 
   const wfDef = tools.find((t) => t.name === 'workflow');
   report(
-    'workflow guidelines require an explicit model or tier per node',
-    wfDef.promptGuidelines.some((g) => /Every node needs an explicit model or tier/.test(g)),
+    'workflow guidelines require an explicit model, tier, or registered role per node',
+    wfDef.promptGuidelines.some((g) =>
+      /Every node needs an explicit model, tier, or registered role/.test(g),
+    ),
+  );
+  report(
+    'workflow description documents role contracts (registered names, custom, precedence, strict lookup)',
+    wfDef.description.includes('<skill>-<key>') &&
+      wfDef.description.includes('registered role') &&
+      wfDef.description.includes('node tier > role tier > spec') &&
+      wfDef.description.includes('"custom"'),
+  );
+  report(
+    'workflow spec schema documents role as a registered name or custom',
+    wfDef.parameters.properties.spec.description.includes('role?') &&
+      wfDef.parameters.properties.spec.description.includes('"<skill>-<key>"') &&
+      wfDef.parameters.properties.spec.description.includes('"custom"') &&
+      wfDef.parameters.properties.spec.description.includes('node tier > role tier > spec tier'),
+  );
+  report(
+    'workflow surface never names methodology-specific roles',
+    !/pdca|checker|coder|explorer/.test(
+      JSON.stringify([
+        wfDef.description,
+        wfDef.promptGuidelines,
+        wfDef.parameters.properties.spec.description,
+      ]),
+    ),
   );
   report(
     'workflow description states the no-session-model-fallback contract',
@@ -1839,6 +2028,222 @@ async function managerTests() {
   );
   tierManager.gc({ session: parentId });
   report('tier test runs cleaned up', !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1')));
+
+  console.log('workflow role contracts (registry load, contract injection, tier precedence)');
+  const roleRegistry = new Map([
+    ['probe-check', { skill: 'probe', key: 'check', tier: 'high', contract: 'ROLE-CHECK-CONTRACT-TEXT' }],
+    ['probe-scan', { skill: 'probe', key: 'scan', tier: 'low', contract: 'ROLE-SCAN-CONTRACT-TEXT' }],
+  ]);
+  let roleLoaderCalls = 0;
+  const roleManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === parentId ? parentSession : null),
+    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
+    resolveTierConfig: tierFixture,
+    loadRoleRegistry: () => {
+      roleLoaderCalls += 1;
+      return roleRegistry;
+    },
+  });
+  const roleRun = async (name, node, spec = {}) => {
+    const wf = await roleManager.runWorkflow(parentId, {
+      name,
+      ...spec,
+      nodes: [{ id: 'a', prompt: 'role probe', ...node }],
+    });
+    const meta = readChildResults('parent-1').find((r) => r.label === `${name}:a`);
+    return { wf, meta };
+  };
+  appendChildRule({ match: 'role probe', behavior: 'reply', reply: 'roled' });
+  const roleBasic = await roleRun('role-basic', { role: 'probe-check' });
+  const roleBasicSession = childSessions().find((s) => s.file.includes(roleBasic.meta.id));
+  report(
+    'role-only node resolves and runs',
+    roleBasic.wf.ok && roleBasic.meta?.role === 'probe-check' && roleBasic.meta?.tier === 'high',
+    JSON.stringify([roleBasic.wf.error, roleBasic.meta?.role, roleBasic.meta?.tier]),
+  );
+  report(
+    'role-only child runs the role tier model+thinking',
+    roleBasic.meta?.modelApplied === 'stub/stub-pro' && roleBasic.meta?.thinkingApplied === 'high',
+    JSON.stringify([roleBasic.meta?.modelApplied, roleBasic.meta?.thinkingApplied]),
+  );
+  report(
+    'child system prompt carries the mode contract and then the role contract',
+    typeof roleBasicSession?.contract === 'string' &&
+      roleBasicSession.contract.includes('spawned by a coordinator') &&
+      roleBasicSession.contract.includes('ROLE-CHECK-CONTRACT-TEXT') &&
+      roleBasicSession.contract.indexOf('spawned by a coordinator') <
+        roleBasicSession.contract.indexOf('ROLE-CHECK-CONTRACT-TEXT'),
+    String(roleBasicSession?.contract ?? '').slice(0, 160),
+  );
+  report(
+    'result.json holds the short role name, never the contract text',
+    !JSON.stringify(roleBasic.meta).includes('ROLE-CHECK-CONTRACT-TEXT'),
+  );
+  const roleScan = await roleRun('role-scan', { role: 'probe-scan' });
+  report(
+    'a second role resolves to its own tier',
+    roleScan.wf.ok && roleScan.meta?.modelApplied === 'stub/stub-flash' && roleScan.meta?.tier === 'low',
+    JSON.stringify([roleScan.wf.error, roleScan.meta?.modelApplied, roleScan.meta?.tier]),
+  );
+  const roleVsSpecTier = await roleRun('role-vs-spec-tier', { role: 'probe-check' }, { tier: 'low' });
+  report(
+    'role tier beats spec tier',
+    roleVsSpecTier.wf.ok &&
+      roleVsSpecTier.meta?.modelApplied === 'stub/stub-pro' &&
+      roleVsSpecTier.meta?.thinkingApplied === 'high' &&
+      roleVsSpecTier.meta?.tier === 'high',
+    JSON.stringify([roleVsSpecTier.wf.error, roleVsSpecTier.meta?.modelApplied, roleVsSpecTier.meta?.tier]),
+  );
+  const roleVsSpecModel = await roleRun(
+    'role-vs-spec-model',
+    { role: 'probe-check' },
+    { model: 'stub/stub-mini', thinking: 'off' },
+  );
+  report(
+    'role tier beats the spec model default',
+    roleVsSpecModel.wf.ok &&
+      roleVsSpecModel.meta?.modelApplied === 'stub/stub-pro' &&
+      roleVsSpecModel.meta?.tier === 'high',
+    JSON.stringify([
+      roleVsSpecModel.wf.error,
+      roleVsSpecModel.meta?.modelApplied,
+      roleVsSpecModel.meta?.tier,
+    ]),
+  );
+  const nodeTierVsRole = await roleRun('node-tier-vs-role', { role: 'probe-check', tier: 'low' });
+  report(
+    'node tier beats role tier (contract still injected)',
+    nodeTierVsRole.wf.ok &&
+      nodeTierVsRole.meta?.modelApplied === 'stub/stub-flash' &&
+      nodeTierVsRole.meta?.thinkingApplied === 'low' &&
+      nodeTierVsRole.meta?.tier === 'low' &&
+      childSessions().some(
+        (s) =>
+          s.file.includes(nodeTierVsRole.meta.id) && (s.contract ?? '').includes('ROLE-CHECK-CONTRACT-TEXT'),
+      ),
+    JSON.stringify([nodeTierVsRole.wf.error, nodeTierVsRole.meta?.modelApplied, nodeTierVsRole.meta?.tier]),
+  );
+  const nodeModelVsRole = await roleRun('node-model-vs-role', {
+    role: 'probe-check',
+    model: 'stub/stub-mini',
+    thinking: 'off',
+  });
+  report(
+    'node model+thinking beats the role tier (contract still injected)',
+    nodeModelVsRole.wf.ok &&
+      nodeModelVsRole.meta?.modelApplied === 'stub/stub-mini' &&
+      nodeModelVsRole.meta?.thinkingApplied === 'off' &&
+      nodeModelVsRole.meta?.tier === null,
+    JSON.stringify([
+      nodeModelVsRole.wf.error,
+      nodeModelVsRole.meta?.modelApplied,
+      nodeModelVsRole.meta?.tier,
+    ]),
+  );
+  const nodeThinkVsRoleTier = await roleRun('node-thinking-vs-role', {
+    role: 'probe-check',
+    thinking: 'low',
+  });
+  report(
+    'node thinking overrides the role-tier thinking, keeping the role model',
+    nodeThinkVsRoleTier.wf.ok &&
+      nodeThinkVsRoleTier.meta?.modelApplied === 'stub/stub-pro' &&
+      nodeThinkVsRoleTier.meta?.thinkingApplied === 'low' &&
+      nodeThinkVsRoleTier.meta?.tier === 'high',
+    JSON.stringify([
+      nodeThinkVsRoleTier.wf.error,
+      nodeThinkVsRoleTier.meta?.modelApplied,
+      nodeThinkVsRoleTier.meta?.thinkingApplied,
+      nodeThinkVsRoleTier.meta?.tier,
+    ]),
+  );
+  const customRun = await roleRun('role-custom', { role: 'custom', tier: 'low' });
+  const customSession = childSessions().find((s) => s.file.includes(customRun.meta.id));
+  report(
+    'custom runs with no contract injected',
+    customRun.wf.ok &&
+      customRun.meta?.role === 'custom' &&
+      !(customSession?.contract ?? '').includes('CONTRACT-TEXT'),
+    JSON.stringify([customRun.wf.error, customRun.meta?.role]),
+  );
+  const customBare = await roleManager
+    .runWorkflow(parentId, {
+      name: 'role-custom-bare',
+      nodes: [{ id: 'a', prompt: 'role probe', role: 'custom' }],
+    })
+    .then(
+      (v) => v,
+      (e) => e,
+    );
+  report(
+    'custom with no model/tier/spec default fails validation before spawn',
+    customBare instanceof Error &&
+      String(customBare.message).includes('a tier, or a registered role') &&
+      !readChildResults('parent-1').some((r) => r.label === 'role-custom-bare:a'),
+    String(customBare?.message ?? 'accepted').slice(0, 160),
+  );
+  const ghost = await roleManager
+    .runWorkflow(parentId, {
+      name: 'role-ghost',
+      nodes: [{ id: 'a', prompt: 'never runs', role: 'probe-ghost' }],
+    })
+    .then(
+      (v) => v,
+      (e) => e,
+    );
+  report(
+    'unknown role fails validation listing the registered names',
+    ghost instanceof Error &&
+      String(ghost.message).includes("unknown role 'probe-ghost'") &&
+      String(ghost.message).includes('probe-check') &&
+      String(ghost.message).includes('probe-scan'),
+    String(ghost?.message ?? 'accepted').slice(0, 160),
+  );
+  report(
+    'unknown role spawns no child',
+    !readChildResults('parent-1').some((r) => r.label === 'role-ghost:a'),
+  );
+  const roleRows = roleManager.list({ session: parentId });
+  report(
+    'list() rows show the short role name, never contract text',
+    roleRows.some((r) => r.role === 'probe-check') &&
+      roleRows.every((r) => !(r.role ?? '').includes('CONTRACT-TEXT')),
+    JSON.stringify([...new Set(roleRows.map((r) => r.role))]),
+  );
+  report(
+    'registry loader runs per workflow call (no cache)',
+    roleLoaderCalls === 10,
+    String(roleLoaderCalls),
+  );
+  roleManager.gc({ session: parentId });
+  fs.mkdirSync(path.join(STUB_STATE_DIR, 'skills', 'realskill'), { recursive: true });
+  fs.writeFileSync(
+    path.join(STUB_STATE_DIR, 'skills', 'realskill', 'roles.json'),
+    JSON.stringify({ roles: { check: { tier: 'high', contract: 'DISK-ROLE-CONTRACT-TEXT' } } }),
+  );
+  const diskManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === parentId ? parentSession : null),
+    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
+    resolveTierConfig: tierFixture,
+  });
+  const diskWf = await diskManager.runWorkflow(parentId, {
+    name: 'role-disk',
+    nodes: [{ id: 'a', prompt: 'role probe', role: 'realskill-check' }],
+  });
+  const diskMeta = readChildResults('parent-1').find((r) => r.label === 'role-disk:a');
+  report(
+    'default loader reads <agentDir>/skills in runWorkflow (contract + tier from disk)',
+    diskWf.ok &&
+      diskMeta?.role === 'realskill-check' &&
+      diskMeta?.tier === 'high' &&
+      childSessions().some(
+        (s) => s.file.includes(diskMeta.id) && (s.contract ?? '').includes('DISK-ROLE-CONTRACT-TEXT'),
+      ),
+    JSON.stringify([diskWf.error, diskMeta?.role, diskMeta?.tier]),
+  );
+  diskManager.gc({ session: parentId });
 
   console.log('provider error surfacing');
   appendChildRule({

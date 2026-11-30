@@ -8,6 +8,7 @@ import { sweepRunServices } from './teardown.mjs';
 import {
   applyItem,
   interpolatePrompt,
+  loadRoleRegistry,
   previewOf,
   resolveTier,
   splitForEachEntries,
@@ -232,9 +233,11 @@ export function createSubagentManager({
   limits = {},
   governor: sharedGovernor = null,
   resolveTierConfig = null,
+  loadRoleRegistry: loadRoles = null,
   forumStore = null,
 } = {}) {
   const governor = sharedGovernor ?? new SlotGovernor(limits);
+  const rolesLoader = loadRoles ?? loadRoleRegistry;
   const runs = new Map();
   const byParent = new Map();
 
@@ -339,7 +342,7 @@ export function createSubagentManager({
       agentDir: sdk.getAgentDir(),
       appendSystemPromptOverride: (base) => [
         ...base,
-        [run.mode === 'write' ? SUBAGENT_CONTRACT_WRITE : SUBAGENT_CONTRACT, run.role]
+        [run.mode === 'write' ? SUBAGENT_CONTRACT_WRITE : SUBAGENT_CONTRACT, run.roleContract]
           .filter(Boolean)
           .join(' '),
       ],
@@ -543,7 +546,11 @@ export function createSubagentManager({
   async function runWorkflow(parentAgentId, spec, { onUpdate, signal } = {}) {
     const parent = getSession(parentAgentId);
     if (!parent) throw new Error('parent session is not live');
-    const v = validateSpec(spec);
+    const registry = rolesLoader({
+      cwd: parent?.sessionManager?.getCwd() ?? process.cwd(),
+      agentDir: typeof sdk.getAgentDir === 'function' ? sdk.getAgentDir() : null,
+    });
+    const v = validateSpec(spec, registry);
     if (!v.ok) throw new Error(`invalid workflow spec: ${v.error}`);
     const norm = v.normalized;
     const byId = new Map(norm.nodes.map((n) => [n.id, n]));
@@ -698,8 +705,8 @@ export function createSubagentManager({
         if (node.model) {
           wantedModel = node.model;
           wantedThinking = node.thinking;
-        } else if (node.tier || norm.tier) {
-          tiered = resolveTier(norm.tier, node.tier, resolveTierConfig);
+        } else if (node.tier || node.roleTier || norm.tier) {
+          tiered = resolveTier(node.roleTier ?? norm.tier, node.tier, resolveTierConfig);
           if (tiered.error) {
             results.set(nodeId, { status: 'failed', text: '', error: tiered.error });
             return;
@@ -727,6 +734,7 @@ export function createSubagentManager({
             kind: 'workflow',
             label: `${norm.name}:${nodeId}${suffix}`,
             role: node.role ?? null,
+            roleContract: node.roleContract ?? null,
             prompt: manifest ? `${prompt}\n\n${manifest}` : prompt,
             model: wantedModel ?? null,
             tier: tiered.tier ?? null,
@@ -1102,10 +1110,15 @@ export function createSubagentManager({
       label: 'Workflow',
       description: [
         'Run a deterministic multi-step workflow of sub-agents from a JSON spec (read-only unless a node sets mode write).',
-        'Every node must resolve to an explicit model or tier - node model (provider-qualified, plus thinking),',
-        'node tier, spec.tier, or spec.model+spec.thinking as the workflow default; there is no session-model fallback.',
+        'Every node must resolve - to an explicit model or tier (node model (provider-qualified, plus thinking), node tier,',
+        'spec.tier, or spec.model+spec.thinking as the workflow default) or to a registered role; there is no session-model fallback.',
+        'A node role names a contract shipped by a skill (roles.json next to SKILL.md), addressed by the registered name',
+        '"<skill>-<key>": the role injects a canned child system-prompt contract plus a default tier',
+        '(precedence: node model+thinking > node tier > role tier > spec model/tier; node thinking overrides role-tier thinking);',
+        '"custom" is the explicit no-contract choice and satisfies nothing alone; unknown role names fail validation, listing',
+        'the registered roles.',
         'Set spec.tier or per-node tier to "high"|"mid"|"low" to run nodes on the model configured in Model Configs -',
-        'the tier supplies model and thinking; an explicit node model+thinking overrides the workflow tier; unconfigured tiers fail the node.',
+        'the tier supplies model and thinking; an explicit node model+thinking overrides any tier; unconfigured tiers fail the node.',
         'Nodes accept timeout in seconds; omitted timeout means unbounded (PI_STUDIO_SUBAGENT_TIMEOUT_MS /',
         'PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS set operator-level caps).',
         'On models whose thinking ladder lacks off (e.g. flash tiers), off/minimal map to the model floor instead of failing.',
@@ -1128,10 +1141,11 @@ export function createSubagentManager({
         'The workflow call runs to natural completion: a failed node skips its transitive dependents while unrelated',
         'nodes continue (spec.failure "abort-all" aborts the whole run instead) - never plan to keep working while it runs.',
         'For build pipelines: plan (read) -> implement (write, one task-worktree cwd per node) -> verify (write, run checks) -> review (read); merge task branches into your dev branch yourself afterwards.',
-        'Every node needs an explicit model or tier - node-level or spec-level (spec.model+spec.thinking / spec.tier); model overrides are provider-qualified plus an explicit thinking level.',
-        'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier - the tier supplies model and thinking, explicit node model+thinking overrides it, unconfigured tiers fail the node.',
+        'Every node needs an explicit model, tier, or registered role - node-level or spec-level (spec.model+spec.thinking / spec.tier); model overrides are provider-qualified plus an explicit thinking level.',
+        'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier - the tier supplies model and thinking, explicit node model+thinking overrides it, a role tier sits between node and spec tier, unconfigured tiers fail the node.',
+        'Roles: a node role references a contract a skill ships (registered name "<skill>-<key>" from its roles.json; "custom" opts out) - the engine injects the contract text and the role\'s default tier into the child, so plans stay free of pasted rubrics; consult the skill for its role names.',
         'On ladders without off (flash tiers) off/minimal map to the model floor; a per-node timeout in seconds bounds a node explicitly.',
-        'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model overrides provider-qualified with thinking stated, every node carries a model or tier.',
+        'Validate the plan shape before calling: node ids unique, needs acyclic, references existing nodes, model overrides provider-qualified with thinking stated, every node carries a model, a tier, or a registered role (role names are "<skill>-<key>" or "custom").',
         "If this tool fails, confuses you, or forces a workaround, file grounded feedback with this session's forum-write tool (post to a topic tagged tool:workflow, quoting the failing call in excerpt; improvement ideas go there too); check that topic for known issues and workarounds before heavy use.",
       ],
       parameters: typebox.Type.Object({
@@ -1139,7 +1153,7 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), model?+thinking? (workflow default model, provider-qualified), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; needs thinking - bare ids rejected), thinking? (required when model is set), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role?, mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs), model?+thinking? (workflow default model, provider-qualified), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; needs thinking - bare ids rejected), thinking? (required when model is set), tier? ("high"|"mid"|"low"; overrides the workflow tier; mutually exclusive with model/thinking), needs?: string[], forEach?: nodeId, cwd?, role? ("<skill>-<key>" registered name from a skill roles.json or "custom" (no contract); injects the child system-prompt contract and a default tier - node tier > role tier > spec tier), mode?: "read"|"write", branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),

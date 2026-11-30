@@ -898,6 +898,17 @@ registerPanelData('peak-error', () => {
   return text ? { text, tone: 'error' as const } : { text: undefined, tone: 'error' as const };
 });
 
+async function deleteChatWithConfirm(id: string) {
+  const s = store.sessions.find((x) => x.id === id);
+  if (!s) return;
+  const ok = await requestConfirm({
+    title: 'Delete chat?',
+    text: `“${s.title}” and its history will be permanently deleted.`,
+    confirmLabel: 'Delete',
+  });
+  if (ok) void store.deleteSession(id);
+}
+
 async function togglePeakEntry(id: string) {
   const entry = store.peakHours.find((e) => e.id === id);
   if (!entry) return;
@@ -1087,7 +1098,7 @@ export function handlePanelAction(action: string | undefined, payload: unknown):
       } else if (p.gesture === 'menu') {
         if (p.option === 'pin' || p.option === 'unpin') store.togglePinned(p.id ?? '');
         else if (p.option === 'rename') openRename(p.id ?? '');
-        else if (p.option === 'delete') void store.deleteSession(p.id ?? '');
+        else if (p.option === 'delete') void deleteChatWithConfirm(p.id ?? '');
       }
       break;
     case 'chat-history-more':

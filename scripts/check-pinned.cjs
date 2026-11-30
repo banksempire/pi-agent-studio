@@ -506,6 +506,71 @@ function collectPageErrors(page, errors) {
       `pins=${JSON.stringify(pinsAfter?.pins)}`,
     );
 
+    await openRowMenu(page, historyBody, 'Pin-A');
+    await (await menuRow(page, 'Delete')).click();
+    let dlgText = '';
+    let dialogShown = false;
+    try {
+      await page.waitForSelector('.sf-dialog', { timeout: 5000 });
+      dlgText = (
+        (await page
+          .locator('.sf-dialog')
+          .textContent()
+          .catch(() => '')) ?? ''
+      ).trim();
+      dialogShown = true;
+    } catch {}
+    const rowStillThere = await page.locator(`${historyBody} .sf-pl-item`, { hasText: 'Pin-A' }).count();
+    report(
+      'D1 Delete opens a confirmation dialog naming the chat and does not remove it yet',
+      dialogShown &&
+        dlgText.includes('Delete chat?') &&
+        dlgText.includes('Pin-A') &&
+        dlgText.includes('permanently deleted') &&
+        rowStillThere === 1,
+      `dialog=${dialogShown} title/text=${JSON.stringify(dlgText.slice(0, 120))} row=${rowStillThere}`,
+    );
+
+    const fileBeforeCancel = fs.existsSync(sessionPaths['Pin-A']);
+    await page.locator('.sf-dialog-foot button', { hasText: 'Cancel' }).click();
+    let dialogClosed = false;
+    try {
+      await page.waitForFunction(() => !document.querySelector('.sf-dialog'), null, { timeout: 5000 });
+      dialogClosed = true;
+    } catch {}
+    const rowAfterCancel = await page.locator(`${historyBody} .sf-pl-item`, { hasText: 'Pin-A' }).count();
+    const fileAfterCancel = fs.existsSync(sessionPaths['Pin-A']);
+    report(
+      'D2 Cancel closes the dialog and keeps the chat (row stays in history, session file intact)',
+      dialogClosed && rowAfterCancel === 1 && fileBeforeCancel && fileAfterCancel,
+      `dialogClosed=${dialogClosed} row=${rowAfterCancel} file=${fileAfterCancel}`,
+    );
+
+    await openRowMenu(page, historyBody, 'Pin-A');
+    await (await menuRow(page, 'Delete')).click();
+    await page.waitForSelector('.sf-dialog', { timeout: 5000 });
+    await page.locator('.sf-dialog-foot button', { hasText: 'Delete' }).click();
+    let rowGone = false;
+    try {
+      await page.waitForFunction(
+        (sel) =>
+          ![...document.querySelectorAll(`${sel} .sf-pl-item`)].some((n) => n.textContent.includes('Pin-A')),
+        historyBody,
+        { timeout: 8000 },
+      );
+      rowGone = true;
+    } catch {}
+    let fileGone = false;
+    for (let i = 0; i < 20 && !fileGone; i++) {
+      await delay(250);
+      fileGone = !fs.existsSync(sessionPaths['Pin-A']);
+    }
+    report(
+      'D3 confirming the dialog permanently deletes the chat (row leaves history, session file removed)',
+      rowGone && fileGone,
+      `rowGone=${rowGone} fileGone=${fileGone}`,
+    );
+
     report('no console/page errors', errors.length === 0, errors.join('; '));
   } catch (e) {
     console.error(e);

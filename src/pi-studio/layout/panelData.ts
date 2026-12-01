@@ -423,11 +423,12 @@ registerPanelData('session-general', () => {
   const id = s.sessionId;
   return {
     items: [
-      { key: 'File', value: truncateMiddle(s.file, 34, 34), title: s.file },
+      { key: 'File', value: truncateMiddle(s.file, 34, 34), title: s.file, copy: s.file },
       {
         key: 'ID',
         value: !id ? '—' : id.length > 16 ? `${id.slice(0, 13)}…` : id,
         title: s.sessionId ?? s.file,
+        copy: id ?? undefined,
       },
       { key: 'Working dir', value: s.cwd || '—', title: s.cwd },
       { key: 'Started', value: fmtDateTime(st.startedAt) },

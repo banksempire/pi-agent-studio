@@ -370,6 +370,23 @@ const STUB_MODELS = [
       .catch(() => false);
     report('Copied label reverts to Copy Info within ~2s', offReverted);
 
+    const fileRow = page.locator('[data-sub-body="session-general"] .kv-row[data-key="File"]');
+    await fileRow.waitFor({ timeout: 10000 });
+    const fileDisplay = (await fileRow.locator('.kv-value').textContent()) ?? '';
+    report(
+      'session File row displays a middle-truncated path',
+      fileDisplay.includes('…') && `File: ${fileDisplay}` !== `File: ${sessionFile}`,
+      fileDisplay,
+    );
+    await fileRow.click();
+    await page.waitForFunction(() => (window.__clipWrites ?? []).length >= 2);
+    const fileCopy = await page.evaluate(() => window.__clipWrites[window.__clipWrites.length - 1]);
+    report(
+      'clicking the session File row copies the full path, never the truncated display',
+      fileCopy === `File: ${sessionFile}`,
+      fileCopy,
+    );
+
     await modelActionBtn('Change Model').click();
     await page.waitForSelector('.sf-menu-pop', { timeout: 5000 });
     await page.locator('.sf-menu-row', { hasText: 'stub' }).hover();
@@ -986,9 +1003,10 @@ const STUB_MODELS = [
     const errBeforeCopy = errors.length;
     const proDef = STUB_MODELS.find((m) => m.id === 'stub-pro');
     const expectedCopy = `${proDef.provider}/${proDef.name} Thinking: ${state.currentLevel}`;
+    const writesBefore = await page.evaluate(() => (window.__clipWrites ?? []).length);
     await modelActionBtn('Copy Info').click();
-    await page.waitForFunction(() => (window.__clipWrites ?? []).length >= 2);
-    const clipText = await page.evaluate(() => window.__clipWrites[1]);
+    await page.waitForFunction((n) => (window.__clipWrites ?? []).length > n, writesBefore);
+    const clipText = await page.evaluate(() => window.__clipWrites[window.__clipWrites.length - 1]);
     report('Copy Info writes exactly provider/model Thinking: level', clipText === expectedCopy, clipText);
     const flashed = await modelActionBtn('Copied')
       .waitFor({ timeout: 2000 })

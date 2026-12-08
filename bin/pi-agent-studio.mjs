@@ -18,6 +18,7 @@ import {
   cmdUp,
 } from './lib/stack.mjs';
 import { cmdSubagents } from './lib/subagents.mjs';
+import { cmdTui } from './lib/tui.mjs';
 import { makeOut } from './lib/ui.mjs';
 
 const VERSION = JSON.parse(
@@ -46,6 +47,9 @@ commands:
   logs [service] [-f] [-n N]  tail managed service logs
   agents                    live agents on this instance's backend
   abort <agent-id>          abort one agent
+  tui [args…]               run the bundled pi TUI against this root's agent
+                            profile (<root>/config/agent); everything after
+                            'tui' is passed through to the pi CLI unchanged
   subagents ls [--session <id>]
                             list sub-agent runs (and their saved results)
   subagents gc [--session <id>] [--before <30m|2h|1d|iso-ts>] [--all] [--dry-run]
@@ -209,8 +213,13 @@ async function main() {
   let json = false;
   let quiet = false;
   const rest = [];
+  let passthrough = null;
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
+    if (passthrough !== null) {
+      passthrough.push(t);
+      continue;
+    }
     if (t === '-i' || t === '--instance') instanceId = argv[++i];
     else if (t.startsWith('--instance=')) instanceId = t.slice(11);
     else if (t === '--json') json = true;
@@ -221,6 +230,9 @@ async function main() {
     } else if (t === '--version' || t === 'version') {
       process.stdout.write(`${VERSION}\n`);
       return 0;
+    } else if (t === 'tui' && rest.length === 0) {
+      rest.push(t);
+      passthrough = [];
     } else rest.push(t);
   }
   if (rest.length === 0) {
@@ -324,6 +336,10 @@ async function main() {
       if (!positional[0]) throw new CliError('abort requires an agent id', 2);
       await cmdAbort(out, inst, positional[0]);
       return 0;
+    }
+    case 'tui': {
+      process.exitCode = await cmdTui(passthrough ?? []);
+      return process.exitCode;
     }
     case 'subagents': {
       const inst = resolveInstance(instanceId);

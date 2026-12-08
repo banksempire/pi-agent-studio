@@ -1065,6 +1065,100 @@ async function main() {
     report('runSettled ok is settled', jobs.runSettled({ status: 'ok' }) === true);
     report('runSettled error is settled', jobs.runSettled({ status: 'error', error: 'x' }) === true);
 
+    const tuiSpawn = await import(path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'tui-spawn.mjs'));
+    const tuiBuilt = tuiSpawn.buildTuiCommand({ sdkDir: '/sdk', root: '/root' });
+    report(
+      'tui command spawns node on the SDK bundle with --agent-dir at the layout profile',
+      tuiBuilt.command === process.execPath &&
+        JSON.stringify(tuiBuilt.args) ===
+          JSON.stringify([
+            path.join('/sdk', 'dist', 'bundle', 'cli.js'),
+            '--agent-dir',
+            path.join('/root', 'config', 'agent'),
+          ]),
+      JSON.stringify(tuiBuilt.args),
+    );
+    report(
+      'tui command env carries the layout profile dirs',
+      tuiBuilt.env.PI_CODING_AGENT_DIR === path.join('/root', 'config', 'agent') &&
+        tuiBuilt.env.PI_CODING_AGENT_SESSION_DIR === path.join('/root', 'states', 'sessions'),
+    );
+    const tuiBuiltPass = tuiSpawn.buildTuiCommand({
+      sdkDir: '/sdk',
+      root: '/root',
+      args: ['--version', '--profile', 'x'],
+    });
+    report(
+      'tui command appends passthrough args verbatim after --agent-dir',
+      JSON.stringify(tuiBuiltPass.args.slice(3)) === JSON.stringify(['--version', '--profile', 'x']),
+      JSON.stringify(tuiBuiltPass.args),
+    );
+
+    const tuiLib = await import(path.join(PRODUCT_ROOT, 'bin', 'lib', 'tui.mjs'));
+    const hadStudioDir = 'PI_STUDIO_DIR' in process.env;
+    const prevStudioDir = process.env.PI_STUDIO_DIR;
+    let tuiDefault = null;
+    try {
+      delete process.env.PI_STUDIO_DIR;
+      tuiDefault = await tuiLib.tuiCommand([], { sdkDir: '/sdk' });
+    } finally {
+      if (hadStudioDir) process.env.PI_STUDIO_DIR = prevStudioDir;
+    }
+    report(
+      'tui resolves the default root ~/.pi-agent-studio without PI_STUDIO_DIR',
+      tuiDefault.args[2] === path.join(os.homedir(), '.pi-agent-studio', 'config', 'agent'),
+      tuiDefault.args[2],
+    );
+
+    const helpRes = studio(['help']);
+    report('tui appears in the CLI help command list', /^ {2}tui /m.test(helpRes.stdout), '');
+
+    const tuiRoot = path.join(BASE, 'tui-root');
+    const stubSdk = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
+    const tuiArgvFile = path.join(BASE, 'tui-argv.json');
+    const tuiRes = spawnSync('node', [BIN, 'tui', '--version'], {
+      cwd: PRODUCT_ROOT,
+      encoding: 'utf8',
+      timeout: 30000,
+      env: {
+        ...process.env,
+        PI_STUDIO_DIR: tuiRoot,
+        PI_SDK_DIR: stubSdk,
+        STUB_TUI_ARGV_FILE: tuiArgvFile,
+        STUB_TUI_STDOUT: 'tui-stub-live',
+        STUB_STATE_DIR: path.join(BASE, 'tui-stub-state'),
+      },
+    });
+    report(
+      'tui spawn forwards the child exit code',
+      tuiRes.status === 7,
+      `exit ${tuiRes.status} ${tuiRes.signal ?? ''} ${tuiRes.stderr}`,
+    );
+    report(
+      'tui spawn inherits stdio (child output reaches the caller)',
+      tuiRes.stdout.includes('tui-stub-live'),
+      tuiRes.stdout,
+    );
+    let tuiArgv = null;
+    try {
+      tuiArgv = JSON.parse(fs.readFileSync(tuiArgvFile, 'utf8'));
+    } catch {}
+    report(
+      'tui spawn pins the PI_SDK_DIR bundle + --agent-dir to the layout profile dir',
+      !!tuiArgv &&
+        tuiArgv.script === path.join(stubSdk, 'dist', 'bundle', 'cli.js') &&
+        tuiArgv.argv[0] === '--agent-dir' &&
+        tuiArgv.argv[1] === path.join(tuiRoot, 'config', 'agent') &&
+        tuiArgv.argv[2] === '--version',
+      JSON.stringify({ script: tuiArgv?.script, argv: tuiArgv?.argv ?? null }),
+    );
+    report(
+      'tui spawn carries the profile env vars to the child',
+      tuiArgv?.agentDir === path.join(tuiRoot, 'config', 'agent') &&
+        tuiArgv?.sessionDir === path.join(tuiRoot, 'states', 'sessions'),
+      JSON.stringify({ agentDir: tuiArgv?.agentDir, sessionDir: tuiArgv?.sessionDir }),
+    );
+
     return isFailed() ? 1 : 0;
   } finally {
     studio(['-i', ID, 'down', '--yes']);

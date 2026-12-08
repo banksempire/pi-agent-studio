@@ -17,8 +17,6 @@ const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
 const RUN_ID = `restart-selfkill-${process.pid}-${Date.now()}`;
 const TMPROOT = path.join(os.tmpdir(), 'studio-restart-selfkill');
 const BASE = path.join(TMPROOT, RUN_ID);
-const CFG = path.join(BASE, 'config');
-const STATE = path.join(BASE, 'state');
 const WT = path.join(BASE, '.branch');
 const PAIR = path.join(WT, 'selfkill');
 const ID = 'selfkill';
@@ -54,9 +52,7 @@ function studioSync(args, env) {
     cwd: PRODUCT_ROOT,
     env: {
       ...process.env,
-      PI_STUDIO_CONFIG_DIR: CFG,
-      PI_STUDIO_STATE_DIR: STATE,
-      PI_STUDIO_WORKTREES: WT,
+      PI_STUDIO_DIR: BASE,
       ...env,
     },
   });
@@ -67,9 +63,7 @@ function studioAsync(args, env) {
     cwd: PRODUCT_ROOT,
     env: {
       ...process.env,
-      PI_STUDIO_CONFIG_DIR: CFG,
-      PI_STUDIO_STATE_DIR: STATE,
-      PI_STUDIO_WORKTREES: WT,
+      PI_STUDIO_DIR: BASE,
       ...env,
     },
     stdio: ['ignore', 'ignore', 'pipe'],

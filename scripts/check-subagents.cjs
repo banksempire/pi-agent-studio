@@ -19,7 +19,7 @@ const STUB_STATE_DIR = path.join(TMP, 'stub-state');
 const DB_PATH = path.join(TMP, 'studio.db');
 
 process.env.PI_SDK_DIR = STUB_SDK;
-process.env.PI_STUDIO_SESSIONS = SESSIONS_ROOT;
+process.env.PI_STUDIO_DIR = TMP;
 process.env.STUB_STATE_DIR = STUB_STATE_DIR;
 
 let failed = false;
@@ -2865,15 +2865,12 @@ async function managerTests() {
     orphanPidFile,
     `${JSON.stringify({ pid: orphan2.pid, pgid: orphan2.pid, service: 'backend', instance: 'inst', cwd: svcRoot })}\n`,
   );
-  const prevCwdEnv = process.env.PI_STUDIO_CWD;
-  process.env.PI_STUDIO_CWD = svcRoot;
-  const guarded = await sweepRunServices(svcRoot);
+  const guarded = await sweepRunServices(svcRoot, { sharedRoot: svcRoot });
   report(
     'sweep never touches the shared workspace root instances',
     guarded.killed.length === 0 && fs.existsSync(orphanPidFile),
     JSON.stringify(guarded.killed),
   );
-  process.env.PI_STUDIO_CWD = prevCwdEnv;
   const sweep2 = await sweepRunServices(svcRoot);
   report('guard lifted: sweep kills the remaining orphan', sweep2.killed.length === 1);
   report(
@@ -3791,14 +3788,13 @@ function patchJson(port, p, body) {
 async function httpTests() {
   console.log('backend http surface');
   const port = await freePort();
-  const child = spawn('node', ['src/pi-studio/server/index.mjs'], {
+  const child = spawn('node', ['src/pi-studio/server/index.mjs', '--sessions', SESSIONS_ROOT, '--cwd', TMP], {
     cwd: PRODUCT_ROOT,
     env: {
       ...process.env,
       PI_STUDIO_PORT: String(port),
       PI_STUDIO_HOST: '127.0.0.1',
-      PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-      PI_STUDIO_CWD: TMP,
+      PI_STUDIO_DIR: TMP,
       PI_STUDIO_DB_PATH: DB_PATH,
       PI_SDK_DIR: STUB_SDK,
       STUB_STATE_DIR,

@@ -56,14 +56,11 @@ async function loadModule() {
 
 async function importTests() {
   console.log('import side effects');
-  const probeDir = path.join(TMP, 'import-probe');
   const probeRoot = path.join(TMP, 'import-probe-root');
-  process.env.PI_STUDIO_FORUM_DIR = probeDir;
-  process.env.FORUM_ROOT = probeRoot;
+  process.env.PI_STUDIO_DIR = probeRoot;
   await loadModule();
-  delete process.env.PI_STUDIO_FORUM_DIR;
-  delete process.env.FORUM_ROOT;
-  report('import creates nothing on disk', !fs.existsSync(probeDir) && !fs.existsSync(probeRoot));
+  delete process.env.PI_STUDIO_DIR;
+  report('import creates nothing on disk', !fs.existsSync(probeRoot));
   const source = fs.readFileSync(STORE_SRC, 'utf8');
   report('no process.argv coupling', !source.includes('process.argv'));
   report('no process.exit', !source.includes('process.exit'));
@@ -78,6 +75,7 @@ async function importTests() {
       BODY_LIMIT === 262144,
   );
   report('factory without dir throws', caughtSync(() => createForumStore({})) instanceof ForumError);
+  const probeDir = path.join(TMP, 'import-probe');
   const store = createForumStore({ dir: probeDir });
   report('factory alone creates nothing', !fs.existsSync(probeDir));
   await store.topics({});
@@ -91,12 +89,25 @@ async function importTests() {
 
 async function resolutionTests() {
   console.log('store dir resolution');
-  report(
-    'PI_STUDIO_FORUM_DIR wins over FORUM_ROOT',
-    resolveForumDir({ PI_STUDIO_FORUM_DIR: '/a', FORUM_ROOT: '/b' }) === '/a',
+  const { layoutPaths } = await import(
+    pathToFileURL(path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'layout.mjs')).href
   );
-  report('falls back to FORUM_ROOT', resolveForumDir({ FORUM_ROOT: '/b' }) === '/b');
-  report('unconfigured env resolves to null', resolveForumDir({}) === null);
+  const probeRoot = path.join(TMP, 'layout-root');
+  process.env.PI_STUDIO_DIR = probeRoot;
+  const fromRoot = resolveForumDir();
+  delete process.env.PI_STUDIO_DIR;
+  const homeDir = resolveForumDir();
+  report(
+    'PI_STUDIO_DIR pins the forum into <root>/states/forum (the layout forum path)',
+    fromRoot === path.join(probeRoot, 'states', 'forum'),
+    fromRoot,
+  );
+  report(
+    'unset root resolves to the home layout forum dir (forum defaults into the state root, never disabled)',
+    homeDir === layoutPaths().forumDir &&
+      homeDir === path.join(os.homedir(), '.pi-agent-studio', 'states', 'forum'),
+    homeDir,
+  );
 }
 
 async function roundtripTests() {

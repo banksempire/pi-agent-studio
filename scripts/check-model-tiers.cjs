@@ -116,21 +116,32 @@ function deepEqual(a, b) {
     console.log(`stack: backend :${backendPort} vite :${vitePort}`);
 
     procs.push(
-      spawnStackProc(spawn, STACK_STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(backendPort),
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
-          PI_STUDIO_STATES_PATH: path.join(RUN_ROOT, 'states.json'),
-          PI_STUDIO_CWD: RUN_ROOT,
-          PI_SDK_DIR: STUB_SDK,
-          STUB_STATE_DIR: path.join(RUN_ROOT, 'stub-state'),
-          PI_STUDIO_MODEL_TIERS_PATH: TIERS_PATH,
+      spawnStackProc(
+        spawn,
+        STACK_STAMP,
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          RUN_ROOT,
+          '--states',
+          path.join(RUN_ROOT, 'states.json'),
+        ],
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(backendPort),
+            PI_STUDIO_DIR: RUN_ROOT,
+            PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
+            PI_SDK_DIR: STUB_SDK,
+            STUB_STATE_DIR: path.join(RUN_ROOT, 'stub-state'),
+          },
+          stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
         },
-        stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
-      }),
+      ),
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
 
@@ -464,7 +475,7 @@ function deepEqual(a, b) {
 
     const fileSaved = await waitFileTiers(SAVED_TIERS.tiers);
     report(
-      'tiers file at PI_STUDIO_MODEL_TIERS_PATH matches the exact JSON shape',
+      'tiers file next to the studio.db journal matches the exact JSON shape',
       fileSaved,
       fileSaved
         ? ''

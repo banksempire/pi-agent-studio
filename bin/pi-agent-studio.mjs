@@ -366,13 +366,14 @@ async function main() {
       return 0;
     }
     case 'init': {
-      const { flags } = parseRest(args, ['pair-root', 'port', 'host', 'sessions', 'id']);
+      const { flags } = parseRest(args, ['pair-root', 'port', 'host', 'sessions', 'id', 'cwd']);
       await manage.cmdInit(out, {
         pairRoot: flags['pair-root'],
         id: flags.id,
         port: portSpec(flags.port),
         host: flags.host,
         sessions: flags.sessions,
+        cwd: flags.cwd,
         force: !!flags.force,
         noInstall: !!flags['no-install'],
       });

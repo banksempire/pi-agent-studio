@@ -23,18 +23,18 @@ export function mainPairRoot() {
 }
 
 export function configDir() {
-  if (process.env.PI_STUDIO_CONFIG_DIR) return process.env.PI_STUDIO_CONFIG_DIR;
+  if (process.env.PI_STUDIO_DIR) return layoutPaths().configDir;
   return path.join(mainPairRoot(), '.studio', 'config');
 }
 
 export function stateRoot() {
-  if (process.env.PI_STUDIO_STATE_DIR) return process.env.PI_STUDIO_STATE_DIR;
+  if (process.env.PI_STUDIO_DIR) return layoutPaths().statesDir;
   return path.join(mainPairRoot(), '.studio', 'state');
 }
 
 export function worktreesRoot() {
-  if (process.env.PI_STUDIO_WORKTREES) return process.env.PI_STUDIO_WORKTREES;
-  return path.join(layoutPaths().statesDir, 'worktrees');
+  if (process.env.PI_STUDIO_DIR) return path.join(layoutPaths().root, '.branch');
+  return path.join(mainPairRoot(), '.branch');
 }
 
 export function instancesDir() {
@@ -45,7 +45,7 @@ let configMigrated = false;
 function maybeMigrateConfig() {
   if (configMigrated) return;
   configMigrated = true;
-  if (process.env.PI_STUDIO_CONFIG_DIR) return;
+  if (process.env.PI_STUDIO_DIR) return;
   const legacy = path.join(os.homedir(), '.config', 'pi-agent-studio', 'instances');
   const target = instancesDir();
   try {
@@ -61,7 +61,7 @@ let stateMigrated = false;
 function maybeMigrateState() {
   if (stateMigrated) return;
   stateMigrated = true;
-  if (process.env.PI_STUDIO_STATE_DIR) return;
+  if (process.env.PI_STUDIO_DIR) return;
   const legacy = path.join(os.homedir(), '.local', 'state', 'pi-agent-studio');
   const target = stateRoot();
   try {

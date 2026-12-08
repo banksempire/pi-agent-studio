@@ -52,14 +52,10 @@ function underRoot(cwd, root) {
   return c === r || c.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
 }
 
-function sharedWorkspaceRoot() {
-  return path.resolve(process.env.PI_STUDIO_CWD ?? '/workspace/sf');
-}
-
-function pidfileRootsFor(origin) {
+function pidfileRootsFor(origin, sharedRoot) {
   const originResolved = path.resolve(origin);
   const parent = path.resolve(originResolved, '..');
-  const shared = sharedWorkspaceRoot();
+  const shared = sharedRoot != null ? path.resolve(sharedRoot) : null;
   return [...new Set([originResolved, parent])].filter((root) => root !== shared);
 }
 
@@ -121,10 +117,10 @@ async function terminateProcess(pid, pgid, graceMs) {
   return !isProcessAlive(pid);
 }
 
-export async function sweepRunServices(runCwd, { graceMs = TERMINATE_GRACE_MS } = {}) {
+export async function sweepRunServices(runCwd, { graceMs = TERMINATE_GRACE_MS, sharedRoot = null } = {}) {
   const killed = [];
   const skipped = [];
-  for (const root of pidfileRootsFor(runCwd)) {
+  for (const root of pidfileRootsFor(runCwd, sharedRoot)) {
     for (const instancesDir of pidfileDirsFor(root)) {
       if (!existsSync(instancesDir)) continue;
       let entries = [];

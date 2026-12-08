@@ -1,4 +1,6 @@
 const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const CGROUP_V2 = '/sys/fs/cgroup/memory.current';
 const CGROUP_V2_MAX = '/sys/fs/cgroup/memory.max';
@@ -86,10 +88,15 @@ function assertMemoryHeadroom({ threshold = 0.75, label = 'suite' } = {}) {
   return m;
 }
 
+function suiteStudioRoot(stamp) {
+  const safe = String(stamp).replace(/[^a-zA-Z0-9._-]+/g, '-');
+  return path.join(os.tmpdir(), 'pi-studio-suite-root', `${safe}-${process.pid}`);
+}
+
 function spawnStackProc(spawn, stamp, cmd, args, opts = {}) {
   return spawn(cmd, args, {
     ...opts,
-    env: { ...opts.env, SF_SUITE_STACK_STAMP: stamp },
+    env: { PI_STUDIO_DIR: suiteStudioRoot(stamp), ...opts.env, SF_SUITE_STACK_STAMP: stamp },
   });
 }
 
@@ -134,5 +141,6 @@ module.exports = {
   cgroupMemory,
   installStackCleanup,
   spawnStackProc,
+  suiteStudioRoot,
   sweepStaleStackProcesses,
 };

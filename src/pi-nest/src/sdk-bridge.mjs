@@ -8,8 +8,8 @@ import { layoutPaths, setProfileEnv } from './layout.mjs';
 
 setProfileEnv();
 
-export let SESSIONS_ROOT = process.env.PI_STUDIO_SESSIONS ?? layoutPaths().sessionsDir;
-export let NEW_CHAT_CWD = process.env.PI_STUDIO_CWD ?? os.homedir();
+export let SESSIONS_ROOT = layoutPaths().sessionsDir;
+export let NEW_CHAT_CWD = os.homedir();
 
 export function configureSessionPaths({ sessionsRoot, newChatCwd } = {}) {
   if (sessionsRoot) SESSIONS_ROOT = sessionsRoot;

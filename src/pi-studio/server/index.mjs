@@ -20,7 +20,7 @@ import { normalizeJobInput, payloadFromInput, validateJob } from './job-input.mj
 import { createMessageQueue, normalizeAttachments } from './message-queue.mjs';
 import { createModelTiersStore } from './model-tiers.mjs';
 import { createPeakHoursStore } from './peak-hours.mjs';
-import { flagOrEnv } from './service-args.mjs';
+import { flagOrEnv, serviceArgs } from './service-args.mjs';
 import { createSessionStates } from './session-states.mjs';
 import { createWorkspaceStore } from './workspaces.mjs';
 
@@ -28,27 +28,19 @@ ensureLayout();
 
 const PORT = Number(flagOrEnv('port', 'PI_STUDIO_PORT', 7494));
 const HOST = flagOrEnv('host', 'PI_STUDIO_HOST', '127.0.0.1');
-const NEW_CHAT_CWD = flagOrEnv('cwd', 'PI_STUDIO_CWD', os.homedir());
-const SESSIONS_ROOT = flagOrEnv('sessions', 'PI_STUDIO_SESSIONS', layoutPaths().sessionsDir);
+const NEW_CHAT_CWD = serviceArgs.cwd ?? os.homedir();
+const SESSIONS_ROOT = serviceArgs.sessions ?? layoutPaths().sessionsDir;
 const DRAIN_MS = Number(process.env.PI_STUDIO_DRAIN_MS ?? 45_000);
-const STATE_FALLBACK_DIR = layoutPaths().statesDir;
+const STATE_DIR = layoutPaths().statesDir;
 const SPILL_PATH = flagOrEnv('spill', 'PI_STUDIO_SPILL_PATH', null);
 const DB_PATH =
   flagOrEnv('db', 'PI_STUDIO_DB_PATH', null) ??
-  path.join(SPILL_PATH ? path.dirname(SPILL_PATH) : STATE_FALLBACK_DIR, 'studio.db');
-const LEGACY_STATES_PATH = flagOrEnv(
-  'states',
-  'PI_STUDIO_STATES_PATH',
-  path.join(STATE_FALLBACK_DIR, 'studio-session-states.json'),
-);
-const PEAK_HOURS_PATH =
-  process.env.PI_STUDIO_PEAK_HOURS_PATH ?? path.join(path.dirname(DB_PATH), 'peak-hours.json');
-const WORKSPACES_PATH =
-  process.env.PI_STUDIO_WORKSPACES_PATH ?? path.join(path.dirname(DB_PATH), 'workspaces.json');
-const MODEL_TIERS_PATH =
-  process.env.PI_STUDIO_MODEL_TIERS_PATH ?? path.join(path.dirname(DB_PATH), 'model-tiers.json');
-const RESUME_MODE =
-  (process.env.PI_STUDIO_RESUME ?? 'on') === 'off' ? 'skip' : (process.env.PI_STUDIO_RESUME_MODE ?? 'nudge');
+  path.join(SPILL_PATH ? path.dirname(SPILL_PATH) : STATE_DIR, 'studio.db');
+const STATES_PATH = serviceArgs.states ?? layoutPaths().sessionStatesPath;
+const PEAK_HOURS_PATH = path.join(path.dirname(DB_PATH), 'peak-hours.json');
+const WORKSPACES_PATH = path.join(path.dirname(DB_PATH), 'workspaces.json');
+const MODEL_TIERS_PATH = path.join(path.dirname(DB_PATH), 'model-tiers.json');
+const RESUME_MODE = 'nudge';
 const DIST_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'dist');
 const DIST_INDEX = path.join(DIST_DIR, 'index.html');
 const SERVE_DIST_FLAG = process.env.PI_STUDIO_SERVE_DIST;
@@ -67,13 +59,12 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
 } else {
   journal = openJournal(DB_PATH, {
     spillPath: SPILL_PATH,
-    legacyStatesPath: LEGACY_STATES_PATH,
+    legacyStatesPath: STATES_PATH,
   });
   registry = new AgentRegistry({ journal });
   const schedulerLimits = journal.loadSchedulerConfig();
   const governor = new SlotGovernor(schedulerLimits);
-  const forumDir = resolveForumDir(process.env);
-  forumStore = forumDir ? createForumStore({ dir: forumDir, telemetryDb: DB_PATH }) : null;
+  forumStore = createForumStore({ dir: resolveForumDir(), telemetryDb: DB_PATH });
   subagents = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => registry.liveSession(id),
@@ -81,6 +72,7 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
     governor,
     resolveTierConfig: () => modelTiers.get(),
     forumStore,
+    workspaceRoot: NEW_CHAT_CWD,
   });
   if (forumStore) console.log(`[backend] forum store at ${forumStore.dir}`);
   registry.setSubagents(subagents);
@@ -965,8 +957,7 @@ async function buildSessionTree() {
 }
 
 const sessionStates = createSessionStates({
-  persistPath:
-    process.env.PI_STUDIO_STATES_PATH ?? path.join(STATE_FALLBACK_DIR, 'studio-session-states.json'),
+  persistPath: STATES_PATH,
   store: journal ? { load: () => journal.loadUiStates(), save: (list) => journal.saveUiStates(list) } : null,
   fileExists: existsSync,
   onSync: (ev) => emit(ev),

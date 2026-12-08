@@ -233,31 +233,43 @@ function patchStatus(port, p, body) {
     fs.rmSync(MODEL_LOG, { force: true });
 
     procs.push(
-      spawnStackProc(spawn, SUITE_STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-        detached: true,
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(backendPort),
-          PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-          STUB_CONTROL_FILE: stub.controlPath,
-          STUB_PROMPT_LOG: PROMPT_LOG,
-          STUB_SLASH_LOG: SLASH_LOG,
-          STUB_MODEL_LOG: MODEL_LOG,
-          STUB_MODELS_JSON: JSON.stringify(STUB_MODELS),
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_STATES_PATH: STATES_PATH,
-          PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
-          PI_STUDIO_SPILL_PATH: path.join(RUN_ROOT, 'backend-spill.json'),
-          PI_STUDIO_CWD: RUN_ROOT,
-          PI_STUDIO_QUEUE_HOLD_MS: '6000',
-        },
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/queue-msg-backend.log', 'a'),
-          fs.openSync('/tmp/queue-msg-backend.log', 'a'),
+      spawnStackProc(
+        spawn,
+        SUITE_STAMP,
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          RUN_ROOT,
+          '--states',
+          STATES_PATH,
         ],
-      }),
+        {
+          detached: true,
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(backendPort),
+            PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+            STUB_CONTROL_FILE: stub.controlPath,
+            STUB_PROMPT_LOG: PROMPT_LOG,
+            STUB_SLASH_LOG: SLASH_LOG,
+            STUB_MODEL_LOG: MODEL_LOG,
+            STUB_MODELS_JSON: JSON.stringify(STUB_MODELS),
+            PI_STUDIO_DIR: RUN_ROOT,
+            PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
+            PI_STUDIO_SPILL_PATH: path.join(RUN_ROOT, 'backend-spill.json'),
+            PI_STUDIO_QUEUE_HOLD_MS: '6000',
+          },
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/queue-msg-backend.log', 'a'),
+            fs.openSync('/tmp/queue-msg-backend.log', 'a'),
+          ],
+        },
+      ),
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
     procs.push(

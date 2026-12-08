@@ -141,13 +141,19 @@ async function waitHttp(url, label) {
   procs.push(
     spawnBg(
       'node',
-      ['src/pi-studio/server/index.mjs'],
+      [
+        'src/pi-studio/server/index.mjs',
+        '--sessions',
+        ISOLATED_ROOT,
+        '--cwd',
+        TEST_CWD,
+        '--states',
+        TEST_STATES_PATH,
+      ],
       {
         PI_STUDIO_PORT: String(backend),
-        PI_STUDIO_SESSIONS: ISOLATED_ROOT,
+        PI_STUDIO_DIR: ISOLATED_ROOT,
         PI_STUDIO_DB_PATH: path.join(ISOLATED_ROOT, 'studio.db'),
-        PI_STUDIO_STATES_PATH: TEST_STATES_PATH,
-        PI_STUDIO_CWD: TEST_CWD,
       },
       BACKEND_LOG,
     ),

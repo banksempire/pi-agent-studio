@@ -461,26 +461,37 @@ async function unitChecks({ report }) {
     writeSessionFile('peak-hours-check');
 
     procs.push(
-      spawnStackProc(spawn, 'check-peak-hours:stack', 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(backendPort),
-          PI_STUDIO_HOST: '127.0.0.1',
-          PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-          STUB_CONTROL_FILE: stub.controlPath,
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_STATES_PATH: STATES_PATH,
-          PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
-          PI_STUDIO_PEAK_HOURS_PATH: PEAK_HOURS_PATH,
-          PI_STUDIO_CWD: RUN_ROOT,
-        },
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/peak-hours-check-backend.log', 'a'),
-          fs.openSync('/tmp/peak-hours-check-backend.log', 'a'),
+      spawnStackProc(
+        spawn,
+        'check-peak-hours:stack',
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          RUN_ROOT,
+          '--states',
+          STATES_PATH,
         ],
-      }),
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(backendPort),
+            PI_STUDIO_HOST: '127.0.0.1',
+            PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+            STUB_CONTROL_FILE: stub.controlPath,
+            PI_STUDIO_DIR: RUN_ROOT,
+            PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
+          },
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/peak-hours-check-backend.log', 'a'),
+            fs.openSync('/tmp/peak-hours-check-backend.log', 'a'),
+          ],
+        },
+      ),
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
     const jfetch = async (p, opts) => {
@@ -1902,26 +1913,37 @@ async function unitChecks({ report }) {
 
     const secondPort = await freePort();
     procs.push(
-      spawnStackProc(spawn, 'check-peak-hours:stack', 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(secondPort),
-          PI_STUDIO_HOST: '127.0.0.1',
-          PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-          STUB_CONTROL_FILE: stub.controlPath,
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_STATES_PATH: path.join(RUN_ROOT, 'states2.json'),
-          PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio2.db'),
-          PI_STUDIO_PEAK_HOURS_PATH: PEAK_HOURS_PATH,
-          PI_STUDIO_CWD: RUN_ROOT,
-        },
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/peak-hours-check-backend2.log', 'a'),
-          fs.openSync('/tmp/peak-hours-check-backend2.log', 'a'),
+      spawnStackProc(
+        spawn,
+        'check-peak-hours:stack',
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          RUN_ROOT,
+          '--states',
+          path.join(RUN_ROOT, 'states2.json'),
         ],
-      }),
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(secondPort),
+            PI_STUDIO_HOST: '127.0.0.1',
+            PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+            STUB_CONTROL_FILE: stub.controlPath,
+            PI_STUDIO_DIR: RUN_ROOT,
+            PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio2.db'),
+          },
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/peak-hours-check-backend2.log', 'a'),
+            fs.openSync('/tmp/peak-hours-check-backend2.log', 'a'),
+          ],
+        },
+      ),
     );
     await waitHttp(`http://127.0.0.1:${secondPort}/api/health`, 'second backend');
     r = await fetch(`http://127.0.0.1:${secondPort}/api/peak-hours`).then((x) => x.json());

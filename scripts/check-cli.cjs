@@ -17,7 +17,6 @@ const RUN_ID = `studio-cli-check-${process.pid}-${Date.now()}`;
 const TMPROOT = path.join(os.tmpdir(), 'studio-cli-check');
 const BASE = path.join(TMPROOT, RUN_ID);
 const CFG = path.join(BASE, 'config');
-const STATE = path.join(BASE, 'state');
 const WT = path.join(BASE, '.branch');
 const PAIR = path.join(WT, 'check');
 const ID = 'check';
@@ -62,9 +61,7 @@ function studio(args, { env = {}, expect = null, label = '', cwd = null } = {}) 
     encoding: 'utf8',
     env: {
       ...process.env,
-      PI_STUDIO_CONFIG_DIR: CFG,
-      PI_STUDIO_STATE_DIR: STATE,
-      PI_STUDIO_WORKTREES: WT,
+      PI_STUDIO_DIR: BASE,
       ...env,
     },
   });
@@ -211,8 +208,7 @@ async function main() {
       encoding: 'utf8',
       env: (() => {
         const e = { ...process.env };
-        delete e.PI_STUDIO_CONFIG_DIR;
-        delete e.PI_STUDIO_STATE_DIR;
+        delete e.PI_STUDIO_DIR;
         return e;
       })(),
     },
@@ -302,7 +298,7 @@ async function main() {
 
     const chat = await getJson(backendPort, '/api/new-chat', 'POST', {});
     report(
-      'sessions isolated in the pair (PI_STUDIO_SESSIONS)',
+      'sessions isolated in the pair (--sessions argv pins the pair sessions dir)',
       typeof chat?.file === 'string' && chat.file.startsWith(path.join(PAIR, '.studio', 'sessions')),
       chat?.file ?? 'no file',
     );
@@ -327,6 +323,12 @@ async function main() {
       'backend is wired via argv — CLI injects no wiring env',
       backendRec?.pid > 0 && backendInjected.length === 0,
       backendInjected.join(' '),
+    );
+    const injectedRoot = procEnviron(backendRec?.pid).find((v) => v.startsWith('PI_STUDIO_DIR='));
+    report(
+      'backend gets the instance PAS root as PI_STUDIO_DIR (instance root > ambient > home)',
+      injectedRoot === `PI_STUDIO_DIR=${path.join(PAIR, '.studio', 'state')}`,
+      injectedRoot ?? 'missing',
     );
     const webInjected = procEnviron(webRec?.pid).filter((v) => /^PI_API_PROXY=/.test(v));
     report(
@@ -655,6 +657,7 @@ async function main() {
     await delay(600);
     const branchCli = path.join(BASE, 'branchcli', 'pi-agent-studio');
     fs.cpSync(path.join(PRODUCT_ROOT, 'bin'), path.join(branchCli, 'bin'), { recursive: true });
+    fs.cpSync(path.join(PRODUCT_ROOT, 'src'), path.join(branchCli, 'src'), { recursive: true });
     fs.copyFileSync(path.join(PRODUCT_ROOT, 'package.json'), path.join(branchCli, 'package.json'));
     const cleanEnv = { ...process.env };
     for (const k of Object.keys(cleanEnv)) {

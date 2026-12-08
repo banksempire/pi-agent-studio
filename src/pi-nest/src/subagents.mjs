@@ -182,7 +182,7 @@ export function truncate(text, cap = TOOL_RESULT_CAP, location = '') {
 const SHOW_RESULT_MAX_LINES = 2000;
 const SHOW_RESULT_MAX_BYTES = 50 * 1024;
 const FORUM_UNCONFIGURED =
-  'forum store is not configured on this backend (PI_STUDIO_FORUM_DIR / FORUM_ROOT unset) - the forum is unavailable, keep everything in your messages';
+  'forum store is not configured on this backend (stub client mode - no forum store attached) - the forum is unavailable, keep everything in your messages';
 
 function showPaged(rendered, offset, limit) {
   const all = String(rendered ?? '').split('\n');
@@ -237,6 +237,7 @@ export function createSubagentManager({
   resolveTierConfig = null,
   loadRoleRegistry: loadRoles = null,
   forumStore = null,
+  workspaceRoot = null,
 } = {}) {
   const governor = sharedGovernor ?? new SlotGovernor(limits);
   const rolesLoader = loadRoles ?? loadRoleRegistry;
@@ -435,7 +436,9 @@ export function createSubagentManager({
           run.status = 'failed';
           run.timedOut = true;
           run.error = 'timed out';
-          const sweep = await sweepRunServices(resolveRunCwd(run, parentSession));
+          const sweep = await sweepRunServices(resolveRunCwd(run, parentSession), {
+            sharedRoot: workspaceRoot,
+          });
           if (sweep.killed.length > 0) {
             run.error += `; teardown killed ${sweep.killed.length} orphaned service process(es)`;
           }

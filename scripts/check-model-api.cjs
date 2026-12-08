@@ -17,7 +17,6 @@ const {
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const RUN_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'model-api-check-'));
 const SESSIONS_ROOT = path.join(RUN_ROOT, 'sessions');
-const STATES_PATH = path.join(RUN_ROOT, 'states.json');
 fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -147,23 +146,27 @@ const STUB_MODELS = [
     const sessionFile = writeSessionFile('model-api-check');
 
     procs.push(
-      spawnStackProc(spawn, 'check-model-api:stack', 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(backendPort),
-          PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-          STUB_CONTROL_FILE: stub.controlPath,
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_STATES_PATH: STATES_PATH,
-          PI_STUDIO_CWD: RUN_ROOT,
+      spawnStackProc(
+        spawn,
+        'check-model-api:stack',
+        'node',
+        ['src/pi-studio/server/index.mjs', '--sessions', SESSIONS_ROOT, '--cwd', RUN_ROOT],
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(backendPort),
+            PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+            STUB_CONTROL_FILE: stub.controlPath,
+            PI_STUDIO_DIR: RUN_ROOT,
+          },
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/model-api-check-backend.log', 'a'),
+            fs.openSync('/tmp/model-api-check-backend.log', 'a'),
+          ],
         },
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/model-api-check-backend.log', 'a'),
-          fs.openSync('/tmp/model-api-check-backend.log', 'a'),
-        ],
-      }),
+      ),
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
     procs.push(
@@ -1043,16 +1046,13 @@ const STUB_MODELS = [
       spawn,
       'check-model-api:stack',
       'node',
-      ['src/pi-studio/server/index.mjs'],
+      ['src/pi-studio/server/index.mjs', '--sessions', sdkSessions, '--cwd', RUN_ROOT, '--states', sdkStates],
       {
         cwd: PRODUCT_ROOT,
         env: {
           ...process.env,
           PI_STUDIO_PORT: String(sdkPort),
           PI_STUDIO_HOST: '127.0.0.1',
-          PI_STUDIO_SESSIONS: sdkSessions,
-          PI_STUDIO_CWD: RUN_ROOT,
-          PI_STUDIO_STATES_PATH: sdkStates,
           PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'sdk-studio.db'),
           PI_STUDIO_SPILL_PATH: path.join(RUN_ROOT, 'sdk-spill.json'),
           PI_SDK_DIR: path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk'),

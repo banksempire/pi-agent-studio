@@ -158,24 +158,36 @@ const loadMoreRow = (page) => page.locator(`${historyBody} ${LOAD_MORE_SEL}`);
     const sessionFiles = writeSessions();
 
     procs.push(
-      spawnStackProc(spawn, STACK_STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(backend),
-          PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-          STUB_CONTROL_FILE: stub.controlPath,
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
-          PI_STUDIO_STATES_PATH: path.join(RUN_ROOT, 'states.json'),
-          PI_STUDIO_CWD: TEST_CWD,
-        },
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/pagination-check-backend.log', 'a'),
-          fs.openSync('/tmp/pagination-check-backend.log', 'a'),
+      spawnStackProc(
+        spawn,
+        STACK_STAMP,
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          TEST_CWD,
+          '--states',
+          path.join(RUN_ROOT, 'states.json'),
         ],
-      }),
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(backend),
+            PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+            STUB_CONTROL_FILE: stub.controlPath,
+            PI_STUDIO_DIR: RUN_ROOT,
+            PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
+          },
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/pagination-check-backend.log', 'a'),
+            fs.openSync('/tmp/pagination-check-backend.log', 'a'),
+          ],
+        },
+      ),
     );
     const apiBase = `http://127.0.0.1:${backend}`;
     await waitHttp(`${apiBase}/api/health`, 'backend');

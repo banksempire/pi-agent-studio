@@ -193,21 +193,33 @@ function distRootFiles() {
 }
 
 function bootBackend(port, logPath, extraEnv = {}) {
-  return spawnStackProc(spawn, STACK_STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-    cwd: PRODUCT_ROOT,
-    env: {
-      ...process.env,
-      PI_STUDIO_PORT: String(port),
-      PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-      PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
-      PI_STUDIO_STATES_PATH: path.join(RUN_ROOT, 'states.json'),
-      PI_STUDIO_CWD: RUN_ROOT,
-      PI_SDK_DIR: STUB_SDK,
-      STUB_STATE_DIR: path.join(RUN_ROOT, 'stub-state'),
-      ...extraEnv,
+  return spawnStackProc(
+    spawn,
+    STACK_STAMP,
+    'node',
+    [
+      'src/pi-studio/server/index.mjs',
+      '--sessions',
+      SESSIONS_ROOT,
+      '--cwd',
+      RUN_ROOT,
+      '--states',
+      path.join(RUN_ROOT, 'states.json'),
+    ],
+    {
+      cwd: PRODUCT_ROOT,
+      env: {
+        ...process.env,
+        PI_STUDIO_PORT: String(port),
+        PI_STUDIO_DIR: RUN_ROOT,
+        PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
+        PI_SDK_DIR: STUB_SDK,
+        STUB_STATE_DIR: path.join(RUN_ROOT, 'stub-state'),
+        ...extraEnv,
+      },
+      stdio: ['ignore', fs.openSync(logPath, 'w'), fs.openSync(logPath, 'w')],
     },
-    stdio: ['ignore', fs.openSync(logPath, 'w'), fs.openSync(logPath, 'w')],
-  });
+  );
 }
 
 function isJsonError(res, status) {

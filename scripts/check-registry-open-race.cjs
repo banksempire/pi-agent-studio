@@ -16,8 +16,7 @@ fs.mkdirSync(CWD, { recursive: true });
 fs.mkdirSync(STUB_STATE, { recursive: true });
 
 process.env.PI_SDK_DIR = STUB_SDK;
-process.env.PI_STUDIO_SESSIONS = SESSIONS;
-process.env.PI_STUDIO_CWD = CWD;
+process.env.PI_STUDIO_DIR = TMP;
 process.env.STUB_STATE_DIR = STUB_STATE;
 fs.writeFileSync(path.join(STUB_STATE, 'release'), 'go\n');
 

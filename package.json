@@ -28,6 +28,7 @@
     "check:dockericons": "node scripts/check-docker-icons.cjs",
     "check:jobeditor": "node scripts/check-job-editor.cjs",
     "check:sse": "node scripts/check-sse-flood.cjs",
+    "check:staticserve": "node scripts/check-static-serve.cjs",
     "check:tabresources": "node scripts/check-tab-resources.cjs",
     "check:states": "node scripts/check-session-states.cjs",
     "check:sync": "node scripts/check-session-sync.cjs",

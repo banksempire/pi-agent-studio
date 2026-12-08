@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, watch } from 'node:fs';
+import { createReadStream, existsSync, statSync, watch } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
 import { createForumStore, ForumError, resolveForumDir } from '../../pi-nest/src/forum-store.mjs';
 import { SlotGovernor } from '../../pi-nest/src/governor.mjs';
@@ -50,6 +50,10 @@ const MODEL_TIERS_PATH =
   process.env.PI_STUDIO_MODEL_TIERS_PATH ?? path.join(path.dirname(DB_PATH), 'model-tiers.json');
 const RESUME_MODE =
   (process.env.PI_STUDIO_RESUME ?? 'on') === 'off' ? 'skip' : (process.env.PI_STUDIO_RESUME_MODE ?? 'nudge');
+const DIST_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'dist');
+const DIST_INDEX = path.join(DIST_DIR, 'index.html');
+const SERVE_DIST_FLAG = process.env.PI_STUDIO_SERVE_DIST;
+const SERVE_DIST = SERVE_DIST_FLAG === '1' || (SERVE_DIST_FLAG !== '0' && existsSync(DIST_INDEX));
 
 configureSessionPaths({ sessionsRoot: SESSIONS_ROOT, newChatCwd: NEW_CHAT_CWD });
 
@@ -1298,6 +1302,83 @@ function sendJson(res, code, obj) {
   res.end(body);
 }
 
+const STATIC_CONTENT_TYPES = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.js', 'text/javascript'],
+  ['.mjs', 'text/javascript'],
+  ['.css', 'text/css'],
+  ['.svg', 'image/svg+xml'],
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.webp', 'image/webp'],
+  ['.ico', 'image/x-icon'],
+  ['.woff', 'font/woff'],
+  ['.woff2', 'font/woff2'],
+  ['.map', 'application/json'],
+  ['.json', 'application/json'],
+  ['.txt', 'text/plain; charset=utf-8'],
+]);
+
+function staticContentType(file) {
+  if (file.endsWith('.webmanifest')) return 'application/manifest+json';
+  return STATIC_CONTENT_TYPES.get(path.extname(file).toLowerCase()) ?? null;
+}
+
+function safeStat(file) {
+  try {
+    return statSync(file, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveDistPath(pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0')) return null;
+  const resolved = path.resolve(DIST_DIR, `.${decoded}`);
+  if (resolved !== DIST_DIR && !resolved.startsWith(`${DIST_DIR}${path.sep}`)) return null;
+  return resolved;
+}
+
+function streamStatic(res, filePath, cacheControl, head) {
+  const stream = createReadStream(filePath);
+  stream.on('open', () => {
+    res.writeHead(200, { 'Content-Type': staticContentType(filePath), 'Cache-Control': cacheControl });
+    if (head) {
+      stream.destroy();
+      res.end();
+      return;
+    }
+    stream.pipe(res);
+  });
+  stream.on('error', () => {
+    if (res.headersSent) return res.destroy();
+    sendJson(res, 404, { error: 'not found' });
+  });
+}
+
+function serveStatic(req, res, pathname) {
+  if (!SERVE_DIST) return false;
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  if (pathname === '/api' || pathname.startsWith('/api/')) return false;
+  let target = pathname === '/' ? DIST_INDEX : resolveDistPath(pathname);
+  if (!target || !safeStat(target)?.isFile() || (target !== DIST_INDEX && !staticContentType(target))) {
+    if (!safeStat(DIST_INDEX)?.isFile()) return false;
+    target = DIST_INDEX;
+  }
+  const cacheControl =
+    target === DIST_INDEX || path.dirname(target) !== path.join(DIST_DIR, 'assets')
+      ? 'no-cache'
+      : 'public, max-age=31536000, immutable';
+  streamStatic(res, target, cacheControl, req.method === 'HEAD');
+  return true;
+}
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let data = '';
@@ -2366,6 +2447,7 @@ const server = createServer(async (req, res) => {
       return;
     }
 
+    if (serveStatic(req, res, p)) return;
     sendJson(res, 404, { error: 'not found' });
   } catch (e) {
     console.error('handler error:', e);
@@ -2825,6 +2907,7 @@ server.listen(PORT, HOST, () => {
   const restored = messageQueue.restore();
   if (restored > 0) console.log(`[backend] restored ${restored} queued message(s) from the journal`);
   console.log(`pi-agent-studio backend on ${HOST}:${PORT}`);
+  if (SERVE_DIST) console.log(`serving static frontend from ${DIST_DIR}`);
   console.log(`sessions: ${SESSIONS_ROOT}`);
   console.log(`new chats cwd: ${NEW_CHAT_CWD}`);
 });

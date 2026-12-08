@@ -2456,7 +2456,7 @@ async function managerTests() {
   {
     const pidsDir = path.join(TMP, '.studio', 'state', 'instances', 'tk', 'pids');
     fs.mkdirSync(pidsDir, { recursive: true });
-    const sh = spawn('sh', ['-c', 'sleep 30 & echo $!'], {
+    const sh = spawn('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], {
       cwd: TMP,
       detached: true,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -2849,7 +2849,7 @@ async function managerTests() {
   );
   const spawnOrphan = (cwd) =>
     new Promise((resolve) => {
-      const sh = spawn('sh', ['-c', 'sleep 30 & echo $!'], {
+      const sh = spawn('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], {
         cwd,
         detached: true,
         stdio: ['ignore', 'pipe', 'ignore'],

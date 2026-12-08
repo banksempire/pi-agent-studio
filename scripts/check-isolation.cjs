@@ -45,6 +45,10 @@ const CANARY_EXCLUDED_FILES = new Set([
   path.join(REAL_STUDIO_DIR, 'states', 'studio-session-states.json'),
   path.join(REAL_PI_DIR, 'agent', 'models-store.json'),
 ]);
+const CANARY_SESSION_TREES = new Set([
+  path.join(REAL_PI_DIR, 'agent', 'sessions'),
+  path.join(REAL_STUDIO_DIR, 'states', 'sessions'),
+]);
 
 for (const key of Object.keys(process.env)) {
   if (
@@ -93,7 +97,7 @@ function canarySnapshot() {
       const rel = path.relative(root, full);
       const st = fs.lstatSync(full);
       if (st.isDirectory()) {
-        if (name === 'sessions') continue;
+        if (CANARY_SESSION_TREES.has(full)) continue;
         walk(full, root);
       } else if (st.isFile()) {
         if (CANARY_EXCLUDED_FILES.has(full)) continue;
@@ -304,8 +308,9 @@ async function main() {
     'check:isolation — PI_STUDIO_DIR isolation, layout law, boot ordering, resolution order, TUI contract, deep-import loudness, product skills, inverse-direction fixture',
   );
   console.log(
-    'canary scope: every file under real ~/.pi and ~/.pi-agent-studio must stay byte-identical, EXCLUDING session transcript trees',
-    '(any path segment named sessions — live agent sessions append parent + _subagents transcripts concurrently) and the live main',
+    'canary scope: every file under real ~/.pi and ~/.pi-agent-studio must stay byte-identical, EXCLUDING exactly the two live transcript',
+    'trees (~/.pi/agent/sessions and ~/.pi-agent-studio/states/sessions — live agent sessions append parent + _subagents transcripts',
+    'concurrently; any other sessions-named path stays in scope and a leak there fails) and the live main',
     "instance's churn files (config/agent/auth.json + models-store.json token/store refreshes, states/studio-session-states.json web",
     'UI writes, legacy agent/models-store.json refreshes) — those files are written by unrelated concurrent processes on this machine',
   );
@@ -510,7 +515,7 @@ async function main() {
     const canaryAfterBoot = canarySnapshot();
     const bootDiffs = canaryDiff(canaryBefore, canaryAfterBoot);
     report(
-      `canary: real ~/.pi + ~/.pi-agent-studio byte-identical across the stub-stack boot (${canaryBefore.size} files hashed, excluding session transcript trees and the live main instance's churn files listed in the header)`,
+      `canary: real ~/.pi + ~/.pi-agent-studio byte-identical across the stub-stack boot (${canaryBefore.size} files hashed, excluding the two live transcript trees and the live main instance's churn files listed in the header)`,
       bootDiffs.length === 0,
       bootDiffs.slice(0, 5).join('; ') || `${canaryBefore.size} files stable`,
     );

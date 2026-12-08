@@ -10,13 +10,28 @@ export function sessionSkillPaths() {
   return [productSkillsDir()];
 }
 
+let injectionGapWarned = false;
+
+function injectionGapOf(sdk) {
+  if (typeof sdk.DefaultResourceLoader !== 'function') return 'DefaultResourceLoader';
+  if (typeof sdk.DefaultResourceLoader?.prototype?.reload !== 'function') {
+    return 'DefaultResourceLoader.prototype.reload';
+  }
+  if (typeof sdk.SettingsManager?.create !== 'function') return 'SettingsManager.create';
+  return null;
+}
+
 async function injectionSdk() {
   const { sdk } = await import('./sdk-bridge.mjs');
-  const supported =
-    typeof sdk.DefaultResourceLoader === 'function' &&
-    typeof sdk.DefaultResourceLoader?.prototype?.reload === 'function' &&
-    typeof sdk.SettingsManager?.create === 'function';
-  return supported ? sdk : null;
+  const gap = injectionGapOf(sdk);
+  if (!gap) return sdk;
+  if (!injectionGapWarned) {
+    injectionGapWarned = true;
+    console.error(
+      `[pi-nest] SDK resource surface missing: ${gap} — product skills + settingsManager unavailable for this session`,
+    );
+  }
+  return null;
 }
 
 export async function buildSessionResourceOptions(cwd) {

@@ -349,7 +349,6 @@ export function createSubagentManager({
     ];
     const injectedLoader = await buildSessionResourceLoader(cwd, {
       noExtensions: true,
-      noContextFiles: true,
       noPromptTemplates: true,
       noThemes: true,
       appendSystemPromptOverride: appendContract,
@@ -360,6 +359,9 @@ export function createSubagentManager({
         cwd,
         agentDir: sdk.getAgentDir(),
         additionalSkillPaths: [productSkillsDir()],
+        noExtensions: true,
+        noPromptTemplates: true,
+        noThemes: true,
         appendSystemPromptOverride: appendContract,
       });
     return sdk.createAgentSession({

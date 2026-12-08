@@ -5,7 +5,7 @@ import { SlotGovernor } from './governor.mjs';
 import { layoutPaths } from './layout.mjs';
 import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 import { sdk, supportedThinkingLevels, textOf, typebox } from './sdk-bridge.mjs';
-import { buildSessionResourceLoader, productSkillsDir } from './skills-injection.mjs';
+import { buildSessionResourceLoader, childLoaderOptions, productSkillsDir } from './skills-injection.mjs';
 import { sweepRunServices } from './teardown.mjs';
 import {
   applyItem,
@@ -347,22 +347,14 @@ export function createSubagentManager({
         .filter(Boolean)
         .join(' '),
     ];
-    const injectedLoader = await buildSessionResourceLoader(cwd, {
-      noExtensions: true,
-      noPromptTemplates: true,
-      noThemes: true,
-      appendSystemPromptOverride: appendContract,
-    });
+    const injectedLoader = await buildSessionResourceLoader(cwd, childLoaderOptions(appendContract));
     const loader =
       injectedLoader ??
       new sdk.DefaultResourceLoader({
         cwd,
         agentDir: sdk.getAgentDir(),
         additionalSkillPaths: [productSkillsDir()],
-        noExtensions: true,
-        noPromptTemplates: true,
-        noThemes: true,
-        appendSystemPromptOverride: appendContract,
+        ...childLoaderOptions(appendContract),
       });
     return sdk.createAgentSession({
       cwd,

@@ -28,6 +28,7 @@ const ROOT_A = path.join(RUN_ROOT, 'root-a');
 const ROOT_B = path.join(RUN_ROOT, 'root-b');
 const FIXTURE_HOME = path.join(RUN_ROOT, 'fixture-home');
 const PROJECT_CWD = path.join(RUN_ROOT, 'proj');
+const CHILD_CWD = path.join(RUN_ROOT, 'child-cwd');
 const FAKE_SDK = path.join(RUN_ROOT, 'fake-sdk');
 const FRESH_ROOT = path.join(RUN_ROOT, 'fresh-boot-order');
 const STACK_STAMP = 'check-isolation:stack';
@@ -245,6 +246,37 @@ function writeProbes() {
       '',
     ].join('\n'),
   );
+  fs.writeFileSync(
+    path.join(RUN_ROOT, 'child-loader-probe.mjs'),
+    [
+      `const { buildSessionResourceLoader, childLoaderOptions } = await import(${JSON.stringify(SKILLS_INJECTION)});`,
+      "const contract = (base) => [...base, 'CHILD-CONTRACT-MARKER'];",
+      "const optionKeys = Object.keys(childLoaderOptions(null)).sort().join(',');",
+      'const loader = await buildSessionResourceLoader(process.env.CHILD_CWD, childLoaderOptions(contract));',
+      'const { skills } = loader.getSkills();',
+      'console.log(JSON.stringify({',
+      '  optionKeys,',
+      '  agentsFiles: loader.getAgentsFiles().agentsFiles.map((f) => f.path ?? f),',
+      '  noExtensions: loader.noExtensions,',
+      '  noPromptTemplates: loader.noPromptTemplates,',
+      '  noThemes: loader.noThemes,',
+      '  noContextFiles: loader.noContextFiles,',
+      '  appendSystemPrompt: loader.getAppendSystemPrompt(),',
+      '  overrideIsContract: loader.appendSystemPromptOverride === contract,',
+      "  productSkills: ['pdca', 'debug', 'pi-studio-services', 'forum'].filter((n) => skills.some((s) => s.name === n)),",
+      '}));',
+      '',
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    path.join(RUN_ROOT, 'gap-probe.mjs'),
+    [
+      `const { buildSessionResourceLoader } = await import(${JSON.stringify(SKILLS_INJECTION)});`,
+      'const loader = await buildSessionResourceLoader(process.env.GAP_CWD);',
+      'console.log(JSON.stringify({ loaderNull: loader === null }));',
+      '',
+    ].join('\n'),
+  );
 }
 
 function runProbe(file, env) {
@@ -287,6 +319,11 @@ function buildFixtures() {
   );
   fs.mkdirSync(path.join(FAKE_SDK, 'dist'), { recursive: true });
   fs.writeFileSync(path.join(FAKE_SDK, 'dist', 'index.js'), 'export const FAKE_SDK = true;\n');
+  fs.mkdirSync(CHILD_CWD, { recursive: true });
+  fs.writeFileSync(
+    path.join(CHILD_CWD, 'AGENTS.md'),
+    ['Child-loader contract fixture cwd.', 'AGENTS.md must surface through the child loader.', ''].join('\n'),
+  );
   fs.mkdirSync(path.join(RUN_ROOT, 'node_modules'), { recursive: true });
   fs.symlinkSync(
     path.join(PRODUCT_ROOT, 'node_modules', 'typebox'),
@@ -305,7 +342,7 @@ async function main() {
   buildFixtures();
   const canaryBefore = canarySnapshot();
   console.log(
-    'check:isolation — PI_STUDIO_DIR isolation, layout law, boot ordering, resolution order, TUI contract, deep-import loudness, product skills, inverse-direction fixture',
+    'check:isolation — PI_STUDIO_DIR isolation, layout law, boot ordering, resolution order, TUI contract, deep-import loudness, product skills, child-loader contract, gap-warning stub gate, inverse-direction fixture',
   );
   console.log(
     'canary scope: every file under real ~/.pi and ~/.pi-agent-studio must stay byte-identical, EXCLUDING exactly the two live transcript',
@@ -418,6 +455,72 @@ async function main() {
     'product skills: no skill-load error diagnostics',
     Array.isArray(skills.json?.errorDiagnostics) && skills.json.errorDiagnostics.length === 0,
     JSON.stringify(skills.json?.errorDiagnostics ?? null),
+  );
+
+  const childLoader = runProbe('child-loader-probe.mjs', {
+    PI_STUDIO_DIR: path.join(RUN_ROOT, 'root-child-loader'),
+    CHILD_CWD,
+  });
+  const cl = childLoader.json ?? {};
+  const childAgentsPath = path.join(CHILD_CWD, 'AGENTS.md');
+  const clAgentsFiles = Array.isArray(cl.agentsFiles) ? cl.agentsFiles : [];
+  report(
+    'child loader: built exactly as childSession does (buildSessionResourceLoader over the shared childLoaderOptions) — getAgentsFiles() includes the cwd AGENTS.md and noContextFiles is false on the real loader',
+    clAgentsFiles.includes(childAgentsPath) && cl.noContextFiles === false,
+    `agentsFiles=${JSON.stringify(clAgentsFiles)} noContextFiles=${String(cl.noContextFiles)}`,
+  );
+  report(
+    'child loader: the shared builder pins the child option key set exactly (noExtensions/noPromptTemplates/noThemes/appendSystemPromptOverride — any option drift, e.g. a reintroduced noContextFiles, fails here)',
+    cl.optionKeys === 'appendSystemPromptOverride,noExtensions,noPromptTemplates,noThemes',
+    `optionKeys=${JSON.stringify(cl.optionKeys ?? null)}`,
+  );
+  report(
+    'child loader: the no* flags are set on the real loader (noExtensions/noPromptTemplates/noThemes)',
+    cl.noExtensions === true && cl.noPromptTemplates === true && cl.noThemes === true,
+    `noExtensions=${String(cl.noExtensions)} noPromptTemplates=${String(cl.noPromptTemplates)} noThemes=${String(cl.noThemes)}`,
+  );
+  report(
+    'child loader: appendSystemPromptOverride survives — getAppendSystemPrompt() carries the contract marker and the stored override is the contract function',
+    Array.isArray(cl.appendSystemPrompt) &&
+      cl.appendSystemPrompt.includes('CHILD-CONTRACT-MARKER') &&
+      cl.overrideIsContract === true,
+    `appendSystemPrompt=${JSON.stringify(cl.appendSystemPrompt ?? null)} overrideIsContract=${String(cl.overrideIsContract)}`,
+  );
+  report(
+    'child loader: the product skills are present in the child loader',
+    Array.isArray(cl.productSkills) &&
+      ['pdca', 'debug', 'pi-studio-services', 'forum'].every((n) => cl.productSkills.includes(n)),
+    `productSkills=${JSON.stringify(cl.productSkills ?? null)}`,
+  );
+
+  const gapStub = runProbe('gap-probe.mjs', {
+    PI_STUDIO_DIR: path.join(RUN_ROOT, 'root-gap-stub'),
+    PI_SDK_DIR: STUB_SDK,
+    GAP_CWD: PROJECT_CWD,
+  });
+  const gapStubLines = (gapStub.stderr ?? '')
+    .split('\n')
+    .filter((l) => l.includes('SDK resource surface missing'));
+  report(
+    'gap warning: stub seam active (PI_SDK_DIR set) → buildSessionResourceLoader still returns null but the missing-surface error is silent — surface absence is by design in stub mode (zero gap lines)',
+    gapStubLines.length === 0 && gapStub.json?.loaderNull === true,
+    `gapLines=${gapStubLines.length} loaderNull=${String(gapStub.json?.loaderNull)}`,
+  );
+
+  const gapReal = runProbe('gap-probe.mjs', {
+    PI_STUDIO_DIR: path.join(RUN_ROOT, 'root-gap-real'),
+    PI_REAL_SDK_DIR: FAKE_SDK,
+    GAP_CWD: PROJECT_CWD,
+  });
+  const gapRealLines = (gapReal.stderr ?? '')
+    .split('\n')
+    .filter((l) => l.includes('SDK resource surface missing'));
+  report(
+    'gap warning: fake real SDK lacking the surface with no PI_SDK_DIR → exactly one loud gap line naming the missing surface (the real-dep drift path stays visible)',
+    gapRealLines.length === 1 &&
+      gapRealLines[0].includes('DefaultResourceLoader') &&
+      gapReal.json?.loaderNull === true,
+    `gapLines=${gapRealLines.length} first=${gapRealLines[0] ?? ''}`,
   );
 
   const layoutProbe = runProbe('layout-probe.mjs', { PI_STUDIO_DIR: ROOT_A });

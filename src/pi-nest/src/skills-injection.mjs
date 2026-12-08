@@ -10,6 +10,15 @@ export function sessionSkillPaths() {
   return [productSkillsDir()];
 }
 
+export function childLoaderOptions(appendSystemPromptOverride) {
+  return {
+    noExtensions: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    appendSystemPromptOverride,
+  };
+}
+
 let injectionGapWarned = false;
 
 function injectionGapOf(sdk) {
@@ -21,11 +30,15 @@ function injectionGapOf(sdk) {
   return null;
 }
 
+function stubSeamActive() {
+  return Boolean(process.env.PI_SDK_DIR);
+}
+
 async function injectionSdk() {
   const { sdk } = await import('./sdk-bridge.mjs');
   const gap = injectionGapOf(sdk);
   if (!gap) return sdk;
-  if (!injectionGapWarned) {
+  if (!injectionGapWarned && !stubSeamActive()) {
     injectionGapWarned = true;
     console.error(
       `[pi-nest] SDK resource surface missing: ${gap} — product skills + settingsManager unavailable for this session`,

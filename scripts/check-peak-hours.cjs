@@ -1840,6 +1840,32 @@ async function unitChecks({ report }) {
     await mpage.waitForSelector('.model-catalog', { timeout: 30000 });
     await mpage.locator('.model-catalog-row', { hasText: 'Stub Pro' }).first().click();
     await delay(300);
+    const mobileCatalogMarker = await mpage.evaluate(() => {
+      const row = document.querySelector('.model-catalog-row--selected');
+      const badges = [...document.querySelectorAll('.model-catalog-row .model-catalog-badge')];
+      const visible = badges.filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.height > 0 && r.width > 0;
+      });
+      const marker = row ? row.querySelector('.model-catalog-badge') : null;
+      const rect = marker ? marker.getBoundingClientRect() : null;
+      return {
+        selectedText: row ? (row.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 60) : '',
+        visibleBadges: visible.length,
+        inSelectedRow: !!marker && rect.height > 0 && rect.width > 0,
+        inNameCell: !!marker?.closest('[data-col="name"]'),
+        text: marker ? (marker.textContent ?? '').trim() : '',
+      };
+    });
+    report(
+      'mobile catalog: the default-model marker renders in the tapped default row\u2019s title line',
+      mobileCatalogMarker.selectedText.includes('Stub Pro') &&
+        mobileCatalogMarker.visibleBadges === 1 &&
+        mobileCatalogMarker.inSelectedRow &&
+        mobileCatalogMarker.inNameCell &&
+        mobileCatalogMarker.text === 'default',
+      JSON.stringify(mobileCatalogMarker),
+    );
     await mpage.locator('.sf-mobile-rp-btn').click();
     await mpage.waitForSelector('[data-sub-body="peak-hours"]', { timeout: 10000 });
     await mpage.locator('[data-sub-body="peak-hours"] .sf-ph-act').click();

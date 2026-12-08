@@ -57,6 +57,13 @@ const SESSION_CACHE_MAX = 32;
 
 const globalCache: { at: number; data: ModelCatalogView | null } = { at: 0, data: null };
 let globalInflight: Promise<ModelCatalogView> | null = null;
+let globalCacheGen = 0;
+
+function storeGlobalCatalog(data: ModelCatalogView, gen: number) {
+  if (gen !== globalCacheGen) return;
+  globalCache.data = data;
+  globalCache.at = Date.now();
+}
 
 const sessionCache = new Map<string, { at: number; data: ModelCatalogView }>();
 const sessionInflight = new Map<string, Promise<ModelCatalogView>>();
@@ -65,18 +72,19 @@ export async function loadModelCatalog(force = false): Promise<ModelCatalogView>
   if (!force && globalCache.data && Date.now() - globalCache.at < CACHE_TTL_MS) {
     return globalCache.data;
   }
-  if (globalInflight) return globalInflight;
+  if (!force && globalInflight) return globalInflight;
+  const gen = force ? ++globalCacheGen : globalCacheGen;
   const p = (async () => {
     const data = await api<ModelCatalogView>('/api/models');
-    globalCache.data = data;
-    globalCache.at = Date.now();
+    storeGlobalCatalog(data, gen);
     return data;
   })();
+  if (force) return p;
   globalInflight = p;
   try {
     return await p;
   } finally {
-    globalInflight = null;
+    if (globalInflight === p) globalInflight = null;
   }
 }
 
@@ -115,6 +123,7 @@ export async function refreshModelCatalog(): Promise<ModelCatalogView & { errors
     method: 'POST',
   });
   const normalized = { ...data, errors: data.errors ?? [] };
+  globalCacheGen += 1;
   globalCache.data = normalized;
   globalCache.at = Date.now();
   sessionCache.clear();
@@ -150,6 +159,7 @@ export async function setDefaultModel(
     body: JSON.stringify({ model, ...(thinkLevel ? { thinkLevel } : {}) }),
   });
   const normalized = { ...data, errors: data.errors ?? [] };
+  globalCacheGen += 1;
   globalCache.data = normalized;
   globalCache.at = Date.now();
   return normalized;

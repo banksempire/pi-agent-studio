@@ -385,12 +385,6 @@ function requireRuntimeMethod(runtime, method) {
   }
 }
 
-function requireCredentialModify(runtime) {
-  if (typeof runtime?.credentials?.modify !== 'function') {
-    throw new SdkAuthUnavailableError('credential store modify missing');
-  }
-}
-
 async function withAuthRuntime(fn) {
   const sm = sdk.SessionManager.inMemory(NEW_CHAT_CWD);
   const resourceOpts = await buildSessionResourceOptions(NEW_CHAT_CWD);
@@ -408,7 +402,7 @@ async function withAuthRuntime(fn) {
   }
 }
 
-function loginInteraction(apiKey) {
+function loginInteraction(providerId, apiKey) {
   return {
     prompt(prompt) {
       if (prompt.type === 'select') {
@@ -418,7 +412,9 @@ function loginInteraction(apiKey) {
         return (hit ?? options[0]).id;
       }
       if (prompt.type === 'secret') return apiKey;
-      return '';
+      throw new Error(
+        `provider ${providerId} requires additional login fields the web flow does not support; use pi-agent-studio tui to sign in`,
+      );
     },
     notify(event) {
       try {
@@ -426,14 +422,6 @@ function loginInteraction(apiKey) {
       } catch {}
     },
   };
-}
-
-function unknownProviderErrorOf(e, provider) {
-  return (
-    e instanceof Error &&
-    e.code === 'provider' &&
-    String(e.message ?? '').startsWith(`Unknown provider: ${provider}`)
-  );
 }
 
 export async function listAuthProviders() {
@@ -449,18 +437,12 @@ export async function listAuthProviders() {
 
 export async function addApiKey(provider, apiKey) {
   const id = String(provider ?? '').trim();
-  const key = String(apiKey ?? '');
+  const key = String(apiKey ?? '').trim();
   if (!id) throw new Error('provider required');
-  if (!key.trim()) throw new Error('apiKey required');
+  if (!key) throw new Error('apiKey required');
   return withAuthRuntime(async (runtime) => {
     requireRuntimeMethod(runtime, 'login');
-    try {
-      await runtime.login(id, 'api_key', loginInteraction(key));
-    } catch (e) {
-      if (!unknownProviderErrorOf(e, id)) throw e;
-      requireCredentialModify(runtime);
-      await runtime.credentials.modify(id, () => ({ type: 'api_key', key }));
-    }
+    await runtime.login(id, 'api_key', loginInteraction(id, key));
     invalidateCatalogCache();
   });
 }

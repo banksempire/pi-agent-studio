@@ -575,7 +575,11 @@ const ALL_STUB_MODELS = [
     const levelsCols = await page.locator('.model-catalog-row [data-col="levels"]').count();
     const ctxCells = await page.locator('.model-catalog-row [data-col="context"]').count();
     const costCells = await page.locator('.model-catalog-row [data-col="cost"]').count();
-    const subCellsDesktop = await page.locator('.model-catalog-sub').count();
+    const desktopCtxTexts = await page.evaluate(() =>
+      [...document.querySelectorAll('.model-catalog-row [data-col="context"]')].map((el) =>
+        (el.textContent ?? '').trim(),
+      ),
+    );
     const proRow = await page.locator('.model-catalog-row', { hasText: 'Stub Pro' }).first().textContent();
     const miniRow = await page.locator('.model-catalog-row', { hasText: 'Stub Mini' }).first().textContent();
     report(
@@ -585,7 +589,10 @@ const ALL_STUB_MODELS = [
         levelsCols === 0 &&
         ctxCells === 2 &&
         costCells === 2 &&
-        subCellsDesktop === 0 &&
+        desktopCtxTexts.length === 2 &&
+        desktopCtxTexts.every(
+          (t) => t.length > 0 && !t.includes('·') && !t.includes('out') && !t.includes('$'),
+        ) &&
         !!proRow &&
         proRow.includes('text + image') &&
         proRow.includes('1,049k') &&
@@ -598,7 +605,7 @@ const ALL_STUB_MODELS = [
         miniRow.includes('text') &&
         miniRow.includes('100k') &&
         !miniRow.includes('off'),
-      `headers=${JSON.stringify(headerLabels)} levelsCols=${levelsCols} ctx=${ctxCells} cost=${costCells} sub=${subCellsDesktop} pro=${proRow ? proRow.slice(0, 60) : '?'}`,
+      `headers=${JSON.stringify(headerLabels)} levelsCols=${levelsCols} ctx=${ctxCells} cost=${costCells} desktopCtx=${JSON.stringify(desktopCtxTexts)} pro=${proRow ? proRow.slice(0, 60) : '?'}`,
     );
 
     const aligns = await page.evaluate(() => {
@@ -664,6 +671,33 @@ const ALL_STUB_MODELS = [
         mobileCatalog.nameTrunc === true &&
         mobileCatalog.subTrunc === true,
       mobileCatalog ? JSON.stringify(mobileCatalog) : 'not found',
+    );
+
+    const mobileBadge = await page.evaluate(() => {
+      const badges = [...document.querySelectorAll('.model-catalog-row .model-catalog-badge')];
+      const visible = badges.filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.height > 0 && r.width > 0;
+      });
+      const el = visible[0];
+      const row = el ? el.closest('.model-catalog-row') : null;
+      return {
+        total: badges.length,
+        visible: visible.length,
+        text: el ? (el.textContent ?? '').trim() : '',
+        inNameCell: !!el?.closest('[data-col="name"]'),
+        rowText: row ? (row.textContent ?? '').trim().replace(/\s+/g, ' ') : '',
+      };
+    });
+    report(
+      'mobile: the default-model marker renders in the default row\u2019s title line (Stub Pro is the default after the refresh, Stub Mini is not)',
+      mobileBadge.total === 1 &&
+        mobileBadge.visible === 1 &&
+        mobileBadge.text === 'default' &&
+        mobileBadge.inNameCell &&
+        mobileBadge.rowText.includes('Stub Pro') &&
+        !mobileBadge.rowText.includes('Stub Mini'),
+      JSON.stringify(mobileBadge),
     );
 
     await page.locator('.model-catalog-row', { hasText: 'Stub Pro' }).first().click();

@@ -22,13 +22,20 @@ const STUB_LOG = '/tmp/auth-api-check-stub.log';
 const ENV_PROVIDER = 'anthropic';
 const ENV_VAR = 'ANTHROPIC_API_KEY';
 const ENV_KEY = 'k-authapi-env-anthropic';
-const FAKE_PROVIDER = 'fake-provider-id';
+const TEXT_PROMPT_PROVIDER = 'cloudflare-workers-ai';
+const UNKNOWN_PROVIDER = 'no-such-provider';
+const FIXTURE_CANDIDATES = ['groq', 'mistral', 'xai', 'deepseek', 'together', 'fireworks', 'cerebras'];
 const KEYS = {
   first: 'k-authapi-one',
   second: 'k-authapi-two',
   target: 'k-authapi-store',
   rotation: 'k-authapi-rotation',
   stub: 'k-authapi-stub',
+  rejected: 'k-authapi-rejected',
+};
+const PADDED_KEYS = {
+  first: `  ${KEYS.first}\n`,
+  second: `\t${KEYS.second}  `,
 };
 
 const SCRUBBED_PROVIDER_VARS = [
@@ -267,7 +274,7 @@ async function realPhase(procs) {
     const universeCounts = new Map();
     for (const m of baselineAll) universeCounts.set(m.provider, (universeCounts.get(m.provider) ?? 0) + 1);
     const unconfigured = [...universeCounts.entries()]
-      .filter(([id]) => !availableProviders.has(id) && id !== FAKE_PROVIDER)
+      .filter(([id]) => !availableProviders.has(id))
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     const target = unconfigured[0]?.[0];
     const targetCount = unconfigured[0]?.[1] ?? 0;
@@ -276,6 +283,17 @@ async function realPhase(procs) {
       unconfigured.length > 0 && !!target && targetCount > 0,
       `unconfiguredProviders=${unconfigured.length} top=${target}#${targetCount}`,
     );
+    const fixtureEntry =
+      unconfigured.find(([id]) => FIXTURE_CANDIDATES.includes(id) && id !== target) ??
+      unconfigured.find(([id]) => id !== target);
+    const fixture = fixtureEntry?.[0];
+    const fixtureCount = fixtureEntry?.[1] ?? 0;
+    report(
+      `store-mechanics fixture is a real unconfigured provider (${fixture}, ${fixtureCount} models), distinct from the most-models pick ${target} (write-through fallback removed)`,
+      !!fixture && fixture !== target && fixture !== ENV_PROVIDER,
+      `fixture=${fixture} target=${target}`,
+    );
+    if (!fixture) throw new Error('no real unconfigured provider available for the store-mechanics fixture');
     const unkeyedSample = baselineAll.filter((m) => !availableProviders.has(m.provider));
     report(
       'GET /api/models: unconfigured providers\u2019 models all carry hasAuth:false',
@@ -295,17 +313,17 @@ async function realPhase(procs) {
       `models/${ENV_PROVIDER}=${envModels.length}`,
     );
 
-    r = await requestJson(port, 'POST', '/api/auth', { provider: FAKE_PROVIDER, apiKey: KEYS.first });
+    r = await requestJson(port, 'POST', '/api/auth', { provider: fixture, apiKey: PADDED_KEYS.first });
     report(
-      `POST /api/auth {${FAKE_PROVIDER}, fake key} → 200 {ok:true, provider}`,
-      r.status === 200 && r.json?.ok === true && r.json?.provider === FAKE_PROVIDER,
+      `POST /api/auth {${fixture}, padded key} → 200 {ok:true, provider} (real SDK login path)`,
+      r.status === 200 && r.json?.ok === true && r.json?.provider === fixture,
       `status=${r.status} body=${r.raw.slice(0, 80)}`,
     );
 
     let content = authJsonOf(studioDir);
-    let expected = { [FAKE_PROVIDER]: { type: 'api_key', key: KEYS.first } };
+    let expected = { [fixture]: { type: 'api_key', key: KEYS.first } };
     report(
-      `auth.json contains exactly {"${FAKE_PROVIDER}":{"type":"api_key","key":"…"}} after the store round-trip`,
+      `auth.json contains exactly {"${fixture}":{"type":"api_key","key":"…"}} — the padded write stored the TRIMMED key`,
       content !== null && deepEqual(JSON.parse(content), expected),
       `exists=${content !== null}`,
     );
@@ -320,11 +338,11 @@ async function realPhase(procs) {
     );
 
     r = await requestJson(port, 'GET', '/api/auth');
-    const fakeEntry = (r.json?.providers ?? []).find((p) => p.id === FAKE_PROVIDER);
+    const fixtureKeyed = (r.json?.providers ?? []).find((p) => p.id === fixture);
     report(
-      `GET /api/auth lists ${FAKE_PROVIDER} with hasKey:true (store union joins the provider set)`,
-      r.status === 200 && fakeEntry?.hasKey === true,
-      `entry=${JSON.stringify(fakeEntry)}`,
+      `GET /api/auth lists ${fixture} with hasKey:true (store union joins the provider set)`,
+      r.status === 200 && fixtureKeyed?.hasKey === true,
+      `entry=${JSON.stringify(fixtureKeyed)}`,
     );
     report(
       'GET /api/auth contains zero key bytes anywhere in the response',
@@ -332,28 +350,64 @@ async function realPhase(procs) {
       `bytes=${r.raw.length}`,
     );
 
-    r = await requestJson(port, 'POST', '/api/auth', { provider: FAKE_PROVIDER, apiKey: KEYS.second });
+    r = await requestJson(port, 'POST', '/api/auth', { provider: fixture, apiKey: PADDED_KEYS.second });
     content = authJsonOf(studioDir);
-    expected = { [FAKE_PROVIDER]: { type: 'api_key', key: KEYS.second } };
+    expected = { [fixture]: { type: 'api_key', key: KEYS.second } };
     report(
-      're-POST with a different key → 200 and auth.json overwritten (modify semantics, no duplicate entry)',
+      're-POST with a different padded key → 200 and auth.json overwritten with the trimmed value (modify semantics, no duplicate entry)',
       r.status === 200 && content !== null && deepEqual(JSON.parse(content), expected),
       `status=${r.status}`,
     );
 
-    r = await requestJson(port, 'DELETE', `/api/auth/${FAKE_PROVIDER}`);
+    r = await requestJson(port, 'DELETE', `/api/auth/${fixture}`);
     content = authJsonOf(studioDir);
     report(
-      `DELETE /api/auth/${FAKE_PROVIDER} → 200 {ok:true} and the entry is removed (auth.json exactly {})`,
+      `DELETE /api/auth/${fixture} → 200 {ok:true} and the entry is removed (auth.json exactly {})`,
       r.status === 200 && r.json?.ok === true && content !== null && deepEqual(JSON.parse(content), {}),
       `status=${r.status} auth.json=${content}`,
     );
     r = await requestJson(port, 'GET', '/api/auth');
-    const goneEntry = (r.json?.providers ?? []).find((p) => p.id === FAKE_PROVIDER);
+    const goneEntry = (r.json?.providers ?? []).find((p) => p.id === fixture);
     report(
-      `GET /api/auth after DELETE: ${FAKE_PROVIDER} no longer keyed (absent from the known ∪ keyed set)`,
+      `GET /api/auth after DELETE: ${fixture} no longer keyed (absent from the known ∪ keyed set)`,
       r.status === 200 && goneEntry?.hasKey !== true,
       `entry=${JSON.stringify(goneEntry)}`,
+    );
+
+    r = await requestJson(port, 'POST', '/api/auth', {
+      provider: TEXT_PROMPT_PROVIDER,
+      apiKey: KEYS.rejected,
+    });
+    report(
+      `POST /api/auth {${TEXT_PROMPT_PROVIDER}} (its api_key login asks extra text fields) → 400 with the unsupported-fields message`,
+      r.status === 400 &&
+        typeof r.json?.error === 'string' &&
+        r.json.error.includes(
+          `provider ${TEXT_PROMPT_PROVIDER} requires additional login fields the web flow does not support`,
+        ) &&
+        r.json.error.includes('use pi-agent-studio tui to sign in'),
+      `status=${r.status} error=${r.json?.error}`,
+    );
+    content = authJsonOf(studioDir);
+    report(
+      `the rejected ${TEXT_PROMPT_PROVIDER} login stores nothing (auth.json still exactly {})`,
+      content !== null && deepEqual(JSON.parse(content), {}),
+      `auth.json=${content}`,
+    );
+
+    r = await requestJson(port, 'POST', '/api/auth', { provider: UNKNOWN_PROVIDER, apiKey: KEYS.rejected });
+    report(
+      `POST /api/auth {${UNKNOWN_PROVIDER}} → 400 'Unknown provider' (the SDK's loud path, no write-through)`,
+      r.status === 400 &&
+        typeof r.json?.error === 'string' &&
+        r.json.error.startsWith(`Unknown provider: ${UNKNOWN_PROVIDER}`),
+      `status=${r.status} error=${r.json?.error}`,
+    );
+    content = authJsonOf(studioDir);
+    report(
+      'the unknown-provider POST stores nothing (auth.json still exactly {})',
+      content !== null && deepEqual(JSON.parse(content), {}),
+      `auth.json=${content}`,
     );
 
     r = await requestJson(port, 'POST', '/api/auth', { provider: target, apiKey: KEYS.target });
@@ -577,7 +631,7 @@ async function stubPhase(procs) {
       `status=${r.status} error=${r.json?.error}`,
     );
 
-    r = await requestJson(port, 'POST', '/api/auth', { provider: FAKE_PROVIDER, apiKey: KEYS.stub });
+    r = await requestJson(port, 'POST', '/api/auth', { provider: 'stub-provider', apiKey: KEYS.stub });
     report(
       'stub POST /api/auth → 503 with the named reason (modelRuntime.login missing)',
       r.status === 503 &&
@@ -587,7 +641,7 @@ async function stubPhase(procs) {
       `status=${r.status} error=${r.json?.error}`,
     );
 
-    r = await requestJson(port, 'DELETE', `/api/auth/${FAKE_PROVIDER}`);
+    r = await requestJson(port, 'DELETE', '/api/auth/stub-provider');
     report(
       'stub DELETE /api/auth/:provider → 503 with the named reason (modelRuntime.logout missing)',
       r.status === 503 &&

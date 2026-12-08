@@ -220,13 +220,15 @@ function onRowClick(row: Record<string, unknown>) {
         </button>
       </template>
       <template #cell-name="{ row }">
-        <span class="model-catalog-name">{{ row.name }}</span>
+        <span class="model-catalog-name"
+          >{{ row.name }}<span v-if="isMobile && row.isDefault" class="model-catalog-badge">default</span></span
+        >
       </template>
       <template #cell-context="{ row }">
         <span class="model-catalog-ctxcell">{{ isMobile ? row.detail : row.context }}</span>
       </template>
       <template #cell-default="{ row }">
-        <span v-if="row.isDefault" class="model-catalog-badge">default</span>
+        <span v-if="row.isDefault && !isMobile" class="model-catalog-badge">default</span>
       </template>
       <template #empty="{ filtered }">
         {{ !catalog ? 'Loading models…' : filtered ? 'No models match the filter.' : 'No models available.' }}
@@ -318,6 +320,10 @@ function onRowClick(row: Record<string, unknown>) {
 
 .sf-root--mobile .model-catalog-count {
   display: none;
+}
+
+.sf-root--mobile .model-catalog-badge {
+  margin-left: 6px;
 }
 
 .sf-root--mobile .model-catalog-toggle,

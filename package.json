@@ -58,7 +58,8 @@
     "check:forum": "node scripts/check-forum.cjs",
     "check:forumui": "node scripts/check-forum-ui.cjs",
     "check:migrate": "node scripts/check-migrate.cjs",
-    "check:skills": "node scripts/check-skills.cjs"
+    "check:skills": "node scripts/check-skills.cjs",
+    "check:isolation": "node scripts/check-isolation.cjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.7.0",

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureMain, instanceForCwd, listInstances, loadInstance } from './lib/instances.mjs';
 import { cmdJobs } from './lib/jobs.mjs';
 import * as manage from './lib/manage.mjs';
+import { cmdMigrate } from './lib/migrate.mjs';
 import { cmdPeakHours } from './lib/peak-hours.mjs';
 import {
   CliError,
@@ -96,6 +97,19 @@ commands:
                                             tracked changes without --force; branch ref kept
                                             unless --branch)
   instance ls | show <id> | set <id> k=v | rm <id>
+  migrate-from-pi [--source <dir>] [--dry-run] [--yes]
+                            one-time copy migration of an old pi agent dir
+                            (default ~/.pi/agent) into the studio root
+                            (PI_STUDIO_DIR): profile files/dirs → config/agent/,
+                            sessions/ → states/sessions/, journal + session
+                            states → states/, forum store → states/forum/ when
+                            it lives under the source; copy-only: entries
+                            already present at the target are skipped (the
+                            journal is never overwritten) and nothing under
+                            the source is touched; env-injected keys are not
+                            migrated; --dry-run prints the manifest and exits
+                            0; without --yes the manifest is printed and exit
+                            1 asks for explicit consent
 
 options:
   -i, --instance <id>       select instance (default: detected from cwd, else main)
@@ -446,6 +460,15 @@ async function main() {
         return 0;
       }
       throw new CliError('usage: pi-agent-studio instance ls|show|set|rm', 2);
+    }
+    case 'migrate-from-pi': {
+      const { flags } = parseRest(args, ['source']);
+      await cmdMigrate(out, {
+        source: flags.source ?? null,
+        dryRun: !!flags['dry-run'],
+        yes: !!flags.yes,
+      });
+      return process.exitCode ?? 0;
     }
     default:
       process.stderr.write(`unknown command: ${command}\n\n${USAGE}\n`);

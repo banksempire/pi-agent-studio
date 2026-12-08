@@ -371,7 +371,7 @@ function clearExplicitDefault() {
         changed = true;
       }
     }
-    return changed ? `${JSON.stringify(s, null, 2)}\n` : undefined;
+    return changed ? JSON.stringify(s, null, 2) : undefined;
   });
 }
 

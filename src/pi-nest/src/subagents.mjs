@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { SlotGovernor } from './governor.mjs';
+import { layoutPaths } from './layout.mjs';
 import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 import { sdk, supportedThinkingLevels, textOf, typebox } from './sdk-bridge.mjs';
 import { sweepRunServices } from './teardown.mjs';
@@ -351,6 +352,7 @@ export function createSubagentManager({
     return sdk.createAgentSession({
       cwd,
       sessionManager: sm,
+      agentDir: layoutPaths().agentDir,
       resourceLoader: loader,
       modelRuntime: modelRuntime ?? parent?.modelRuntime,
       model: model ?? parent?.model ?? undefined,

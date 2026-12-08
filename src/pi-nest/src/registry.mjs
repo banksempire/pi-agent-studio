@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { layoutPaths } from './layout.mjs';
 import { extractText, hashId, messageId, newSessionPath, sdk, toDisplayMessage } from './sdk-bridge.mjs';
 import { createToolTelemetry } from './telemetry.mjs';
 
@@ -236,6 +237,7 @@ export class AgentRegistry extends EventEmitter {
       const sessionManager = new sdk.SessionManager(cwd, dir, agentId, true);
       const { session } = await sdk.createAgentSession({
         sessionManager,
+        agentDir: layoutPaths().agentDir,
         customTools: this.#customTools(agentId, capability ?? null),
       });
       if (model) {
@@ -260,6 +262,7 @@ export class AgentRegistry extends EventEmitter {
     }
     const { session } = await sdk.createAgentSession({
       sessionManager: sdk.SessionManager.open(agentId),
+      agentDir: layoutPaths().agentDir,
       customTools: this.#customTools(agentId),
     });
     return this.#register(agentId, session);

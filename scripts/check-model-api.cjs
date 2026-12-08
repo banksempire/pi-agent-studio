@@ -1035,9 +1035,10 @@ const STUB_MODELS = [
     const sdkSessions = path.join(RUN_ROOT, 'sdk-sessions');
     const sdkStates = path.join(RUN_ROOT, 'sdk-states.json');
     const agentHome = path.join(RUN_ROOT, 'agent-home');
+    const agentProfile = path.join(agentHome, 'config', 'agent');
     fs.mkdirSync(sdkSessions, { recursive: true });
-    fs.mkdirSync(agentHome, { recursive: true });
-    const settingsFile = path.join(agentHome, 'settings.json');
+    fs.mkdirSync(agentProfile, { recursive: true });
+    const settingsFile = path.join(agentProfile, 'settings.json');
     const sdkBackend = spawnStackProc(
       spawn,
       'check-model-api:stack',
@@ -1055,7 +1056,7 @@ const STUB_MODELS = [
           PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'sdk-studio.db'),
           PI_STUDIO_SPILL_PATH: path.join(RUN_ROOT, 'sdk-spill.json'),
           PI_SDK_DIR: path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk'),
-          PI_CODING_AGENT_DIR: agentHome,
+          PI_STUDIO_DIR: agentHome,
           STUB_STATE_DIR: path.join(RUN_ROOT, 'sdk-stub-state'),
         },
         stdio: [

@@ -83,6 +83,16 @@ async function credentialProviderIds(runtime) {
   }
 }
 
+export function allModelsOf(runtime, availableModels) {
+  if (typeof runtime.getModels !== 'function') return null;
+  const availableProviders = new Set((availableModels ?? []).map((m) => m.provider));
+  try {
+    return runtime.getModels().map((m) => serializeModel(m, availableProviders));
+  } catch {
+    return null;
+  }
+}
+
 async function fetchCatalog(cwd) {
   const sm = sdk.SessionManager.inMemory(cwd);
   const resourceOpts = await buildSessionResourceOptions(cwd);
@@ -96,6 +106,7 @@ async function fetchCatalog(cwd) {
     const keyedProviders = await credentialProviderIds(session.modelRuntime);
     return {
       models,
+      allModels: allModelsOf(session.modelRuntime, models),
       defaultModel: session.model,
       defaultLevel: session.thinkingLevel ?? null,
       keyedProviders,
@@ -112,6 +123,7 @@ function catalogEntryOf(data) {
     at: Date.now(),
     ...data,
     serialized: data.models.map((m) => serializeModel(m, data.keyedProviders)),
+    serializedAll: data.allModels ?? null,
     serializedDefault: serializeModel(data.defaultModel, data.keyedProviders),
   };
 }
@@ -290,6 +302,7 @@ export async function getModelsData(registry, file) {
     const cat = await catalogFor(NEW_CHAT_CWD);
     return {
       models: cat.serialized,
+      allModels: cat.serializedAll ?? cat.serialized.map((m) => ({ ...m, hasAuth: true })),
       ...defaultView(cat),
       current: null,
       currentThinkingLevel: cat.defaultLevel,
@@ -300,6 +313,7 @@ export async function getModelsData(registry, file) {
     const cat = await catalogFor(pending.cwd);
     return {
       models: cat.serialized,
+      allModels: cat.serializedAll ?? cat.serialized.map((m) => ({ ...m, hasAuth: true })),
       ...defaultView(cat),
       current: serializeModel(pending.model, cat.keyedProviders) ?? cat.serializedDefault,
       currentThinkingLevel: pending.thinkLevel ?? cat.defaultLevel,
@@ -310,6 +324,9 @@ export async function getModelsData(registry, file) {
   const keyedProviders = await credentialProviderIds(live.session.modelRuntime);
   return {
     models: models.map((m) => serializeModel(m, keyedProviders)),
+    allModels:
+      allModelsOf(live.session.modelRuntime, models) ??
+      models.map((m) => ({ ...serializeModel(m, keyedProviders), hasAuth: true })),
     default: null,
     current: serializeModel(live.session.model, keyedProviders),
     currentThinkingLevel: live.session.thinkingLevel ?? null,
@@ -335,8 +352,10 @@ export async function refreshCatalog() {
     }
     const errors = [...(result?.errors?.keys() ?? [])];
     const keyedProviders = await credentialProviderIds(session.modelRuntime);
+    const availableModels = session.modelRuntime.getAvailableSnapshot();
     const entry = catalogEntryOf({
-      models: session.modelRuntime.getAvailableSnapshot(),
+      models: availableModels,
+      allModels: allModelsOf(session.modelRuntime, availableModels),
       defaultModel: session.model,
       defaultLevel: session.thinkingLevel ?? null,
       keyedProviders,
@@ -346,6 +365,7 @@ export async function refreshCatalog() {
     return {
       errors,
       models: entry.serialized,
+      allModels: entry.serializedAll ?? entry.serialized.map((m) => ({ ...m, hasAuth: true })),
       ...defaultView(entry),
       current: null,
       currentThinkingLevel: entry.defaultLevel,
@@ -487,6 +507,7 @@ export async function setDefaultModel({ model, thinkLevel }) {
   return {
     errors: [],
     models: entry.serialized,
+    allModels: entry.serializedAll ?? entry.serialized.map((m) => ({ ...m, hasAuth: true })),
     ...defaultView(entry),
     current: null,
     currentThinkingLevel: entry.defaultLevel,

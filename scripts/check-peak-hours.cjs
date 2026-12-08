@@ -542,6 +542,7 @@ async function unitChecks({ report }) {
         contentType: 'application/json',
         body: JSON.stringify({
           models: STUB_MODELS,
+          allModels: STUB_MODELS.map((m) => ({ ...m, hasAuth: true })),
           default: STUB_MODELS[0],
           defaultSource: 'settings',
           defaultThinkingLevel: null,
@@ -1822,6 +1823,7 @@ async function unitChecks({ report }) {
         contentType: 'application/json',
         body: JSON.stringify({
           models: STUB_MODELS,
+          allModels: STUB_MODELS.map((m) => ({ ...m, hasAuth: true })),
           default: STUB_MODELS[0],
           defaultSource: 'settings',
           defaultThinkingLevel: null,

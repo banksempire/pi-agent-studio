@@ -25,11 +25,21 @@ export interface ModelInfo {
 
 export interface ModelCatalogView {
   models: ModelInfo[];
+  allModels: ModelInfo[];
   default: ModelInfo | null;
   defaultSource?: 'settings' | 'latest-chat' | 'fallback';
   defaultThinkingLevel?: string | null;
   current: ModelInfo | null;
   currentThinkingLevel: string | null;
+}
+
+export interface AuthProviderEntry {
+  id: string;
+  hasKey: boolean;
+}
+
+export interface AuthProvidersView {
+  providers: AuthProviderEntry[];
 }
 
 export const LEVEL_DESCRIPTIONS: Record<string, string> = {
@@ -109,6 +119,25 @@ export async function refreshModelCatalog(): Promise<ModelCatalogView & { errors
   globalCache.at = Date.now();
   sessionCache.clear();
   return normalized;
+}
+
+export async function loadAuthProviders(): Promise<AuthProviderEntry[]> {
+  const j = await api<AuthProvidersView>('/api/auth');
+  return j.providers ?? [];
+}
+
+export async function addProviderKey(provider: string, apiKey: string): Promise<void> {
+  await api<{ ok: boolean; provider?: string }>('/api/auth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider, apiKey }),
+  });
+}
+
+export async function removeProviderKey(provider: string): Promise<void> {
+  await api<{ ok: boolean }>(`/api/auth/${encodeURIComponent(provider)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function setDefaultModel(

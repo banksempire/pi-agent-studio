@@ -1783,6 +1783,7 @@ const server = createServer(async (req, res) => {
         if (!r.ok) return sendJson(res, 400, { error: r.error || 'Failed to load models' });
         sendJson(res, 200, {
           models: r.models ?? [],
+          allModels: r.allModels ?? [],
           default: r.default ?? null,
           defaultSource: r.defaultSource ?? 'fallback',
           defaultThinkingLevel: r.defaultThinkingLevel ?? null,
@@ -1806,6 +1807,7 @@ const server = createServer(async (req, res) => {
         applyModelCatalog(r.models);
         sendJson(res, 200, {
           models: r.models ?? [],
+          allModels: r.allModels ?? [],
           default: r.default ?? null,
           defaultSource: r.defaultSource ?? 'fallback',
           defaultThinkingLevel: r.defaultThinkingLevel ?? null,
@@ -1826,6 +1828,7 @@ const server = createServer(async (req, res) => {
         applyModelCatalog(r.models);
         sendJson(res, 200, {
           models: r.models ?? [],
+          allModels: r.allModels ?? [],
           default: r.default ?? null,
           defaultSource: r.defaultSource ?? 'fallback',
           defaultThinkingLevel: r.defaultThinkingLevel ?? null,

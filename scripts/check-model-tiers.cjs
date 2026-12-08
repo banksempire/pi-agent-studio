@@ -307,7 +307,7 @@ function deepEqual(a, b) {
       return false;
     };
 
-    const catalogBtn = (label) => page.locator(`.model-catalog-bar button:text-is("${label}")`).first();
+    const catalogBtn = (label) => page.locator(`.model-catalog button:text-is("${label}")`).first();
     const dialogBtn = (label) => page.locator('.sf-dialog-foot button', { hasText: label }).first();
     const dialogGone = () =>
       page
@@ -328,31 +328,34 @@ function deepEqual(a, b) {
     await page.waitForSelector('.model-catalog', { timeout: 20000 });
 
     const toolbar = await page.evaluate(() => {
-      const bar = document.querySelector('.model-catalog-bar');
+      const bar = document.querySelector('.model-catalog .sf-tbl-search');
       if (!bar) return null;
       const btns = [...bar.querySelectorAll('button')];
       const configs = btns.filter((b) => (b.textContent ?? '').trim() === 'Config');
+      const adds = btns.filter((b) => (b.textContent ?? '').trim() === 'Add');
       const refreshes = btns.filter((b) => (b.textContent ?? '').trim() === 'Refresh');
-      if (configs.length !== 1 || refreshes.length !== 1) {
-        return { present: false, configs: configs.length, refreshes: refreshes.length };
+      if (configs.length !== 1 || adds.length !== 1 || refreshes.length !== 1) {
+        return { present: false, configs: configs.length, adds: adds.length, refreshes: refreshes.length };
       }
       const config = configs[0];
+      const add = adds[0];
       const refresh = refreshes[0];
-      const order = btns.indexOf(config) < btns.indexOf(refresh);
+      const order = btns.indexOf(config) < btns.indexOf(add) && btns.indexOf(add) < btns.indexOf(refresh);
       const adjacent =
-        config.nextElementSibling === refresh || btns.indexOf(refresh) === btns.indexOf(config) + 1;
+        (add.nextElementSibling === refresh || btns.indexOf(refresh) === btns.indexOf(add) + 1) &&
+        (config.nextElementSibling === add || btns.indexOf(add) === btns.indexOf(config) + 1);
       const a = config.getBoundingClientRect();
       const b = refresh.getBoundingClientRect();
       const geometry = Math.abs(a.top - b.top) < 2 && a.right <= b.left + 0.5;
       return { present: true, order, adjacent, geometry };
     });
     report(
-      "catalog toolbar renders exactly one 'Config' and one 'Refresh' button",
+      "catalog toolbar renders exactly one 'Config', one 'Add' and one 'Refresh' button",
       !!toolbar && toolbar.present,
       JSON.stringify(toolbar),
     );
     report(
-      'Config button is the immediate LEFT sibling of Refresh (DOM order first, same row, no gap)',
+      'Config is the immediate LEFT sibling of Add and Add the immediate LEFT sibling of Refresh (DOM order first, same row, no gap)',
       !!toolbar && toolbar.present && toolbar.order && toolbar.adjacent && toolbar.geometry,
       JSON.stringify(toolbar),
     );
@@ -609,7 +612,7 @@ function deepEqual(a, b) {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForSelector('.model-catalog', { timeout: 10000 });
     const mobileToolbar = await page.evaluate(() => {
-      const bar = document.querySelector('.model-catalog-bar');
+      const bar = document.querySelector('.model-catalog .sf-tbl-search');
       const btns = [...(bar?.querySelectorAll('button') ?? [])];
       const config = btns.find((b) => (b.textContent ?? '').trim() === 'Config');
       const refresh = btns.find((b) => (b.textContent ?? '').trim() === 'Refresh');

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { layoutPaths } from '../../src/pi-nest/src/layout.mjs';
 
 export const PRODUCT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const SF_ROOT = path.join(path.dirname(PRODUCT_ROOT), 'StudioFramework');
@@ -33,9 +34,7 @@ export function stateRoot() {
 
 export function worktreesRoot() {
   if (process.env.PI_STUDIO_WORKTREES) return process.env.PI_STUDIO_WORKTREES;
-  const main = loadInstance('main');
-  const pairRoot = main?.pairRoot ?? path.dirname(PRODUCT_ROOT);
-  return path.join(pairRoot, '.branch');
+  return path.join(layoutPaths().statesDir, 'worktrees');
 }
 
 export function instancesDir() {
@@ -102,7 +101,7 @@ export function appendAudit(id, meta) {
 }
 
 export function defaultSessionsDir() {
-  return path.join(os.homedir(), '.pi', 'agent', 'sessions');
+  return layoutPaths().sessionsDir;
 }
 
 export function isMain(instance) {

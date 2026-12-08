@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { layoutPaths } from './layout.mjs';
 import { serializeModel } from './models.mjs';
 import { NEW_CHAT_CWD, SESSIONS_ROOT, sdk, sdkDir } from './sdk-bridge.mjs';
 
@@ -21,7 +22,10 @@ async function forkSession(registry, live, targetLeafId) {
   }
   const forkedPath = sm.createBranchedSession(targetLeafId);
   if (!forkedPath) throw new Error('Failed to create forked session');
-  const { session } = await sdk.createAgentSession({ sessionManager: sdk.SessionManager.open(forkedPath) });
+  const { session } = await sdk.createAgentSession({
+    sessionManager: sdk.SessionManager.open(forkedPath),
+    agentDir: layoutPaths().agentDir,
+  });
   registry.attach(forkedPath, session);
   return forkedPath;
 }

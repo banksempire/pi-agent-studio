@@ -1,6 +1,6 @@
 import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { layoutPaths } from './layout.mjs';
 import {
   NEW_CHAT_CWD,
   SESSIONS_ROOT,
@@ -66,7 +66,7 @@ function evictCatalogs() {
 
 async function fetchCatalog(cwd) {
   const sm = sdk.SessionManager.inMemory(cwd);
-  const { session } = await sdk.createAgentSession({ sessionManager: sm });
+  const { session } = await sdk.createAgentSession({ sessionManager: sm, agentDir: layoutPaths().agentDir });
   try {
     const models = await session.modelRuntime.getAvailable().catch(() => []);
     return {
@@ -281,7 +281,7 @@ export async function getModelsData(registry, file) {
 
 export async function refreshCatalog() {
   const sm = sdk.SessionManager.inMemory(NEW_CHAT_CWD);
-  const { session } = await sdk.createAgentSession({ sessionManager: sm });
+  const { session } = await sdk.createAgentSession({ sessionManager: sm, agentDir: layoutPaths().agentDir });
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);
@@ -355,7 +355,7 @@ function clearExplicitDefault() {
   const Mod = settingsManagerMod;
   const Storage = Mod?.FileSettingsStorage;
   if (!Storage) throw new Error('Settings unavailable');
-  const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.pi', 'agent');
+  const agentDir = process.env.PI_CODING_AGENT_DIR ?? layoutPaths().agentDir;
   const storage = new Storage(NEW_CHAT_CWD, agentDir);
   storage.withLock('global', (current) => {
     let s;

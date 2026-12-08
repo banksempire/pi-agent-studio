@@ -9,6 +9,7 @@ import { getHeapStatistics } from 'node:v8';
 import { createForumStore, ForumError, resolveForumDir } from '../../pi-nest/src/forum-store.mjs';
 import { SlotGovernor } from '../../pi-nest/src/governor.mjs';
 import { openJournal } from '../../pi-nest/src/journal.mjs';
+import { ensureLayout, layoutPaths } from '../../pi-nest/src/layout.mjs';
 import { createLocalClient } from '../../pi-nest/src/local-client.mjs';
 import { applyImplicitNewChatDefault } from '../../pi-nest/src/models.mjs';
 import { AgentRegistry, WATCHDOG_INTERVAL_MS } from '../../pi-nest/src/registry.mjs';
@@ -23,16 +24,14 @@ import { flagOrEnv } from './service-args.mjs';
 import { createSessionStates } from './session-states.mjs';
 import { createWorkspaceStore } from './workspaces.mjs';
 
+ensureLayout();
+
 const PORT = Number(flagOrEnv('port', 'PI_STUDIO_PORT', 7494));
 const HOST = flagOrEnv('host', 'PI_STUDIO_HOST', '127.0.0.1');
-const NEW_CHAT_CWD = flagOrEnv('cwd', 'PI_STUDIO_CWD', '/workspace/sf');
-const SESSIONS_ROOT = flagOrEnv(
-  'sessions',
-  'PI_STUDIO_SESSIONS',
-  path.join(os.homedir(), '.pi', 'agent', 'sessions'),
-);
+const NEW_CHAT_CWD = flagOrEnv('cwd', 'PI_STUDIO_CWD', os.homedir());
+const SESSIONS_ROOT = flagOrEnv('sessions', 'PI_STUDIO_SESSIONS', layoutPaths().sessionsDir);
 const DRAIN_MS = Number(process.env.PI_STUDIO_DRAIN_MS ?? 45_000);
-const STATE_FALLBACK_DIR = path.join(os.homedir(), '.pi', 'agent');
+const STATE_FALLBACK_DIR = layoutPaths().statesDir;
 const SPILL_PATH = flagOrEnv('spill', 'PI_STUDIO_SPILL_PATH', null);
 const DB_PATH =
   flagOrEnv('db', 'PI_STUDIO_DB_PATH', null) ??

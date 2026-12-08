@@ -4,10 +4,12 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { layoutPaths, setProfileEnv } from './layout.mjs';
 
-export let SESSIONS_ROOT =
-  process.env.PI_STUDIO_SESSIONS ?? path.join(os.homedir(), '.pi', 'agent', 'sessions');
-export let NEW_CHAT_CWD = process.env.PI_STUDIO_CWD ?? '/workspace/sf';
+setProfileEnv();
+
+export let SESSIONS_ROOT = process.env.PI_STUDIO_SESSIONS ?? layoutPaths().sessionsDir;
+export let NEW_CHAT_CWD = process.env.PI_STUDIO_CWD ?? os.homedir();
 
 export function configureSessionPaths({ sessionsRoot, newChatCwd } = {}) {
   if (sessionsRoot) SESSIONS_ROOT = sessionsRoot;

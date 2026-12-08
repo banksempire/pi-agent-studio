@@ -40,7 +40,10 @@ export class ForumError extends Error {}
 
 export function resolveForumDir(env = process.env) {
   const dir = env.PI_STUDIO_FORUM_DIR ?? env.FORUM_ROOT;
-  return typeof dir === 'string' && dir.trim() ? dir : null;
+  if (typeof dir === 'string' && dir.trim()) return dir;
+  return typeof env.PI_STUDIO_DIR === 'string' && env.PI_STUDIO_DIR.trim()
+    ? path.join(env.PI_STUDIO_DIR, 'states', 'forum')
+    : null;
 }
 
 let mutationTail = Promise.resolve();

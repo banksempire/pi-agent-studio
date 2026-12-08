@@ -1,12 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import path from 'node:path';
+import { layoutPaths } from '../../pi-nest/src/layout.mjs';
 
 const PERSIST_VERSION = 1;
 const PERSIST_DEBOUNCE_MS = 250;
 
 export function createSessionStates({
-  persistPath = path.join(homedir(), '.pi', 'agent', 'studio-session-states.json'),
+  persistPath = layoutPaths().sessionStatesPath,
   store = null,
   fileExists = existsSync,
   onSync = () => {},

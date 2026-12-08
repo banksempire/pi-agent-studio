@@ -318,6 +318,15 @@ function onRowClick(row: Record<string, unknown>) {
   min-width: 0;
 }
 
+.model-catalog-badge {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--sf-accent);
+  color: var(--sf-text-on-accent);
+  font-size: 14px;
+}
+
 .sf-root--mobile .model-catalog-count {
   display: none;
 }

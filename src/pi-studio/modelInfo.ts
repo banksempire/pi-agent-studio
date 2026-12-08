@@ -91,12 +91,13 @@ export async function loadModelCatalog(force = false): Promise<ModelCatalogView>
 export async function loadSessionModels(file: string, force = false): Promise<ModelCatalogView> {
   const hit = sessionCache.get(file);
   if (!force && hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.data;
-  const pending = sessionInflight.get(file);
-  if (pending) return pending;
+  const inFlight = sessionInflight.get(file);
+  if (!force && inFlight) return inFlight;
+  const gen = force ? ++globalCacheGen : globalCacheGen;
   const p = (async () => {
     const data = await api<ModelCatalogView>(`/api/models?file=${encodeURIComponent(file)}`);
     const entry = { at: Date.now(), data };
-    sessionCache.set(file, entry);
+    if (gen === globalCacheGen) sessionCache.set(file, entry);
     if (sessionCache.size > SESSION_CACHE_MAX) {
       let oldestKey: string | null = null;
       let oldestAt = Infinity;
@@ -110,11 +111,12 @@ export async function loadSessionModels(file: string, force = false): Promise<Mo
     }
     return data;
   })();
+  if (force) return p;
   sessionInflight.set(file, p);
   try {
     return await p;
   } finally {
-    sessionInflight.delete(file);
+    if (sessionInflight.get(file) === p) sessionInflight.delete(file);
   }
 }
 

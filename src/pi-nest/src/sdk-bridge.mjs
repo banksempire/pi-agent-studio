@@ -1,10 +1,9 @@
-import { execSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export let SESSIONS_ROOT =
   process.env.PI_STUDIO_SESSIONS ?? path.join(os.homedir(), '.pi', 'agent', 'sessions');
@@ -23,10 +22,18 @@ export function findSdkDir() {
 export function findRealSdkDir() {
   if (process.env.PI_REAL_SDK_DIR && existsSync(process.env.PI_REAL_SDK_DIR))
     return process.env.PI_REAL_SDK_DIR;
+  const resolved = resolveDepEntry();
+  if (!resolved) return null;
+  const root = path.dirname(path.dirname(resolved));
+  return existsSync(path.join(root, 'dist', 'index.js')) ? root : null;
+}
+
+function resolveDepEntry() {
   try {
-    const root = execSync('npm root -g', { encoding: 'utf8' }).trim();
-    const p = path.join(root, '@earendil-works', 'pi-coding-agent');
-    if (existsSync(path.join(p, 'dist', 'index.js'))) return p;
+    return createRequire(import.meta.url).resolve('@earendil-works/pi-coding-agent');
+  } catch {}
+  try {
+    return fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'));
   } catch {}
   return null;
 }

@@ -1,0 +1,652 @@
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const {
+  assertMemoryHeadroom,
+  installStackCleanup,
+  spawnStackProc,
+  sweepStaleStackProcesses,
+} = require('./lib/suite-stack.cjs');
+
+const PRODUCT_ROOT = path.join(__dirname, '..');
+const SERVER = path.join(PRODUCT_ROOT, 'src', 'pi-studio', 'server', 'index.mjs');
+const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
+const RUN_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-api-check-'));
+const STACK_STAMP = 'check-authapi:stack';
+const REAL_LOG = '/tmp/auth-api-check-real.log';
+const STUB_LOG = '/tmp/auth-api-check-stub.log';
+
+const ENV_PROVIDER = 'anthropic';
+const ENV_VAR = 'ANTHROPIC_API_KEY';
+const ENV_KEY = 'k-authapi-env-anthropic';
+const FAKE_PROVIDER = 'fake-provider-id';
+const KEYS = {
+  first: 'k-authapi-one',
+  second: 'k-authapi-two',
+  target: 'k-authapi-store',
+  rotation: 'k-authapi-rotation',
+  stub: 'k-authapi-stub',
+};
+
+const SCRUBBED_PROVIDER_VARS = [
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_OAUTH_TOKEN',
+  'OPENAI_API_KEY',
+  'GOOGLE_API_KEY',
+  'GEMINI_API_KEY',
+  'XAI_API_KEY',
+  'MISTRAL_API_KEY',
+  'GROQ_API_KEY',
+  'DEEPSEEK_API_KEY',
+  'OPENROUTER_API_KEY',
+  'AWS_PROFILE',
+  'AWS_ACCESS_KEY_ID',
+  'AWS_SECRET_ACCESS_KEY',
+  'GOOGLE_APPLICATION_CREDENTIALS',
+  'AZURE_API_KEY',
+  'COPILOT_GITHUB_TOKEN',
+];
+
+for (const key of Object.keys(process.env)) {
+  if (
+    key.startsWith('PI_STUDIO_') ||
+    key.startsWith('PI_CODING_AGENT_') ||
+    key.startsWith('STUB_') ||
+    key === 'PI_SDK_DIR' ||
+    key === 'PI_REAL_SDK_DIR' ||
+    key === 'NEW_CHAT_CWD'
+  ) {
+    delete process.env[key];
+  }
+}
+for (const key of SCRUBBED_PROVIDER_VARS) delete process.env[key];
+
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+const capturedBodies = [];
+let failures = 0;
+let assertions = 0;
+
+function report(name, ok, extra = '') {
+  assertions += 1;
+  console.log(`${ok ? '  ✓' : '  ✗ FAIL'} ${name}${extra ? ` — ${extra}` : ''}`);
+  if (!ok) failures += 1;
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+  });
+}
+
+function requestJson(port, method, p, body) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : JSON.stringify(body);
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        method,
+        path: p,
+        headers: data ? { 'content-type': 'application/json' } : {},
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (c) => (raw += c));
+        res.on('end', () => {
+          capturedBodies.push(raw);
+          let json = null;
+          try {
+            json = JSON.parse(raw);
+          } catch {}
+          resolve({ status: res.statusCode, json, raw });
+        });
+      },
+    );
+    req.on('error', reject);
+    req.setTimeout(90000, () => req.destroy(new Error('request timeout')));
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+async function waitHealth(port, label) {
+  for (let i = 0; i < 120; i++) {
+    try {
+      const r = await requestJson(port, 'GET', '/api/health');
+      if (r.status === 200 && r.json?.ok === true) return r;
+    } catch {}
+    await delay(250);
+  }
+  throw new Error(`${label} did not come up`);
+}
+
+function deepEqual(a, b) {
+  if (a === b) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, i) => deepEqual(v, b[i]));
+  }
+  if (typeof a === 'object') {
+    const ka = Object.keys(a).sort();
+    const kb = Object.keys(b).sort();
+    return ka.length === kb.length && ka.every((k) => k in b && deepEqual(a[k], b[k]));
+  }
+  return false;
+}
+
+function authJsonOf(studioDir) {
+  const p = path.join(studioDir, 'config', 'agent', 'auth.json');
+  return fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : null;
+}
+
+function authJsonMode(studioDir) {
+  return fs.statSync(path.join(studioDir, 'config', 'agent', 'auth.json')).mode & 0o777;
+}
+
+function walkFiles(dir) {
+  const out = [];
+  const walk = (d) => {
+    for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+      const full = path.join(d, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else out.push(full);
+    }
+  };
+  if (fs.existsSync(dir)) walk(dir);
+  return out;
+}
+
+const modelKey = (m) => `${m.provider}/${m.id}`;
+
+function bootBackend({ port, studioDir, home, logPath, extraEnv = {} }) {
+  return spawnStackProc(spawn, STACK_STAMP, 'node', [SERVER, '--port', String(port)], {
+    cwd: PRODUCT_ROOT,
+    env: {
+      ...process.env,
+      PI_STUDIO_DIR: studioDir,
+      HOME: home,
+      ...extraEnv,
+    },
+    stdio: ['ignore', fs.openSync(logPath, 'w'), fs.openSync(logPath, 'w')],
+  });
+}
+
+async function stopStack(child) {
+  if (!child || child.exitCode !== null) return;
+  child.kill('SIGTERM');
+  for (let i = 0; i < 30; i++) {
+    await delay(200);
+    if (child.exitCode !== null) return;
+  }
+  try {
+    child.kill(9);
+  } catch {}
+  await delay(300);
+}
+
+function assertCatalogInvariants(allModels, models, label) {
+  const shaped =
+    Array.isArray(models) &&
+    Array.isArray(allModels) &&
+    [...models, ...allModels].every(
+      (m) => typeof m?.id === 'string' && typeof m?.provider === 'string' && typeof m?.hasAuth === 'boolean',
+    );
+  report(
+    `${label}: both models and allModels are arrays and every entry carries {id, provider, hasAuth:boolean}`,
+    shaped,
+    `models=${models.length} allModels=${allModels.length}`,
+  );
+  const modelKeys = new Set(models.map(modelKey));
+  const allKeys = new Set(allModels.map(modelKey));
+  const missing = [...modelKeys].filter((k) => !allKeys.has(k));
+  report(
+    `${label}: allModels ⊇ models (every available provider/id appears in the universe)`,
+    models.length > 0 && missing.length === 0,
+    `models=${models.length} allModels=${allModels.length} missing=${missing.length}`,
+  );
+  const filtered = allModels.filter((m) => m.hasAuth);
+  const filteredKeys = new Set(filtered.map(modelKey));
+  const equivalent =
+    filtered.length === models.length &&
+    filteredKeys.size === modelKeys.size &&
+    [...modelKeys].every((k) => filteredKeys.has(k));
+  report(
+    `${label}: default-view equivalence — allModels.filter(hasAuth) ≡ models (same count, same provider/id set)`,
+    equivalent,
+    `filtered=${filtered.length} models=${models.length}`,
+  );
+}
+
+async function realPhase(procs) {
+  const studioDir = path.join(RUN_ROOT, 'studio-root-real');
+  const home = path.join(RUN_ROOT, 'home-real');
+  fs.mkdirSync(home, { recursive: true });
+  const port = await freePort();
+  const child = bootBackend({
+    port,
+    studioDir,
+    home,
+    logPath: REAL_LOG,
+    extraEnv: { [ENV_VAR]: ENV_KEY },
+  });
+  procs.push(child);
+  try {
+    await waitHealth(port, 'real-dep backend');
+    report(
+      'real-dep boot: server up on a free port (pinned SDK, PI_SDK_DIR unset, unique temp PI_STUDIO_DIR, fake env key)',
+      true,
+      `port=${port} pid=${child.pid} root=${studioDir}`,
+    );
+
+    let r = await requestJson(port, 'GET', '/api/auth');
+    const fresh = r.json?.providers ?? [];
+    report(
+      'GET /api/auth (fresh root): 200 with {id, hasKey} entries, zero store keys on a fresh profile',
+      r.status === 200 &&
+        fresh.length > 0 &&
+        fresh.every((p) => typeof p.id === 'string' && typeof p.hasKey === 'boolean') &&
+        fresh.every((p) => p.hasKey === false),
+      `status=${r.status} providers=${fresh.length}`,
+    );
+
+    r = await requestJson(port, 'GET', '/api/models');
+    const baselineModels = r.json?.models ?? [];
+    const baselineAll = r.json?.allModels ?? [];
+    assertCatalogInvariants(baselineAll, baselineModels, 'GET /api/models (env-keyed only)');
+
+    const availableProviders = new Set(baselineModels.map((m) => m.provider));
+    const universeCounts = new Map();
+    for (const m of baselineAll) universeCounts.set(m.provider, (universeCounts.get(m.provider) ?? 0) + 1);
+    const unconfigured = [...universeCounts.entries()]
+      .filter(([id]) => !availableProviders.has(id) && id !== FAKE_PROVIDER)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const target = unconfigured[0]?.[0];
+    const targetCount = unconfigured[0]?.[1] ?? 0;
+    report(
+      `GET /api/models: unconfigured providers sit in allModels with hasAuth:false (${target} has the most models: ${targetCount})`,
+      unconfigured.length > 0 && !!target && targetCount > 0,
+      `unconfiguredProviders=${unconfigured.length} top=${target}#${targetCount}`,
+    );
+    const unkeyedSample = baselineAll.filter((m) => !availableProviders.has(m.provider));
+    report(
+      'GET /api/models: unconfigured providers\u2019 models all carry hasAuth:false',
+      unkeyedSample.length > 0 && unkeyedSample.every((m) => m.hasAuth === false),
+      `unconfiguredModels=${unkeyedSample.length}`,
+    );
+    const envModels = baselineModels.filter((m) => m.provider === ENV_PROVIDER);
+    const envAll = baselineAll.filter((m) => m.provider === ENV_PROVIDER);
+    report(
+      `GET /api/models: env-keyed ${ENV_PROVIDER} (fake ${ENV_VAR}) is usable — its models are in models and allModels with hasAuth:true`,
+      envModels.length > 0 && envAll.length === envModels.length && envAll.every((m) => m.hasAuth === true),
+      `models/${ENV_PROVIDER}=${envModels.length}`,
+    );
+    report(
+      `models keeps store-keyed-only hasAuth semantics: with zero store keys even the env-keyed ${ENV_PROVIDER} entries carry hasAuth:false (the usable flag lives on allModels)`,
+      envModels.every((m) => m.hasAuth === false),
+      `models/${ENV_PROVIDER}=${envModels.length}`,
+    );
+
+    r = await requestJson(port, 'POST', '/api/auth', { provider: FAKE_PROVIDER, apiKey: KEYS.first });
+    report(
+      `POST /api/auth {${FAKE_PROVIDER}, fake key} → 200 {ok:true, provider}`,
+      r.status === 200 && r.json?.ok === true && r.json?.provider === FAKE_PROVIDER,
+      `status=${r.status} body=${r.raw.slice(0, 80)}`,
+    );
+
+    let content = authJsonOf(studioDir);
+    let expected = { [FAKE_PROVIDER]: { type: 'api_key', key: KEYS.first } };
+    report(
+      `auth.json contains exactly {"${FAKE_PROVIDER}":{"type":"api_key","key":"…"}} after the store round-trip`,
+      content !== null && deepEqual(JSON.parse(content), expected),
+      `exists=${content !== null}`,
+    );
+    report(
+      'auth.json is 2-space JSON',
+      content !== null && content === JSON.stringify(JSON.parse(content), null, 2),
+    );
+    report(
+      'auth.json mode is 0600',
+      content !== null && authJsonMode(studioDir) === 0o600,
+      `mode=${authJsonMode(studioDir).toString(8)}`,
+    );
+
+    r = await requestJson(port, 'GET', '/api/auth');
+    const fakeEntry = (r.json?.providers ?? []).find((p) => p.id === FAKE_PROVIDER);
+    report(
+      `GET /api/auth lists ${FAKE_PROVIDER} with hasKey:true (store union joins the provider set)`,
+      r.status === 200 && fakeEntry?.hasKey === true,
+      `entry=${JSON.stringify(fakeEntry)}`,
+    );
+    report(
+      'GET /api/auth contains zero key bytes anywhere in the response',
+      r.status === 200 && !r.raw.includes(KEYS.first),
+      `bytes=${r.raw.length}`,
+    );
+
+    r = await requestJson(port, 'POST', '/api/auth', { provider: FAKE_PROVIDER, apiKey: KEYS.second });
+    content = authJsonOf(studioDir);
+    expected = { [FAKE_PROVIDER]: { type: 'api_key', key: KEYS.second } };
+    report(
+      're-POST with a different key → 200 and auth.json overwritten (modify semantics, no duplicate entry)',
+      r.status === 200 && content !== null && deepEqual(JSON.parse(content), expected),
+      `status=${r.status}`,
+    );
+
+    r = await requestJson(port, 'DELETE', `/api/auth/${FAKE_PROVIDER}`);
+    content = authJsonOf(studioDir);
+    report(
+      `DELETE /api/auth/${FAKE_PROVIDER} → 200 {ok:true} and the entry is removed (auth.json exactly {})`,
+      r.status === 200 && r.json?.ok === true && content !== null && deepEqual(JSON.parse(content), {}),
+      `status=${r.status} auth.json=${content}`,
+    );
+    r = await requestJson(port, 'GET', '/api/auth');
+    const goneEntry = (r.json?.providers ?? []).find((p) => p.id === FAKE_PROVIDER);
+    report(
+      `GET /api/auth after DELETE: ${FAKE_PROVIDER} no longer keyed (absent from the known ∪ keyed set)`,
+      r.status === 200 && goneEntry?.hasKey !== true,
+      `entry=${JSON.stringify(goneEntry)}`,
+    );
+
+    r = await requestJson(port, 'POST', '/api/auth', { provider: target, apiKey: KEYS.target });
+    report(
+      `POST /api/auth {${target}} (real catalog provider, real login path) → 200 {ok:true, provider}`,
+      r.status === 200 && r.json?.ok === true && r.json?.provider === target,
+      `status=${r.status} body=${r.raw.slice(0, 80)}`,
+    );
+    content = authJsonOf(studioDir);
+    expected = { [target]: { type: 'api_key', key: KEYS.target } };
+    report(
+      `auth.json contains exactly {"${target}":{"type":"api_key","key":"…"}} (2-space JSON preserved on the real login path)`,
+      content !== null &&
+        deepEqual(JSON.parse(content), expected) &&
+        content === JSON.stringify(JSON.parse(content), null, 2) &&
+        authJsonMode(studioDir) === 0o600,
+      `exists=${content !== null}`,
+    );
+
+    r = await requestJson(port, 'GET', '/api/auth');
+    const targetEntry = (r.json?.providers ?? []).find((p) => p.id === target);
+    const envAfterKey = (r.json?.providers ?? []).find((p) => p.id === ENV_PROVIDER);
+    report(
+      `GET /api/auth: store-keyed ${target} hasKey:true while env-keyed ${ENV_PROVIDER} still hasKey:false`,
+      r.status === 200 && targetEntry?.hasKey === true && envAfterKey?.hasKey === false,
+      `target=${JSON.stringify(targetEntry)} env=${JSON.stringify(envAfterKey)}`,
+    );
+
+    r = await requestJson(port, 'GET', '/api/models');
+    const keyedModels = r.json?.models ?? [];
+    const keyedAll = r.json?.allModels ?? [];
+    assertCatalogInvariants(keyedAll, keyedModels, 'GET /api/models (env-keyed + store-keyed)');
+    const keyedTargetInModels = keyedModels.filter((m) => m.provider === target);
+    const keyedTargetInAll = keyedAll.filter((m) => m.provider === target);
+    report(
+      `store-keying ${target} surfaces its models: they appear in models with hasAuth:true and flip hasAuth in allModels`,
+      keyedTargetInModels.length > 0 &&
+        keyedTargetInAll.length === targetCount &&
+        keyedTargetInAll.every((m) => m.hasAuth === true),
+      `models/${target}=${keyedTargetInModels.length} allModels/${target}=${keyedTargetInAll.length}`,
+    );
+    report(
+      'keying one provider leaves the universe size unchanged (allModels is the full model set, not the available set)',
+      keyedAll.length === baselineAll.length && keyedModels.length > baselineModels.length,
+      `allModels=${keyedAll.length} (pre ${baselineAll.length}) models=${keyedModels.length} (pre ${baselineModels.length})`,
+    );
+    report(
+      `in models, store-keyed ${target} entries carry hasAuth:true while env-keyed ${ENV_PROVIDER} entries stay hasAuth:false (store-keyed-only semantics unchanged)`,
+      keyedModels.filter((m) => m.provider === target).every((m) => m.hasAuth === true) &&
+        keyedModels.filter((m) => m.provider === ENV_PROVIDER).every((m) => m.hasAuth === false),
+      `target=${keyedModels.filter((m) => m.provider === target).length} env=${keyedModels.filter((m) => m.provider === ENV_PROVIDER).length}`,
+    );
+
+    r = await requestJson(port, 'DELETE', `/api/auth/${target}`);
+    report(
+      `DELETE /api/auth/${target} → 200 {ok:true}`,
+      r.status === 200 && r.json?.ok === true,
+      `status=${r.status}`,
+    );
+    r = await requestJson(port, 'GET', '/api/models');
+    const hiddenModels = r.json?.models ?? [];
+    const hiddenAll = r.json?.allModels ?? [];
+    assertCatalogInvariants(hiddenAll, hiddenModels, 'GET /api/models (after DELETE-driven reload)');
+    report(
+      `the DELETE-driven catalog reload auto-hides ${target}: its models are gone from models`,
+      hiddenModels.length === baselineModels.length && !hiddenModels.some((m) => m.provider === target),
+      `models=${hiddenModels.length} (pre-key ${baselineModels.length}) targetModels=${hiddenModels.filter((m) => m.provider === target).length}`,
+    );
+    const hiddenTargetInAll = hiddenAll.filter((m) => m.provider === target);
+    report(
+      `auto-hidden ${target} stays in the allModels universe with hasAuth:false (the toggle data survives)`,
+      hiddenTargetInAll.length === targetCount && hiddenTargetInAll.every((m) => m.hasAuth === false),
+      `allModels/${target}=${hiddenTargetInAll.length}`,
+    );
+    report(
+      'with no store keys again, every models entry carries hasAuth:false (models hasAuth semantics unchanged by the reload)',
+      hiddenModels.every((m) => m.hasAuth === false),
+      `models=${hiddenModels.length}`,
+    );
+    content = authJsonOf(studioDir);
+    report(
+      'auth.json back to exactly {} after the store-keyed DELETE',
+      content !== null && deepEqual(JSON.parse(content), {}),
+      `auth.json=${content}`,
+    );
+
+    r = await requestJson(port, 'POST', '/api/auth', { provider: ENV_PROVIDER, apiKey: KEYS.rotation });
+    report(
+      `POST /api/auth {${ENV_PROVIDER}} (store key over the ambient env key — rotation) → 200`,
+      r.status === 200 && r.json?.ok === true,
+      `status=${r.status}`,
+    );
+    r = await requestJson(port, 'GET', '/api/models');
+    const rotatedModels = r.json?.models ?? [];
+    report(
+      `rotation keeps ${ENV_PROVIDER} usable: models count and provider presence unchanged`,
+      rotatedModels.length === baselineModels.length &&
+        rotatedModels.some((m) => m.provider === ENV_PROVIDER),
+      `models=${rotatedModels.length} (pre ${baselineModels.length})`,
+    );
+    r = await requestJson(port, 'GET', '/api/auth');
+    const rotatedEntry = (r.json?.providers ?? []).find((p) => p.id === ENV_PROVIDER);
+    report(
+      `GET /api/auth: rotated ${ENV_PROVIDER} now hasKey:true (store-keyed)`,
+      r.status === 200 && rotatedEntry?.hasKey === true,
+      `entry=${JSON.stringify(rotatedEntry)}`,
+    );
+    r = await requestJson(port, 'DELETE', `/api/auth/${ENV_PROVIDER}`);
+    r = await requestJson(port, 'GET', '/api/models');
+    const deRotated = r.json?.models ?? [];
+    report(
+      `after logout the env key keeps ${ENV_PROVIDER} usable (hasAuth derives from the available set, not the store)`,
+      r.status === 200 &&
+        deRotated.length === baselineModels.length &&
+        deRotated.some((m) => m.provider === ENV_PROVIDER),
+      `models=${deRotated.length}`,
+    );
+    r = await requestJson(port, 'GET', '/api/auth');
+    const deRotatedEntry = (r.json?.providers ?? []).find((p) => p.id === ENV_PROVIDER);
+    report(
+      `GET /api/auth: ${ENV_PROVIDER} back to hasKey:false after logout (store entry removed, ambient env credential untouched)`,
+      r.status === 200 && deRotatedEntry?.hasKey === false,
+      `entry=${JSON.stringify(deRotatedEntry)}`,
+    );
+    content = authJsonOf(studioDir);
+    report(
+      'auth.json exactly {} after every logout (no key material left on disk)',
+      content !== null && deepEqual(JSON.parse(content), {}),
+      `auth.json=${content}`,
+    );
+
+    const badBodies = [
+      { label: 'empty provider', body: { provider: '', apiKey: KEYS.first } },
+      { label: 'missing apiKey', body: { provider: 'x' } },
+      { label: 'blank apiKey', body: { provider: 'x', apiKey: '   ' } },
+      { label: 'empty body', body: {} },
+    ];
+    let validationsOk = true;
+    const statuses = [];
+    for (const bad of badBodies) {
+      const res = await requestJson(port, 'POST', '/api/auth', bad.body);
+      statuses.push(res.status);
+      if (res.status !== 400) validationsOk = false;
+    }
+    const delRes = await requestJson(port, 'DELETE', '/api/auth/');
+    report(
+      'validation: POST with empty provider / missing apiKey / blank apiKey / empty body → 400, DELETE with empty provider → 400',
+      validationsOk && delRes.status === 400,
+      `posts=${statuses.join(',')} delete=${delRes.status}`,
+    );
+    content = authJsonOf(studioDir);
+    report(
+      'rejected writes never touch auth.json (still exactly {})',
+      content !== null && deepEqual(JSON.parse(content), {}),
+      `auth.json=${content}`,
+    );
+
+    r = await requestJson(port, 'POST', '/api/models/refresh');
+    const refreshedModels = r.json?.models ?? [];
+    const refreshedAll = r.json?.allModels ?? [];
+    report(
+      'POST /api/models/refresh → 200 and carries allModels ⊇ models (additive field on every catalog shape)',
+      r.status === 200 &&
+        Array.isArray(refreshedAll) &&
+        refreshedModels.every((m) => refreshedAll.some((a) => modelKey(a) === modelKey(m))),
+      `status=${r.status} models=${refreshedModels.length} allModels=${refreshedAll.length}`,
+    );
+    r = await requestJson(port, 'GET', '/api/models?file=');
+    report(
+      'GET /api/models?file= (empty file query) carries allModels as well',
+      r.status === 200 &&
+        Array.isArray(r.json?.allModels) &&
+        (r.json?.allModels ?? []).length === refreshedAll.length,
+      `allModels=${(r.json?.allModels ?? []).length}`,
+    );
+
+    const leaked = capturedBodies.filter((b) => ALL_KEY_STRINGS.some((k) => b.includes(k)));
+    report(
+      'zero key bytes in any HTTP response body across the whole real-dep phase (every captured response scanned)',
+      leaked.length === 0,
+      `responses=${capturedBodies.length} leaks=${leaked.length}`,
+    );
+  } catch (e) {
+    report('real-dep phase completed without crashing', false, e?.message ?? String(e));
+  } finally {
+    await stopStack(child);
+  }
+}
+
+const ALL_KEY_STRINGS = [ENV_KEY, ...Object.values(KEYS)];
+
+async function stubPhase(procs) {
+  const studioDir = path.join(RUN_ROOT, 'studio-root-stub');
+  const home = path.join(RUN_ROOT, 'home-stub');
+  const stubState = path.join(RUN_ROOT, 'stub-state');
+  fs.mkdirSync(home, { recursive: true });
+  const port = await freePort();
+  const child = bootBackend({
+    port,
+    studioDir,
+    home,
+    logPath: STUB_LOG,
+    extraEnv: { PI_SDK_DIR: STUB_SDK, STUB_STATE_DIR: stubState },
+  });
+  procs.push(child);
+  try {
+    await waitHealth(port, 'stub-SDK backend');
+    report(
+      'stub-SDK boot: server up with PI_SDK_DIR=scripts/lib/stub-sdk and a unique temp PI_STUDIO_DIR',
+      true,
+      `port=${port} pid=${child.pid} root=${studioDir}`,
+    );
+
+    let r = await requestJson(port, 'GET', '/api/auth');
+    report(
+      'stub GET /api/auth → 503 with the named reason (modelRuntime.listCredentials missing)',
+      r.status === 503 &&
+        typeof r.json?.error === 'string' &&
+        r.json.error.startsWith('SDK auth surface unavailable:') &&
+        r.json.error.includes('listCredentials'),
+      `status=${r.status} error=${r.json?.error}`,
+    );
+
+    r = await requestJson(port, 'POST', '/api/auth', { provider: FAKE_PROVIDER, apiKey: KEYS.stub });
+    report(
+      'stub POST /api/auth → 503 with the named reason (modelRuntime.login missing)',
+      r.status === 503 &&
+        typeof r.json?.error === 'string' &&
+        r.json.error.startsWith('SDK auth surface unavailable:') &&
+        r.json.error.includes('login'),
+      `status=${r.status} error=${r.json?.error}`,
+    );
+
+    r = await requestJson(port, 'DELETE', `/api/auth/${FAKE_PROVIDER}`);
+    report(
+      'stub DELETE /api/auth/:provider → 503 with the named reason (modelRuntime.logout missing)',
+      r.status === 503 &&
+        typeof r.json?.error === 'string' &&
+        r.json.error.startsWith('SDK auth surface unavailable:') &&
+        r.json.error.includes('logout'),
+      `status=${r.status} error=${r.json?.error}`,
+    );
+
+    r = await requestJson(port, 'POST', '/api/auth', { provider: '' });
+    report(
+      'stub mode still validates first: POST with missing fields → 400 (not the 503)',
+      r.status === 400 && typeof r.json?.error === 'string',
+      `status=${r.status}`,
+    );
+
+    const stubAuthFiles = walkFiles(studioDir).filter((f) => path.basename(f) === 'auth.json');
+    const onDisk = walkFiles(RUN_ROOT).filter((f) => {
+      try {
+        return fs.readFileSync(f, 'utf-8').includes(KEYS.stub);
+      } catch {
+        return false;
+      }
+    });
+    const inResponses = capturedBodies.filter((b) => b.includes(KEYS.stub)).length;
+    report(
+      'stub mode wrote nothing: no auth.json anywhere under the stub studio root, zero stub-key bytes on disk or in responses',
+      stubAuthFiles.length === 0 && onDisk.length === 0 && inResponses === 0,
+      `authJsonFiles=${stubAuthFiles.length} diskLeaks=${onDisk.length} responseLeaks=${inResponses}`,
+    );
+  } catch (e) {
+    report('stub phase completed without crashing', false, e?.message ?? String(e));
+  } finally {
+    await stopStack(child);
+  }
+}
+
+async function main() {
+  assertMemoryHeadroom({ label: 'check-authapi' });
+  sweepStaleStackProcesses(STACK_STAMP, { label: 'check-authapi' });
+  const procs = [];
+  const browserRef = { current: null };
+  installStackCleanup({ procs, stamp: STACK_STAMP, browserRef, label: 'check-authapi' });
+  console.log(`check:authapi — temp root ${RUN_ROOT}`);
+  await realPhase(procs);
+  await stubPhase(procs);
+  try {
+    fs.rmSync(RUN_ROOT, { recursive: true, force: true });
+  } catch {}
+  const verdict = failures === 0 ? 'ALL PASS' : `${failures} FAILURE(S)`;
+  console.log(`check:authapi: ${verdict} (${assertions} assertions)`);
+  return failures === 0 ? 0 : 1;
+}
+
+(async () => {
+  try {
+    process.exit(await main());
+  } catch (e) {
+    console.error('check-auth-api crashed:', e);
+    process.exit(1);
+  }
+})();

@@ -3,6 +3,7 @@ import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { layoutPaths } from './layout.mjs';
 import { extractText, hashId, messageId, newSessionPath, sdk, toDisplayMessage } from './sdk-bridge.mjs';
+import { buildSessionResourceOptions } from './skills-injection.mjs';
 import { createToolTelemetry } from './telemetry.mjs';
 
 export const STALE_RUN_MS = Number(process.env.PI_NEST_STALE_RUN_MS ?? 20 * 60 * 1000);
@@ -235,9 +236,11 @@ export class AgentRegistry extends EventEmitter {
       const { cwd, dir, model, thinkLevel, capability } = this.#pending.get(agentId);
       this.#pending.delete(agentId);
       const sessionManager = new sdk.SessionManager(cwd, dir, agentId, true);
+      const resourceOpts = await buildSessionResourceOptions(cwd);
       const { session } = await sdk.createAgentSession({
         sessionManager,
         agentDir: layoutPaths().agentDir,
+        ...resourceOpts,
         customTools: this.#customTools(agentId, capability ?? null),
       });
       if (model) {
@@ -260,9 +263,12 @@ export class AgentRegistry extends EventEmitter {
       this.#journal?.clearSessionPrefs(agentId);
       return this.#register(agentId, session);
     }
+    const sessionManager = sdk.SessionManager.open(agentId);
+    const resourceOpts = await buildSessionResourceOptions(sessionManager.getCwd());
     const { session } = await sdk.createAgentSession({
-      sessionManager: sdk.SessionManager.open(agentId),
+      sessionManager,
       agentDir: layoutPaths().agentDir,
+      ...resourceOpts,
       customTools: this.#customTools(agentId),
     });
     return this.#register(agentId, session);

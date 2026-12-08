@@ -56,7 +56,8 @@
     "check:sessions-read-all": "node scripts/check-sessions-read-all.cjs",
     "check:transcript-race": "node scripts/check-transcript-race.cjs",
     "check:forum": "node scripts/check-forum.cjs",
-    "check:forumui": "node scripts/check-forum-ui.cjs"
+    "check:forumui": "node scripts/check-forum-ui.cjs",
+    "check:skills": "node scripts/check-skills.cjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.7.0",

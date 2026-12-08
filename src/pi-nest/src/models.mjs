@@ -9,6 +9,7 @@ import {
   settingsSdk,
   supportedThinkingLevels,
 } from './sdk-bridge.mjs';
+import { buildSessionResourceOptions } from './skills-injection.mjs';
 import { SUBAGENTS_DIRNAME } from './subagents.mjs';
 
 const CATALOG_TTL_MS = 30 * 1000;
@@ -66,7 +67,12 @@ function evictCatalogs() {
 
 async function fetchCatalog(cwd) {
   const sm = sdk.SessionManager.inMemory(cwd);
-  const { session } = await sdk.createAgentSession({ sessionManager: sm, agentDir: layoutPaths().agentDir });
+  const resourceOpts = await buildSessionResourceOptions(cwd);
+  const { session } = await sdk.createAgentSession({
+    sessionManager: sm,
+    agentDir: layoutPaths().agentDir,
+    ...resourceOpts,
+  });
   try {
     const models = await session.modelRuntime.getAvailable().catch(() => []);
     return {
@@ -281,7 +287,12 @@ export async function getModelsData(registry, file) {
 
 export async function refreshCatalog() {
   const sm = sdk.SessionManager.inMemory(NEW_CHAT_CWD);
-  const { session } = await sdk.createAgentSession({ sessionManager: sm, agentDir: layoutPaths().agentDir });
+  const resourceOpts = await buildSessionResourceOptions(NEW_CHAT_CWD);
+  const { session } = await sdk.createAgentSession({
+    sessionManager: sm,
+    agentDir: layoutPaths().agentDir,
+    ...resourceOpts,
+  });
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);

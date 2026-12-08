@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { productSkillsDir } from './skills-injection.mjs';
 
 export const MAX_SPEC_BYTES = 64 * 1024;
 export const RESERVED_ROLE = 'custom';
@@ -76,6 +77,7 @@ export function loadRoleRegistry({ cwd, agentDir } = {}) {
   for (const base of walk) {
     skillsDirs.push(path.join(base, '.pi', 'skills'), path.join(base, '.agents', 'skills'));
   }
+  skillsDirs.push(productSkillsDir());
   for (const skillsDir of skillsDirs) {
     let names = [];
     try {

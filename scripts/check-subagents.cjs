@@ -643,8 +643,35 @@ async function engineTests() {
   report(
     'loadRoleRegistry discovers agentDir + cwd + ancestor .pi/.agents skills, names namespaced skill-key',
     JSON.stringify([...reg.keys()].sort()) ===
-      JSON.stringify(['alpha-r1', 'beta-r1', 'delta-probe', 'twin-r1']),
+      JSON.stringify([
+        'alpha-r1',
+        'beta-r1',
+        'debug-explorer',
+        'debug-fixer',
+        'debug-runner',
+        'debug-verifier',
+        'delta-probe',
+        'pdca-checker',
+        'pdca-coder',
+        'pdca-explorer',
+        'twin-r1',
+      ]),
     JSON.stringify([...reg.keys()].sort()),
+  );
+  report(
+    'product package skills register their roles (pdca-*/debug-*) with contracts and tiers',
+    [
+      'debug-explorer',
+      'debug-fixer',
+      'debug-runner',
+      'debug-verifier',
+      'pdca-checker',
+      'pdca-coder',
+      'pdca-explorer',
+    ].every((k) => reg.get(k)?.contract?.length > 0 && ['high', 'mid', 'low'].includes(reg.get(k)?.tier)) &&
+      reg.get('pdca-checker')?.tier === 'high' &&
+      reg.get('debug-verifier')?.tier === 'high',
+    JSON.stringify(reg.get('pdca-checker')),
   );
   report(
     'agentDir skills are scanned before the cwd walk-up',

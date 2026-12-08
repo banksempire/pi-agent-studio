@@ -4,6 +4,7 @@ import path from 'node:path';
 import { layoutPaths } from './layout.mjs';
 import { serializeModel } from './models.mjs';
 import { NEW_CHAT_CWD, SESSIONS_ROOT, sdk, sdkDir } from './sdk-bridge.mjs';
+import { buildSessionResourceOptions } from './skills-injection.mjs';
 
 function treeToJson(nodes) {
   return (nodes ?? []).map((n) => ({
@@ -22,9 +23,11 @@ async function forkSession(registry, live, targetLeafId) {
   }
   const forkedPath = sm.createBranchedSession(targetLeafId);
   if (!forkedPath) throw new Error('Failed to create forked session');
+  const resourceOpts = await buildSessionResourceOptions(sm.getCwd());
   const { session } = await sdk.createAgentSession({
     sessionManager: sdk.SessionManager.open(forkedPath),
     agentDir: layoutPaths().agentDir,
+    ...resourceOpts,
   });
   registry.attach(forkedPath, session);
   return forkedPath;

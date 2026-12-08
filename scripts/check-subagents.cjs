@@ -2463,7 +2463,7 @@ async function managerTests() {
     });
     let out = '';
     sh.stdout.on('data', (c) => (out += c));
-    const orphanPid = await new Promise((resolve) => sh.on('exit', () => resolve(Number(out.trim()))));
+    const orphanPid = await new Promise((resolve) => sh.on('close', () => resolve(Number(out.trim()))));
     await delay(150);
     const orphanPidFile = path.join(pidsDir, 'backend.json');
     fs.writeFileSync(
@@ -2856,7 +2856,7 @@ async function managerTests() {
       });
       let out = '';
       sh.stdout.on('data', (c) => (out += c));
-      sh.on('exit', () => resolve({ pid: Number(out.trim()), pgid: sh.pid }));
+      sh.on('close', () => resolve({ pid: Number(out.trim()), pgid: sh.pid }));
     });
   const svcRoot = path.join(TMP, 'svc-root');
   const pidsDir = path.join(svcRoot, '.studio', 'state', 'instances', 'inst', 'pids');

@@ -20,6 +20,7 @@ export interface ModelInfo {
   baseUrl?: string | null;
   input?: string[];
   maxTokens?: number;
+  hasAuth: boolean;
 }
 
 export interface ModelCatalogView {

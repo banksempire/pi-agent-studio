@@ -19,7 +19,7 @@ const VALID_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 const LATEST_CHAT_SCAN_FILES = 8;
 const LATEST_CHAT_TAIL_BYTES = 64 * 1024;
 
-export function serializeModel(m) {
+export function serializeModel(m, keyedProviders) {
   if (!m) return null;
   return {
     id: m.id,
@@ -40,6 +40,7 @@ export function serializeModel(m) {
         }
       : undefined,
     thinkingLevels: supportedThinkingLevels(m),
+    hasAuth: keyedProviders?.has(m.provider) ?? false,
   };
 }
 
@@ -50,6 +51,14 @@ export function findModel(models, term) {
 
 const catalogs = new Map();
 const inflight = new Map();
+let catalogGeneration = 0;
+
+export class SdkAuthUnavailableError extends Error {
+  constructor(reason) {
+    super(`SDK auth surface unavailable: ${reason}`);
+    this.name = 'SdkAuthUnavailableError';
+  }
+}
 
 function evictCatalogs() {
   while (catalogs.size > CATALOG_MAX_ENTRIES) {
@@ -65,6 +74,15 @@ function evictCatalogs() {
   }
 }
 
+async function credentialProviderIds(runtime) {
+  try {
+    const list = await runtime.listCredentials();
+    return new Set(list.map((entry) => entry.providerId));
+  } catch {
+    return new Set();
+  }
+}
+
 async function fetchCatalog(cwd) {
   const sm = sdk.SessionManager.inMemory(cwd);
   const resourceOpts = await buildSessionResourceOptions(cwd);
@@ -75,10 +93,12 @@ async function fetchCatalog(cwd) {
   });
   try {
     const models = await session.modelRuntime.getAvailable().catch(() => []);
+    const keyedProviders = await credentialProviderIds(session.modelRuntime);
     return {
       models,
       defaultModel: session.model,
       defaultLevel: session.thinkingLevel ?? null,
+      keyedProviders,
     };
   } finally {
     try {
@@ -91,8 +111,8 @@ function catalogEntryOf(data) {
   return {
     at: Date.now(),
     ...data,
-    serialized: data.models.map(serializeModel),
-    serializedDefault: serializeModel(data.defaultModel),
+    serialized: data.models.map((m) => serializeModel(m, data.keyedProviders)),
+    serializedDefault: serializeModel(data.defaultModel, data.keyedProviders),
   };
 }
 
@@ -101,20 +121,30 @@ async function catalogFor(cwd) {
   const hit = catalogs.get(key);
   if (hit && Date.now() - hit.at <= CATALOG_TTL_MS) return hit;
   const pending = inflight.get(key);
-  if (pending) return pending;
+  if (pending && pending.gen === catalogGeneration) return pending.p;
+  const gen = catalogGeneration;
   const p = (async () => {
     const data = await fetchCatalog(key);
     const entry = catalogEntryOf(data);
-    catalogs.set(key, entry);
-    evictCatalogs();
+    if (gen === catalogGeneration) {
+      catalogs.set(key, entry);
+      evictCatalogs();
+    }
     return entry;
   })();
-  inflight.set(key, p);
+  const pendingEntry = { gen, p };
+  inflight.set(key, pendingEntry);
   try {
     return await p;
   } finally {
-    inflight.delete(key);
+    if (inflight.get(key) === pendingEntry) inflight.delete(key);
   }
+}
+
+export function invalidateCatalogCache() {
+  catalogGeneration += 1;
+  catalogs.clear();
+  inflight.clear();
 }
 
 function agentSettings() {
@@ -236,7 +266,7 @@ function effectiveDefault(cat) {
 function defaultView(cat) {
   const eff = effectiveDefault(cat);
   return {
-    default: serializeModel(eff.model) ?? cat.serializedDefault ?? null,
+    default: serializeModel(eff.model, cat.keyedProviders) ?? cat.serializedDefault ?? null,
     defaultSource: eff.source,
     defaultThinkingLevel: eff.level,
   };
@@ -271,16 +301,17 @@ export async function getModelsData(registry, file) {
     return {
       models: cat.serialized,
       ...defaultView(cat),
-      current: serializeModel(pending.model) ?? cat.serializedDefault,
+      current: serializeModel(pending.model, cat.keyedProviders) ?? cat.serializedDefault,
       currentThinkingLevel: pending.thinkLevel ?? cat.defaultLevel,
     };
   }
   const live = await registry.open(file);
   const models = await live.session.modelRuntime.getAvailable().catch(() => []);
+  const keyedProviders = await credentialProviderIds(live.session.modelRuntime);
   return {
-    models: models.map(serializeModel),
+    models: models.map((m) => serializeModel(m, keyedProviders)),
     default: null,
-    current: serializeModel(live.session.model),
+    current: serializeModel(live.session.model, keyedProviders),
     currentThinkingLevel: live.session.thinkingLevel ?? null,
   };
 }
@@ -303,10 +334,12 @@ export async function refreshCatalog() {
       clearTimeout(timer);
     }
     const errors = [...(result?.errors?.keys() ?? [])];
+    const keyedProviders = await credentialProviderIds(session.modelRuntime);
     const entry = catalogEntryOf({
       models: session.modelRuntime.getAvailableSnapshot(),
       defaultModel: session.model,
       defaultLevel: session.thinkingLevel ?? null,
+      keyedProviders,
     });
     catalogs.clear();
     catalogs.set(NEW_CHAT_CWD, entry);
@@ -322,6 +355,104 @@ export async function refreshCatalog() {
       session.dispose();
     } catch {}
   }
+}
+
+const API_KEY_PATH_PATTERN = /api[-_ ]?key|bearer/i;
+
+function requireRuntimeMethod(runtime, method) {
+  if (typeof runtime?.[method] !== 'function') {
+    throw new SdkAuthUnavailableError(`modelRuntime.${method} missing`);
+  }
+}
+
+function requireCredentialModify(runtime) {
+  if (typeof runtime?.credentials?.modify !== 'function') {
+    throw new SdkAuthUnavailableError('credential store modify missing');
+  }
+}
+
+async function withAuthRuntime(fn) {
+  const sm = sdk.SessionManager.inMemory(NEW_CHAT_CWD);
+  const resourceOpts = await buildSessionResourceOptions(NEW_CHAT_CWD);
+  const { session } = await sdk.createAgentSession({
+    sessionManager: sm,
+    agentDir: layoutPaths().agentDir,
+    ...resourceOpts,
+  });
+  try {
+    return await fn(session.modelRuntime);
+  } finally {
+    try {
+      session.dispose();
+    } catch {}
+  }
+}
+
+function loginInteraction(apiKey) {
+  return {
+    prompt(prompt) {
+      if (prompt.type === 'select') {
+        const options = [...(prompt.options ?? [])];
+        if (options.length <= 1) return options[0]?.id ?? '';
+        const hit = options.find((o) => API_KEY_PATH_PATTERN.test(`${o.id} ${o.label ?? ''}`));
+        return (hit ?? options[0]).id;
+      }
+      if (prompt.type === 'secret') return apiKey;
+      return '';
+    },
+    notify(event) {
+      try {
+        console.log(`[pi-nest] auth login event: ${event?.type ?? 'unknown'}`);
+      } catch {}
+    },
+  };
+}
+
+function unknownProviderErrorOf(e, provider) {
+  return (
+    e instanceof Error &&
+    e.code === 'provider' &&
+    String(e.message ?? '').startsWith(`Unknown provider: ${provider}`)
+  );
+}
+
+export async function listAuthProviders() {
+  return withAuthRuntime(async (runtime) => {
+    requireRuntimeMethod(runtime, 'listCredentials');
+    const keyed = new Set((await runtime.listCredentials()).map((entry) => entry.providerId));
+    const known =
+      typeof runtime.getProviders === 'function' ? runtime.getProviders().map((p) => String(p.id)) : [];
+    const ids = new Set([...known, ...keyed]);
+    return [...ids].sort((a, b) => a.localeCompare(b)).map((id) => ({ id, hasKey: keyed.has(id) }));
+  });
+}
+
+export async function addApiKey(provider, apiKey) {
+  const id = String(provider ?? '').trim();
+  const key = String(apiKey ?? '');
+  if (!id) throw new Error('provider required');
+  if (!key.trim()) throw new Error('apiKey required');
+  return withAuthRuntime(async (runtime) => {
+    requireRuntimeMethod(runtime, 'login');
+    try {
+      await runtime.login(id, 'api_key', loginInteraction(key));
+    } catch (e) {
+      if (!unknownProviderErrorOf(e, id)) throw e;
+      requireCredentialModify(runtime);
+      await runtime.credentials.modify(id, () => ({ type: 'api_key', key }));
+    }
+    invalidateCatalogCache();
+  });
+}
+
+export async function removeApiKey(provider) {
+  const id = String(provider ?? '').trim();
+  if (!id) throw new Error('provider required');
+  return withAuthRuntime(async (runtime) => {
+    requireRuntimeMethod(runtime, 'logout');
+    await runtime.logout(id);
+    invalidateCatalogCache();
+  });
 }
 
 export async function setDefaultModel({ model, thinkLevel }) {

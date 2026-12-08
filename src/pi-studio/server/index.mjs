@@ -11,7 +11,13 @@ import { SlotGovernor } from '../../pi-nest/src/governor.mjs';
 import { openJournal } from '../../pi-nest/src/journal.mjs';
 import { ensureLayout, layoutPaths } from '../../pi-nest/src/layout.mjs';
 import { createLocalClient } from '../../pi-nest/src/local-client.mjs';
-import { applyImplicitNewChatDefault } from '../../pi-nest/src/models.mjs';
+import {
+  addApiKey,
+  applyImplicitNewChatDefault,
+  listAuthProviders,
+  removeApiKey,
+  SdkAuthUnavailableError,
+} from '../../pi-nest/src/models.mjs';
 import { AgentRegistry, WATCHDOG_INTERVAL_MS } from '../../pi-nest/src/registry.mjs';
 import { computeNextDue, Scheduler } from '../../pi-nest/src/scheduler.mjs';
 import { compatToolCallView, compatToolName, configureSessionPaths } from '../../pi-nest/src/sdk-bridge.mjs';
@@ -1845,6 +1851,51 @@ const server = createServer(async (req, res) => {
         sendJson(res, r.ok ? 200 : 400, r);
       } catch (e) {
         sendJson(res, 400, { ok: false, error: String(e?.message ?? e) });
+      }
+      return;
+    }
+
+    if (p === '/api/auth' && req.method === 'GET') {
+      try {
+        const providers = await listAuthProviders();
+        sendJson(res, 200, { providers });
+      } catch (e) {
+        if (e instanceof SdkAuthUnavailableError) return sendJson(res, 503, { error: e.message });
+        sendJson(res, 400, { error: String(e?.message ?? e) });
+      }
+      return;
+    }
+
+    if (p === '/api/auth' && req.method === 'POST') {
+      const body = await readBody(req);
+      const provider = typeof body.provider === 'string' ? body.provider.trim() : '';
+      const apiKey = typeof body.apiKey === 'string' ? body.apiKey : '';
+      if (!provider || !apiKey.trim()) {
+        return sendJson(res, 400, { error: 'provider and apiKey required' });
+      }
+      try {
+        await addApiKey(provider, apiKey);
+        sendJson(res, 200, { ok: true, provider });
+      } catch (e) {
+        if (e instanceof SdkAuthUnavailableError) return sendJson(res, 503, { error: e.message });
+        sendJson(res, 400, { error: String(e?.message ?? e) });
+      }
+      return;
+    }
+
+    if (p.startsWith('/api/auth/') && req.method === 'DELETE') {
+      let provider = p.slice('/api/auth/'.length);
+      try {
+        provider = decodeURIComponent(provider);
+      } catch {}
+      provider = provider.trim();
+      if (!provider) return sendJson(res, 400, { error: 'provider required' });
+      try {
+        await removeApiKey(provider);
+        sendJson(res, 200, { ok: true });
+      } catch (e) {
+        if (e instanceof SdkAuthUnavailableError) return sendJson(res, 503, { error: e.message });
+        sendJson(res, 400, { error: String(e?.message ?? e) });
       }
       return;
     }

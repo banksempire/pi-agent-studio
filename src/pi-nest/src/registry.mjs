@@ -159,8 +159,8 @@ export class AgentRegistry extends EventEmitter {
     return this.#live.get(agentId)?.session ?? null;
   }
 
-  #customTools(agentId, capability = null) {
-    return this.#subagents?.toolsFor(agentId, { capability }) ?? [];
+  #customTools(agentId, capability = null, cwd = null) {
+    return this.#subagents?.toolsFor(agentId, { capability, cwd }) ?? [];
   }
 
   createSession(cwd) {
@@ -241,7 +241,7 @@ export class AgentRegistry extends EventEmitter {
         sessionManager,
         agentDir: layoutPaths().agentDir,
         ...resourceOpts,
-        customTools: this.#customTools(agentId, capability ?? null),
+        customTools: this.#customTools(agentId, capability ?? null, cwd),
       });
       if (model) {
         try {
@@ -269,7 +269,7 @@ export class AgentRegistry extends EventEmitter {
       sessionManager,
       agentDir: layoutPaths().agentDir,
       ...resourceOpts,
-      customTools: this.#customTools(agentId),
+      customTools: this.#customTools(agentId, null, sessionManager.getCwd()),
     });
     return this.#register(agentId, session);
   }

@@ -24,7 +24,6 @@ const busy = ref(false);
 const error = ref('');
 const refreshErrors = ref<string[]>([]);
 const selected = ref('');
-const showAll = ref(false);
 const managerOpen = ref(false);
 
 watch(
@@ -88,6 +87,7 @@ interface CatalogRow extends Record<string, unknown> {
   cost: string;
   detail: string;
   isDefault: boolean;
+  hasKey: string;
   model: ModelInfo;
 }
 
@@ -139,14 +139,12 @@ function catalogRow(m: ModelInfo): CatalogRow {
     cost,
     detail,
     isDefault: `${m.provider}/${m.id}` === defaultKey.value,
+    hasKey: m.hasAuth ? 'True' : 'False',
     model: m,
   };
 }
 
-const rows = computed<CatalogRow[]>(() => {
-  const list = showAll.value ? universe.value : universe.value.filter((m) => m.hasAuth);
-  return list.map(catalogRow);
-});
+const rows = computed<CatalogRow[]>(() => universe.value.map(catalogRow));
 
 const columns: TableColumn[] = [
   { key: 'provider', label: 'Provider', min: 80, sortable: true, filter: true, mobile: 'lead' },
@@ -154,6 +152,16 @@ const columns: TableColumn[] = [
   { key: 'input', label: 'Input', min: 80, sortable: true, align: 'right', mobile: 'hidden' },
   { key: 'context', label: 'Context', min: 90, sortable: true, align: 'right', mobile: 'sub' },
   { key: 'cost', label: 'Cost', min: 110, sortable: true, align: 'right', mobile: 'hidden' },
+  {
+    key: 'hasKey',
+    label: 'Has Key',
+    min: 70,
+    sortable: true,
+    align: 'right',
+    filter: true,
+    excludedByDefault: ['False'],
+    mobile: 'hidden',
+  },
   { key: 'default', label: 'Default', min: 70, align: 'right', mobile: 'hidden' },
 ];
 
@@ -201,20 +209,17 @@ function onRowClick(row: Record<string, unknown>) {
     >
       <template #search-lead>
         <button
-          class="model-catalog-toggle"
-          data-testid="model-catalog-toggle"
-          :title="showAll ? 'Show models with an API key only' : 'Show every model, including providers without a key'"
-          @click="showAll = !showAll"
-        >
-          {{ showAll ? 'Available only' : 'All models' }}
-        </button>
+          class="sf-tbl-btn"
+          data-testid="model-catalog-add"
+          title="Add provider API key"
+          @click="openManager"
+        >+</button>
       </template>
       <template #search-end="{ filtered }">
         <span class="model-catalog-count" data-testid="model-catalog-count">{{ filtered }} models</span>
         <button class="model-catalog-config" data-testid="model-catalog-config" @click="openTierConfig">
           Config
         </button>
-        <button class="model-catalog-add" data-testid="model-catalog-add" @click="openManager">Add</button>
         <button class="model-catalog-refresh" data-testid="model-catalog-refresh" :disabled="busy" @click="refresh">
           {{ busy ? 'Refreshing…' : 'Refresh' }}
         </button>
@@ -258,9 +263,7 @@ function onRowClick(row: Record<string, unknown>) {
   white-space: nowrap;
 }
 
-.model-catalog-toggle,
-.model-catalog-config,
-.model-catalog-add {
+.model-catalog-config {
   background: transparent;
   border: 1px solid var(--sf-border);
   border-radius: 4px;
@@ -288,9 +291,7 @@ function onRowClick(row: Record<string, unknown>) {
 }
 
 @media (hover: hover) {
-  .model-catalog-toggle:hover,
-  .model-catalog-config:hover,
-  .model-catalog-add:hover {
+  .model-catalog-config:hover {
     box-shadow: inset 0 0 0 999px var(--sf-hover-overlay);
   }
 
@@ -335,9 +336,7 @@ function onRowClick(row: Record<string, unknown>) {
   margin-left: 6px;
 }
 
-.sf-root--mobile .model-catalog-toggle,
 .sf-root--mobile .model-catalog-config,
-.sf-root--mobile .model-catalog-add,
 .sf-root--mobile .model-catalog-refresh {
   font-size: 13px;
   padding: 4px 10px;

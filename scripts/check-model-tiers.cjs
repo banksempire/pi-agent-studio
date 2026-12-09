@@ -330,33 +330,57 @@ function deepEqual(a, b) {
     const toolbar = await page.evaluate(() => {
       const bar = document.querySelector('.model-catalog .sf-tbl-search');
       if (!bar) return null;
+      const label = (b) => (b.textContent ?? '').trim();
       const btns = [...bar.querySelectorAll('button')];
-      const configs = btns.filter((b) => (b.textContent ?? '').trim() === 'Config');
-      const adds = btns.filter((b) => (b.textContent ?? '').trim() === 'Add');
-      const refreshes = btns.filter((b) => (b.textContent ?? '').trim() === 'Refresh');
-      if (configs.length !== 1 || adds.length !== 1 || refreshes.length !== 1) {
-        return { present: false, configs: configs.length, adds: adds.length, refreshes: refreshes.length };
-      }
-      const config = configs[0];
-      const add = adds[0];
-      const refresh = refreshes[0];
-      const order = btns.indexOf(config) < btns.indexOf(add) && btns.indexOf(add) < btns.indexOf(refresh);
-      const adjacent =
-        (add.nextElementSibling === refresh || btns.indexOf(refresh) === btns.indexOf(add) + 1) &&
-        (config.nextElementSibling === add || btns.indexOf(add) === btns.indexOf(config) + 1);
-      const a = config.getBoundingClientRect();
-      const b = refresh.getBoundingClientRect();
-      const geometry = Math.abs(a.top - b.top) < 2 && a.right <= b.left + 0.5;
-      return { present: true, order, adjacent, geometry };
+      const plus = btns.filter((b) => label(b) === '+');
+      const configs = btns.filter((b) => label(b) === 'Config');
+      const refreshes = btns.filter((b) => label(b) === 'Refresh');
+      const legacy = btns.filter((b) => ['Add', 'All models', 'Available only'].includes(label(b)));
+      const lead = bar.querySelector('.sf-tbl-search-side:not(.sf-tbl-search-side--end)');
+      const end = bar.querySelector('.sf-tbl-search-side--end');
+      const input = bar.querySelector('.sf-tbl-search-input');
+      const count = bar.querySelector('[data-testid="model-catalog-count"]');
+      const config = configs[0] ?? null;
+      const refresh = refreshes[0] ?? null;
+      const center = (el) => (el.getBoundingClientRect().top + el.getBoundingClientRect().bottom) / 2;
+      const plusInLead = plus.length === 1 && !!lead && lead.contains(plus[0]);
+      const plusLeftOfSearch =
+        plus.length === 1 &&
+        !!input &&
+        plus[0].getBoundingClientRect().right <= input.getBoundingClientRect().left + 0.5;
+      const plusOnBarRow = plus.length === 1 && !!input && Math.abs(center(plus[0]) - center(input)) < 3;
+      const endOwns = !!end && !!config && !!refresh && end.contains(config) && end.contains(refresh);
+      const countFirst =
+        !!count && !!config && !!(count.compareDocumentPosition(config) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const adjacent = !!config && !!refresh && config.nextElementSibling === refresh;
+      const a = config?.getBoundingClientRect();
+      const b = refresh?.getBoundingClientRect();
+      const geometry = !!a && !!b && Math.abs(a.top - b.top) < 2 && a.right <= b.left + 0.5;
+      return {
+        counts: {
+          plus: plus.length,
+          configs: configs.length,
+          refreshes: refreshes.length,
+          legacy: legacy.length,
+        },
+        plusInLead,
+        plusLeftOfSearch,
+        plusOnBarRow,
+        endOwns,
+        countFirst,
+        adjacent,
+        geometry,
+        present: plus.length === 1 && configs.length === 1 && refreshes.length === 1 && legacy.length === 0,
+      };
     });
     report(
-      "catalog toolbar renders exactly one 'Config', one 'Add' and one 'Refresh' button",
-      !!toolbar && toolbar.present,
+      "catalog toolbar renders exactly one '+' and one 'Config' and one 'Refresh' — the availability toggle is gone",
+      !!toolbar && toolbar.present && toolbar.plusInLead && toolbar.endOwns && toolbar.countFirst,
       JSON.stringify(toolbar),
     );
     report(
-      'Config is the immediate LEFT sibling of Add and Add the immediate LEFT sibling of Refresh (DOM order first, same row, no gap)',
-      !!toolbar && toolbar.present && toolbar.order && toolbar.adjacent && toolbar.geometry,
+      "'+' sits LEFT of the search box on the toolbar row; count → Config → Refresh keep DOM order and adjacency in the end slot (Config the immediate LEFT sibling of Refresh, same row, no gap)",
+      !!toolbar && toolbar.plusLeftOfSearch && toolbar.plusOnBarRow && toolbar.adjacent && toolbar.geometry,
       JSON.stringify(toolbar),
     );
 

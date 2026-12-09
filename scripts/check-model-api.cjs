@@ -583,9 +583,9 @@ const ALL_STUB_MODELS = [
     const proRow = await page.locator('.model-catalog-row', { hasText: 'Stub Pro' }).first().textContent();
     const miniRow = await page.locator('.model-catalog-row', { hasText: 'Stub Mini' }).first().textContent();
     report(
-      'desktop rows: Provider/Model/Input/Context/Cost/Default headers, context and cost cells per row, no mobile detail line',
+      'desktop rows: Provider/Model/Input/Context/Cost/Has Key/Default headers, context and cost cells per row, no mobile detail line',
       JSON.stringify(headerLabels) ===
-        JSON.stringify(['Provider', 'Model', 'Input', 'Context', 'Cost', 'Default']) &&
+        JSON.stringify(['Provider', 'Model', 'Input', 'Context', 'Cost', 'Has Key', 'Default']) &&
         levelsCols === 0 &&
         ctxCells === 2 &&
         costCells === 2 &&
@@ -787,31 +787,92 @@ const ALL_STUB_MODELS = [
     await delay(300);
 
     const chipKeyed = (await page.locator('[data-testid="model-catalog-count"]').textContent()) ?? '';
-    const toggleLabelKeyed = (await page.locator('[data-testid="model-catalog-toggle"]').textContent()) ?? '';
+    const hasKeyActive = await page.evaluate(() => {
+      const th = [...document.querySelectorAll('.model-catalog .sf-tbl-th')].find((el) =>
+        (el.textContent ?? '').includes('Has Key'),
+      );
+      return !!th?.classList.contains('sf-tbl-th--active');
+    });
+    const proKeyCell =
+      (await page
+        .locator('.model-catalog-row', { hasText: 'Stub Pro' })
+        .first()
+        .locator('[data-col="hasKey"]')
+        .textContent()) ?? '';
     report(
-      'default availability filter shows keyed providers only and the toggle offers All models',
-      chipKeyed.trim() === '2 models' && toggleLabelKeyed.trim() === 'All models',
-      `chip=${chipKeyed.trim()} toggle=${toggleLabelKeyed.trim()}`,
+      'default view (the Has Key column filter excludes False) shows keyed providers only, the chip follows, and the header marks the filter active',
+      (await page.locator('.model-catalog-row').count()) === 2 &&
+        chipKeyed.trim() === '2 models' &&
+        hasKeyActive &&
+        proKeyCell.trim() === 'True',
+      `chip=${chipKeyed.trim()} active=${hasKeyActive} proKey=${proKeyCell.trim()}`,
     );
-    await page.locator('[data-testid="model-catalog-toggle"]').click();
+
+    await page.locator('.sf-tbl-th', { hasText: 'Has Key' }).locator('.sf-tbl-hbtn').click();
+    await page.waitForSelector('.model-catalog .sf-tbl-pop', { timeout: 5000 });
+    const hasKeyPop = await page.evaluate(() => {
+      const pop = document.querySelector('.model-catalog .sf-tbl-pop');
+      return {
+        values: pop
+          ? [...pop.querySelectorAll('.sf-tbl-chk-val')].map((el) => (el.textContent ?? '').trim())
+          : [],
+        checked: pop ? [...pop.querySelectorAll('.sf-tbl-chk input')].map((el) => el.checked) : [],
+      };
+    });
+    report(
+      'the Has Key popover lists True/False with the default-excluded False unchecked',
+      hasKeyPop.values.includes('True') &&
+        hasKeyPop.values.includes('False') &&
+        hasKeyPop.checked.length === 3 &&
+        hasKeyPop.checked[0] === false &&
+        hasKeyPop.checked[1] === true &&
+        hasKeyPop.checked[2] === false,
+      JSON.stringify(hasKeyPop),
+    );
+
+    await page.locator('.model-catalog .sf-tbl-pop-clear').click();
     await delay(300);
     const rowsAll = await page.locator('.model-catalog-row').count();
     const chipAll = (await page.locator('[data-testid="model-catalog-count"]').textContent()) ?? '';
-    const toggleLabelAll = (await page.locator('[data-testid="model-catalog-toggle"]').textContent()) ?? '';
     const offRow = await page.locator('.model-catalog-row', { hasText: 'Stub Off' }).first().textContent();
-    await page.locator('[data-testid="model-catalog-toggle"]').click();
-    await delay(300);
-    const rowsKeyedAgain = await page.locator('.model-catalog-row').count();
     report(
-      'availability toggle: All models reveals the unkeyed provider and the count chip follows; Available only re-filters',
+      'clearing the Has Key filter reveals the unkeyed provider and the count chip follows',
       rowsAll === 3 &&
         chipAll.trim() === '3 models' &&
-        toggleLabelAll.trim() === 'Available only' &&
         !!offRow &&
         offRow.includes('unkeyed') &&
-        rowsKeyedAgain === 2,
-      `rowsAll=${rowsAll} chipAll=${chipAll.trim()} toggle=${toggleLabelAll.trim()} off=${offRow ? 'shown' : '?'} rowsKeyed=${rowsKeyedAgain}`,
+        offRow.includes('False'),
+      `rowsAll=${rowsAll} chipAll=${chipAll.trim()} off=${offRow ? offRow.slice(0, 70) : '?'}`,
     );
+
+    const hasKeyChk = (label) =>
+      page.locator('.model-catalog .sf-tbl-chk').filter({ hasText: label }).first().locator('input');
+    await hasKeyChk('True').click();
+    await delay(300);
+    const rowsOnlyOff = await page.locator('.model-catalog-row').count();
+    const chipOnlyOff = (await page.locator('[data-testid="model-catalog-count"]').textContent()) ?? '';
+    const offOnlyRow = await page
+      .locator('.model-catalog-row', { hasText: 'Stub Off' })
+      .first()
+      .textContent();
+    report(
+      're-toggling re-applies the exclusion (unchecking True leaves only the unkeyed row)',
+      rowsOnlyOff === 1 && chipOnlyOff.trim() === '1 models' && !!offOnlyRow,
+      `rows=${rowsOnlyOff} chip=${chipOnlyOff.trim()}`,
+    );
+    await hasKeyChk('True').click();
+    await delay(300);
+    await hasKeyChk('False').click();
+    await delay(300);
+    const rowsKeyedAgain = await page.locator('.model-catalog-row').count();
+    const chipKeyedAgain = (await page.locator('[data-testid="model-catalog-count"]').textContent()) ?? '';
+    report(
+      're-checking False restores the keyed-only default view',
+      rowsKeyedAgain === 2 && chipKeyedAgain.trim() === '2 models',
+      `rows=${rowsKeyedAgain} chip=${chipKeyedAgain.trim()}`,
+    );
+    await page.mouse.click(400, 10);
+    await delay(100);
 
     await page.locator('.model-catalog-row', { hasText: 'Stub Pro' }).first().click();
     await delay(400);

@@ -233,8 +233,12 @@ function writeProbes() {
       "import fs from 'node:fs';",
       "import path from 'node:path';",
       'const envBefore = process.env.ANTHROPIC_API_KEY ?? null;',
+      'const awsAccessBefore = process.env.AWS_ACCESS_KEY_ID ?? null;',
+      'const awsProfileBefore = process.env.AWS_PROFILE ?? null;',
       `const mod = await import(${JSON.stringify(SDK_BRIDGE)});`,
       'const envAfter = process.env.ANTHROPIC_API_KEY ?? null;',
+      'const awsAccessAfter = process.env.AWS_ACCESS_KEY_ID ?? null;',
+      'const awsProfileAfter = process.env.AWS_PROFILE ?? null;',
       "const authPath = path.join(process.env.PI_CODING_AGENT_DIR, 'auth.json');",
       'fs.mkdirSync(path.dirname(authPath), { recursive: true });',
       'const scrubbedRt = await mod.sdk.ModelRuntime.create({ authPath });',
@@ -244,8 +248,8 @@ function writeProbes() {
       'const storeRt = await mod.sdk.ModelRuntime.create({ authPath });',
       "const storeModels = (await storeRt.getAvailable('anthropic')).length;",
       'const storeCreds = (await storeRt.listCredentials()).map((c) => c.providerId);',
-      'fs.writeFileSync(process.env.SCRUB_PROBE_OUT, JSON.stringify({ envBefore, envAfter, scrubbedModels, scrubbedCreds, storeModels, storeCreds }));',
-      'console.log(JSON.stringify({ envBefore, envAfter, scrubbedModels, storeModels }));',
+      'fs.writeFileSync(process.env.SCRUB_PROBE_OUT, JSON.stringify({ envBefore, envAfter, awsAccessBefore, awsAccessAfter, awsProfileBefore, awsProfileAfter, scrubbedModels, scrubbedCreds, storeModels, storeCreds }));',
+      'console.log(JSON.stringify({ envBefore, envAfter, awsAccessBefore, awsAccessAfter, awsProfileBefore, awsProfileAfter, scrubbedModels, storeModels }));',
       '',
     ].join('\n'),
   );
@@ -338,6 +342,15 @@ function extractDistEnvKeyNames() {
     }
   };
   walk(PI_AI_DIST);
+  const engineDist = path.join(DEP_SDK, 'dist');
+  for (const ent of fs.readdirSync(engineDist, { withFileTypes: true })) {
+    if (ent.name === 'bundle') continue;
+    const full = path.join(engineDist, ent.name);
+    if (ent.isDirectory()) walk(full);
+    else if (ent.isFile() && ent.name.endsWith('.js')) {
+      for (const m of fs.readFileSync(full, 'utf8').matchAll(ENV_KEY_LITERAL)) names.add(m[1]);
+    }
+  }
   return [...names].sort();
 }
 
@@ -404,18 +417,20 @@ async function main() {
   const unknownEnvKeys = distNames.filter((n) => !PROVIDER_ENV_KEYS.includes(n));
   const staleEnvKeys = PROVIDER_ENV_KEYS.filter((n) => !distNames.includes(n));
   report(
-    `env-key law drift: every env-key-shaped string literal in the installed pi-ai dist (${distNames.length} names) is listed in PROVIDER_ENV_KEYS (${PROVIDER_ENV_KEYS.length} entries)`,
+    `env-key law drift: every env-key-shaped string literal in the installed pi-ai dist + the pi-coding-agent engine dist excluding dist/bundle (${distNames.length} names) is listed in PROVIDER_ENV_KEYS (${PROVIDER_ENV_KEYS.length} entries)`,
     unknownEnvKeys.length === 0 && distNames.length > 0,
     !PI_AI_DIST
       ? 'pi-ai dist not found under the pinned dep or product node_modules'
       : unknownEnvKeys.length
         ? `unknown: ${unknownEnvKeys.join(', ')}`
-        : `${PI_AI_DIST} fully covered${staleEnvKeys.length ? ` (informational, list-only names absent from dist: ${staleEnvKeys.join(', ')})` : ''}`,
+        : `${PI_AI_DIST} + ${DEP_SDK} dist fully covered (bundle excluded — its minified literals false-positive)${staleEnvKeys.length ? ` (informational, list-only names absent from dist: ${staleEnvKeys.join(', ')})` : ''}`,
   );
 
   const scrub = runProbe('scrub-probe.mjs', {
     PI_STUDIO_DIR: path.join(RUN_ROOT, 'root-scrub'),
     ANTHROPIC_API_KEY: 'k-scrubbed-test',
+    AWS_ACCESS_KEY_ID: 'AKIA-scrubbed-test',
+    AWS_PROFILE: 'scrubbed-profile',
     SCRUB_PROBE_OUT: path.join(RUN_ROOT, 'scrub-probe-out.json'),
   });
   const scrubOut = fs.existsSync(path.join(RUN_ROOT, 'scrub-probe-out.json'))
@@ -428,12 +443,31 @@ async function main() {
     `out=${JSON.stringify(scrubOut)}`,
   );
   report(
+    'scrub law (AWS credential set): AWS_ACCESS_KEY_ID + AWS_PROFILE planted alongside the API key are gone from process.env after the boot import — non-suffix ambient channels are scrubbed as a unit',
+    scrub.json?.awsAccessBefore === 'AKIA-scrubbed-test' &&
+      scrub.json?.awsAccessAfter === null &&
+      scrub.json?.awsProfileBefore === 'scrubbed-profile' &&
+      scrub.json?.awsProfileAfter === null,
+    `access=${JSON.stringify(scrub.json?.awsAccessAfter ?? null)} profile=${JSON.stringify(scrub.json?.awsProfileAfter ?? null)}`,
+  );
+  report(
     'scrub law: the boot prints exactly one console.error scrub line naming the count and the removed vars (silent when nothing to scrub)',
     scrubLines.length === 1 &&
-      /scrubbed 1 provider env key/.test(scrubLines[0] ?? '') &&
-      (scrubLines[0] ?? '').includes('ANTHROPIC_API_KEY'),
+      /scrubbed 3 provider env key/.test(scrubLines[0] ?? '') &&
+      ['ANTHROPIC_API_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_PROFILE'].every((n) =>
+        (scrubLines[0] ?? '').includes(n),
+      ),
     scrubLines[0] ?? '(no scrub line)',
   );
+
+  const cleanBoot = runProbe('bridge-probe.mjs', { PI_STUDIO_DIR: path.join(RUN_ROOT, 'r-clean-scrub') });
+  const cleanScrubLines = (cleanBoot.stderr ?? '').split('\n').filter((l) => l.includes(SCRUB_LINE));
+  report(
+    'scrub law silence: a clean-env boot (the probe child env carries only HOME + PI_STUDIO_DIR — zero provider keys) prints NO scrub line',
+    cleanBoot.status === 0 && cleanScrubLines.length === 0,
+    `lines=${cleanScrubLines.length} stderrBytes=${(cleanBoot.stderr ?? '').length}`,
+  );
+
   report(
     'scrub law: ModelRuntime.create in that scrubbed process reports anthropic NOT available with zero credentials (no auth.json key, env channel deleted at boot)',
     scrubOut?.scrubbedModels === 0 &&

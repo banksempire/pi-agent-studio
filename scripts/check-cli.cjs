@@ -1086,6 +1086,18 @@ async function main() {
       tuiBuilt.env.PI_CODING_AGENT_DIR === path.join('/root', 'config', 'agent') &&
         tuiBuilt.env.PI_CODING_AGENT_SESSION_DIR === path.join('/root', 'states', 'sessions'),
     );
+    const tuiEnvCanary = 'ANTHROPIC_API_KEY';
+    const tuiEnvCanaryPrev = process.env[tuiEnvCanary];
+    process.env[tuiEnvCanary] = 'k-tui-env-canary';
+    const tuiBuiltScrub = tuiSpawn.buildTuiCommand({ sdkDir: '/sdk', root: '/root' });
+    if (tuiEnvCanaryPrev === undefined) delete process.env[tuiEnvCanary];
+    else process.env[tuiEnvCanary] = tuiEnvCanaryPrev;
+    report(
+      'tui command env strips provider env keys (ANTHROPIC_API_KEY planted in process.env around the call is absent from the env handed to the engine)',
+      tuiBuiltScrub.env[tuiEnvCanary] === undefined &&
+        tuiBuiltScrub.env.PI_CODING_AGENT_DIR === path.join('/root', 'config', 'agent'),
+      `canary=${JSON.stringify(tuiBuiltScrub.env[tuiEnvCanary] ?? null)}`,
+    );
     const tuiBuiltPass = tuiSpawn.buildTuiCommand({
       sdkDir: '/sdk',
       root: '/root',

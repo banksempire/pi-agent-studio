@@ -83,11 +83,10 @@ async function credentialProviderIds(runtime) {
   }
 }
 
-export function allModelsOf(runtime, availableModels) {
+export function allModelsOf(runtime, keyedProviders) {
   if (typeof runtime.getModels !== 'function') return null;
-  const availableProviders = new Set((availableModels ?? []).map((m) => m.provider));
   try {
-    return runtime.getModels().map((m) => serializeModel(m, availableProviders));
+    return runtime.getModels().map((m) => serializeModel(m, keyedProviders));
   } catch {
     return null;
   }
@@ -106,7 +105,7 @@ async function fetchCatalog(cwd) {
     const keyedProviders = await credentialProviderIds(session.modelRuntime);
     return {
       models,
-      allModels: allModelsOf(session.modelRuntime, models),
+      allModels: allModelsOf(session.modelRuntime, keyedProviders),
       defaultModel: session.model,
       defaultLevel: session.thinkingLevel ?? null,
       keyedProviders,
@@ -325,7 +324,7 @@ export async function getModelsData(registry, file) {
   return {
     models: models.map((m) => serializeModel(m, keyedProviders)),
     allModels:
-      allModelsOf(live.session.modelRuntime, models) ??
+      allModelsOf(live.session.modelRuntime, keyedProviders) ??
       models.map((m) => ({ ...serializeModel(m, keyedProviders), hasAuth: true })),
     default: null,
     current: serializeModel(live.session.model, keyedProviders),
@@ -355,7 +354,7 @@ export async function refreshCatalog() {
     const availableModels = session.modelRuntime.getAvailableSnapshot();
     const entry = catalogEntryOf({
       models: availableModels,
-      allModels: allModelsOf(session.modelRuntime, availableModels),
+      allModels: allModelsOf(session.modelRuntime, keyedProviders),
       defaultModel: session.model,
       defaultLevel: session.thinkingLevel ?? null,
       keyedProviders,

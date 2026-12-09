@@ -1181,6 +1181,12 @@ const ALL_STUB_MODELS = [
       deleteCalls === 2 && keyedAfterRemove === 0 && catalogRowsHidden === 0,
       `deletes=${deleteCalls} keyedRows=${keyedAfterRemove} catalogRows=${catalogRowsHidden}`,
     );
+    const emptyStateText = (await page.locator('.model-catalog-table .sf-tbl-empty').textContent()) ?? '';
+    report(
+      'with zero keyed providers the catalog empty state names the + action (the Has Key default exclusion hid the rows — nothing was filtered)',
+      emptyStateText.includes('No provider key stored') && emptyStateText.includes('+'),
+      `empty=${emptyStateText.trim()}`,
+    );
 
     await page.locator('[data-testid="provider-manager-list"] .sf-pl-item--add').click();
     await page.waitForSelector('.sf-sm-menu', { timeout: 5000 });

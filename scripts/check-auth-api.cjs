@@ -38,25 +38,7 @@ const PADDED_KEYS = {
   second: `\t${KEYS.second}  `,
 };
 
-const SCRUBBED_PROVIDER_VARS = [
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_AUTH_TOKEN',
-  'ANTHROPIC_OAUTH_TOKEN',
-  'OPENAI_API_KEY',
-  'GOOGLE_API_KEY',
-  'GEMINI_API_KEY',
-  'XAI_API_KEY',
-  'MISTRAL_API_KEY',
-  'GROQ_API_KEY',
-  'DEEPSEEK_API_KEY',
-  'OPENROUTER_API_KEY',
-  'AWS_PROFILE',
-  'AWS_ACCESS_KEY_ID',
-  'AWS_SECRET_ACCESS_KEY',
-  'GOOGLE_APPLICATION_CREDENTIALS',
-  'AZURE_API_KEY',
-  'COPILOT_GITHUB_TOKEN',
-];
+const BACKEND_ENV_ALLOWLIST = ['PATH', 'HOME', 'TMPDIR', 'PI_STUDIO_PORT', 'PI_STUDIO_HOST'];
 
 for (const key of Object.keys(process.env)) {
   if (
@@ -70,7 +52,6 @@ for (const key of Object.keys(process.env)) {
     delete process.env[key];
   }
 }
-for (const key of SCRUBBED_PROVIDER_VARS) delete process.env[key];
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const capturedBodies = [];
@@ -176,14 +157,15 @@ const modelKey = (m) => `${m.provider}/${m.id}`;
 
 function bootBackend({ port, studioDir, home, logPath, extraEnv = {} }) {
   const logFd = fs.openSync(logPath, 'w');
+  const env = {};
+  for (const name of BACKEND_ENV_ALLOWLIST) {
+    if (process.env[name] !== undefined) env[name] = process.env[name];
+  }
+  env.HOME = home;
+  env.TMPDIR = env.TMPDIR ?? os.tmpdir();
   return spawnStackProc(spawn, STACK_STAMP, 'node', [SERVER, '--port', String(port)], {
     cwd: PRODUCT_ROOT,
-    env: {
-      ...process.env,
-      PI_STUDIO_DIR: studioDir,
-      HOME: home,
-      ...extraEnv,
-    },
+    env: { ...env, PI_STUDIO_DIR: studioDir, ...extraEnv },
     stdio: ['ignore', logFd, logFd],
   });
 }
@@ -251,9 +233,9 @@ async function realPhase(procs) {
   try {
     await waitHealth(port, 'real-dep backend');
     report(
-      'real-dep boot: server up on a free port (pinned SDK, PI_SDK_DIR unset, unique temp PI_STUDIO_DIR, fake env key that the boot law must scrub)',
+      'real-dep boot: server up on a free port (pinned SDK, PI_SDK_DIR unset, unique temp PI_STUDIO_DIR, explicit allowlist env — PATH/HOME/TMPDIR/PI_STUDIO_PORT/HOST plus only the planted fake env key, so ambient AWS/federation vars cannot reach the process)',
       true,
-      `port=${port} pid=${child.pid} root=${studioDir}`,
+      `port=${port} pid=${child.pid} root=${studioDir} allowlist=${BACKEND_ENV_ALLOWLIST.join(',')}`,
     );
 
     const bootScrubLines = fs
@@ -447,8 +429,9 @@ async function realPhase(procs) {
     );
 
     r = await requestJson(port, 'GET', '/api/auth');
-    const targetEntry = (r.json?.providers ?? []).find((p) => p.id === target);
-    const envAfterKey = (r.json?.providers ?? []).find((p) => p.id === ENV_PROVIDER);
+    const authProvidersAfterKey = r.json?.providers ?? [];
+    const targetEntry = authProvidersAfterKey.find((p) => p.id === target);
+    const envAfterKey = authProvidersAfterKey.find((p) => p.id === ENV_PROVIDER);
     report(
       `GET /api/auth: store-keyed ${target} hasKey:true while ${ENV_PROVIDER} — whose env key was scrubbed at boot — stays hasKey:false (hasKey is store-only)`,
       r.status === 200 && targetEntry?.hasKey === true && envAfterKey?.hasKey === false,
@@ -482,6 +465,16 @@ async function realPhase(procs) {
       keyedModels.filter((m) => m.provider === target).every((m) => m.hasAuth === true) &&
         keyedModels.every((m) => m.provider !== ENV_PROVIDER),
       `target=${keyedModels.filter((m) => m.provider === target).length} env=${keyedModels.filter((m) => m.provider === ENV_PROVIDER).length}`,
+    );
+    const storeKeyedIds = new Set(authProvidersAfterKey.filter((p) => p.hasKey === true).map((p) => p.id));
+    const hasAuthMismatches = keyedAll.filter((m) => m.hasAuth !== storeKeyedIds.has(m.provider));
+    report(
+      `Has Key pin: allModels hasAuth equals the store-keyed set exactly — one store key (${target}), ambient none → exactly that provider true, every other entry false`,
+      keyedAll.length > 0 &&
+        storeKeyedIds.size === 1 &&
+        storeKeyedIds.has(target) &&
+        hasAuthMismatches.length === 0,
+      `storeKeyed=${JSON.stringify([...storeKeyedIds])} mismatches=${hasAuthMismatches.length}`,
     );
 
     r = await requestJson(port, 'DELETE', `/api/auth/${target}`);

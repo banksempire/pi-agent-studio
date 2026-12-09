@@ -205,8 +205,9 @@ export function renderPlan(plan) {
 
 const ENV_KEYS_NOTE = [
   '  note: env-injected keys are NOT migrated — migration moves files only.',
-  '        API keys provided via environment variables must be re-provided in',
-  '        the new environment.',
+  '        PAS never reads model API keys from the environment: add each key',
+  '        with the “+” button in the Models catalog (or `pi-agent-studio tui`',
+  '        → /login) so it lands in auth.json.',
 ].join('\n');
 
 export async function cmdMigrate(out, opts) {

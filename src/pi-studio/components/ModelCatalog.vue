@@ -146,6 +146,8 @@ function catalogRow(m: ModelInfo): CatalogRow {
 
 const rows = computed<CatalogRow[]>(() => universe.value.map(catalogRow));
 
+const hasKeyedModels = computed(() => universe.value.some((m) => m.hasAuth));
+
 const columns: TableColumn[] = [
   { key: 'provider', label: 'Provider', min: 80, sortable: true, filter: true, mobile: 'lead' },
   { key: 'name', label: 'Model', min: 130, sortable: true, mobile: 'title' },
@@ -212,6 +214,7 @@ function onRowClick(row: Record<string, unknown>) {
           class="sf-tbl-btn"
           data-testid="model-catalog-add"
           title="Add provider API key"
+          aria-label="Add provider API key"
           @click="openManager"
         >+</button>
       </template>
@@ -236,7 +239,15 @@ function onRowClick(row: Record<string, unknown>) {
         <span v-if="row.isDefault && !isMobile" class="model-catalog-badge">default</span>
       </template>
       <template #empty="{ filtered }">
-        {{ !catalog ? 'Loading models…' : filtered ? 'No models match the filter.' : 'No models available.' }}
+        {{
+          !catalog
+            ? 'Loading models…'
+            : !hasKeyedModels
+              ? 'No provider key stored — add one with +'
+              : filtered
+                ? 'No models match the filter.'
+                : 'No models available.'
+        }}
       </template>
     </Table>
     <ProviderManagerDialog v-if="managerOpen" @close="managerOpen = false" @changed="reloadAfterAuth" />

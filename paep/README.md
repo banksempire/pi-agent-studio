@@ -14,4 +14,4 @@ This set was retroactively ratified 2026-12-04 from a git-history reconstruction
 | 0004 | Give agents a forum | accepted | standards |
 | 0005 | Schedule jobs in the backend | accepted | standards |
 | 0006 | Serve models from one catalog | accepted | standards |
-| 0007 | Standalone PAS with an embedded pi engine | open | standards |
+| 0007 | Standalone PAS with an embedded pi engine | accepted | standards |

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findWorkspaceRoot } from '../../src/pi-nest/src/env-manager.mjs';
 import { layoutPaths } from '../../src/pi-nest/src/layout.mjs';
 
 export const PRODUCT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -33,6 +34,8 @@ export function stateRoot() {
 }
 
 export function worktreesRoot() {
+  const ws = findWorkspaceRoot(process.cwd());
+  if (ws) return path.join(ws, '.branch');
   if (process.env.PI_STUDIO_DIR) return path.join(layoutPaths().root, '.branch');
   return path.join(mainPairRoot(), '.branch');
 }

@@ -1,11 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { dockerCliAvailable, ENVS_ROOT } from './env-manager.mjs';
+import { dockerCliAvailable, envsRoot } from './env-manager.mjs';
 import { sdk, typebox } from './sdk-bridge.mjs';
 
 export function resolveSandboxContainer(cwd) {
   if (!cwd) return null;
-  const rel = path.relative(ENVS_ROOT, path.resolve(cwd));
+  const root = envsRoot();
+  if (!root) return null;
+  const rel = path.relative(root, path.resolve(cwd));
   if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
   const [env] = rel.split(path.sep);
   if (!env || rel === env) return null;
@@ -41,7 +43,7 @@ export function buildSandboxTool(cwd) {
       const container = params.container || resolveSandboxContainer(cwd);
       if (!container) {
         throw new Error(
-          `sandbox: cannot resolve a dev box from '${cwd}' — the rule is a session cwd under ${ENVS_ROOT}/<branch>/… → sf-dev-<branch>; pass container explicitly or ask the coordinator to run env add`,
+          `sandbox: cannot resolve a dev box from '${cwd}' — the rule is a session cwd under ${envsRoot() ?? '<workspace>/.branch'}/<branch>/… → sf-dev-<branch>; pass container explicitly or ask the coordinator to run env add`,
         );
       }
       const state = containerState(container);

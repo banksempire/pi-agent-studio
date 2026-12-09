@@ -7,23 +7,42 @@ import { sdk, typebox } from './sdk-bridge.mjs';
 const NEST_SRC = path.dirname(fileURLToPath(import.meta.url));
 export const PRODUCT_ROOT = path.resolve(NEST_SRC, '..', '..');
 
-function findWorkspaceRoot(start) {
-  let dir = start;
-  while (path.dirname(dir) !== dir) {
-    if (
-      existsSync(path.join(dir, 'pi-agent-studio')) &&
-      existsSync(path.join(dir, 'StudioFramework')) &&
-      existsSync(path.join(dir, '.branch'))
-    ) {
-      return dir;
-    }
-    dir = path.dirname(dir);
-  }
-  return path.dirname(PRODUCT_ROOT);
+export function isWorkspaceDir(dir) {
+  return (
+    existsSync(path.join(dir, 'pi-agent-studio')) &&
+    existsSync(path.join(dir, 'StudioFramework')) &&
+    existsSync(path.join(dir, '.branch'))
+  );
 }
 
-export const WORKSPACE_ROOT = findWorkspaceRoot(path.dirname(PRODUCT_ROOT));
-export const ENVS_ROOT = path.join(WORKSPACE_ROOT, '.branch');
+export function findWorkspaceRoot(start) {
+  let dir = path.resolve(start);
+  while (path.dirname(dir) !== dir) {
+    if (isWorkspaceDir(dir)) return dir;
+    dir = path.dirname(dir);
+  }
+  return undefined;
+}
+
+let envWorkspaceRoot;
+
+export function setEnvWorkspaceRoot(dir) {
+  const resolved = findWorkspaceRoot(dir);
+  if (resolved) envWorkspaceRoot = resolved;
+}
+
+export function workspaceRoot() {
+  return envWorkspaceRoot ?? findWorkspaceRoot(path.dirname(PRODUCT_ROOT));
+}
+
+export function envsRoot() {
+  const root = workspaceRoot();
+  return root ? path.join(root, '.branch') : null;
+}
+
+export function noWorkspaceError() {
+  return 'no workspace root resolved — boot the backend with --cwd <sf workspace> or run from a checkout inside it';
+}
 
 export const DEFAULT_IMAGE = 'ai_bench-dev:latest';
 export const DEFAULT_MEMORY = '8g';
@@ -58,7 +77,9 @@ function reposOf(repo) {
 }
 
 export function envWorktreePath(name, repoDir) {
-  return path.join(ENVS_ROOT, name, repoDir);
+  const root = envsRoot();
+  if (!root) throw new Error(noWorkspaceError());
+  return path.join(root, name, repoDir);
 }
 
 export function containerOf(name) {
@@ -69,12 +90,14 @@ export function planEnvAdd({ name, repo = 'pair', memory = DEFAULT_MEMORY, image
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name || '')) {
     throw new Error(`env name '${name}' is invalid (letters, digits, - and _)`);
   }
+  const root = workspaceRoot();
+  if (!root) throw new Error(noWorkspaceError());
   const repos = reposOf(repo);
   const workspaces = repos.map((r) => ({
     repo: r.repo,
     branch: name,
     worktree: envWorktreePath(name, r.dir),
-    sourceRepo: path.join(WORKSPACE_ROOT, r.repo),
+    sourceRepo: path.join(root, r.repo),
     copyNodeModules: !!r.copyNodeModules,
   }));
   return {
@@ -84,17 +107,19 @@ export function planEnvAdd({ name, repo = 'pair', memory = DEFAULT_MEMORY, image
       name: containerOf(name),
       image,
       memory,
-      mount: `${WORKSPACE_ROOT}:/workspace`,
+      mount: `${root}:/workspace`,
       env: { STUDIO_BOX: 'devbox' },
     },
   };
 }
 
 export function planEnvRm(name) {
+  const root = workspaceRoot();
+  if (!root) throw new Error(noWorkspaceError());
   const repos = Object.values(REPOS).map((r) => ({
     repo: r.repo,
     worktree: envWorktreePath(name, r.dir),
-    sourceRepo: path.join(WORKSPACE_ROOT, r.repo),
+    sourceRepo: path.join(root, r.repo),
     branch: name,
   }));
   return { name, repos, container: containerOf(name) };
@@ -117,7 +142,7 @@ export function executeEnvAdd(plan) {
       }
     }
     const c = plan.container;
-    const mountSource = process.env.WORKSPACE_HOST_DIR ?? WORKSPACE_ROOT;
+    const mountSource = process.env.WORKSPACE_HOST_DIR ?? workspaceRoot();
     const containerId = run('docker', [
       'run',
       '-d',
@@ -148,14 +173,20 @@ export function executeEnvAdd(plan) {
         else if (step.kind === 'worktree') {
           run('git', [
             '-C',
-            step.path ? path.dirname(step.path) : WORKSPACE_ROOT,
+            step.path ? path.dirname(step.path) : (workspaceRoot() ?? path.dirname(PRODUCT_ROOT)),
             'worktree',
             'remove',
             '--force',
             step.path,
           ]);
         } else if (step.kind === 'branch')
-          run('git', ['-C', path.join(WORKSPACE_ROOT, step.repo), 'branch', '-D', plan.name]);
+          run('git', [
+            '-C',
+            path.join(workspaceRoot() ?? path.dirname(PRODUCT_ROOT), step.repo),
+            'branch',
+            '-D',
+            plan.name,
+          ]);
       } catch {}
     }
     throw new Error(`env add '${plan.name}' failed and was rolled back: ${e?.message ?? e}`);
@@ -194,13 +225,28 @@ export function executeEnvRm(plan) {
       notes.push(`${w.repo} branch -d: ${(e?.message ?? e).trim()}`);
     }
   }
+  const root = envsRoot();
+  if (root) {
+    const envDir = path.join(root, plan.name);
+    if (existsSync(envDir)) {
+      const leftovers = readdirSync(envDir);
+      if (leftovers.length === 0) {
+        rmSync(envDir, { recursive: true, force: true });
+        removed.push(envDir);
+      } else {
+        notes.push(`env dir kept (non-empty): ${leftovers.join(', ')}`);
+      }
+    }
+  }
   return { name: plan.name, removed, notes };
 }
 
 export function envList() {
   let names = [];
+  const root = envsRoot();
+  if (!root) return [];
   try {
-    names = readdirSync(ENVS_ROOT, { withFileTypes: true })
+    names = readdirSync(root, { withFileTypes: true })
       .filter((d) => d.isDirectory())
       .map((d) => d.name)
       .sort();

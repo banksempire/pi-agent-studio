@@ -22,7 +22,7 @@ async function main() {
     'pair plan: two worktrees under .branch/unit-x with matching branches',
     plan.repos.length === 2 &&
       plan.repos.every(
-        (w) => w.branch === 'unit-x' && w.worktree.startsWith(path.join(m.ENVS_ROOT, 'unit-x')),
+        (w) => w.branch === 'unit-x' && w.worktree.startsWith(path.join(m.envsRoot(), 'unit-x')),
       ),
     JSON.stringify(plan.repos.map((w) => w.repo)),
   );
@@ -58,17 +58,17 @@ async function main() {
   console.log('sandbox: resolution rule');
   report(
     'cwd under .branch/<b>/… resolves to sf-dev-<b>',
-    sandbox.resolveSandboxContainer(path.join(m.ENVS_ROOT, 'mybranch', 'pi-agent-studio')) ===
+    sandbox.resolveSandboxContainer(path.join(m.envsRoot(), 'mybranch', 'pi-agent-studio')) ===
       'sf-dev-mybranch',
   );
   report(
     'task-nested cwd still resolves the top env name',
-    sandbox.resolveSandboxContainer(path.join(m.ENVS_ROOT, 'top', 'tasks', 't1', 'pi-agent-studio')) ===
+    sandbox.resolveSandboxContainer(path.join(m.envsRoot(), 'top', 'tasks', 't1', 'pi-agent-studio')) ===
       'sf-dev-top',
   );
   report(
     'main checkout cwd (workspace root) does not resolve',
-    sandbox.resolveSandboxContainer(path.join(m.WORKSPACE_ROOT, 'pi-agent-studio')) === null,
+    sandbox.resolveSandboxContainer(path.join(m.workspaceRoot(), 'pi-agent-studio')) === null,
   );
   report('outside the workspace does not resolve', sandbox.resolveSandboxContainer('/tmp') === null);
 
@@ -153,12 +153,91 @@ async function main() {
     } finally {
       const rm = m.executeEnvRm(m.planEnvRm(name));
       report(
-        'live: env rm removes container + worktree + ref',
-        !fs.existsSync(path.join(m.ENVS_ROOT, name, 'StudioFramework')),
+        'live: env rm removes container + worktree + ref + env dir',
+        !fs.existsSync(path.join(m.envsRoot(), name)),
         JSON.stringify(rm.removed),
       );
     }
   }
+
+  console.log('workspace root resolution');
+  const os = require('node:os');
+  const fakeWs = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-'));
+  for (const d of ['pi-agent-studio', 'StudioFramework', '.branch']) {
+    fs.mkdirSync(path.join(fakeWs, d));
+  }
+  m.setEnvWorkspaceRoot(fakeWs);
+  report(
+    'setEnvWorkspaceRoot accepts a valid workspace and pins the root',
+    m.workspaceRoot() === fakeWs &&
+      m.envsRoot() === path.join(fakeWs, '.branch') &&
+      m.planEnvAdd({ name: 'ovr-x', repo: 'sf' }).repos[0].sourceRepo ===
+        path.join(fakeWs, 'StudioFramework'),
+  );
+  m.setEnvWorkspaceRoot(os.tmpdir());
+  report('setEnvWorkspaceRoot rejects a non-workspace dir', m.workspaceRoot() === fakeWs);
+  m.setEnvWorkspaceRoot(path.join(fakeWs, 'pi-agent-studio'));
+  report('setEnvWorkspaceRoot walks up from a checkout inside the workspace', m.workspaceRoot() === fakeWs);
+  report(
+    'findWorkspaceRoot returns undefined outside any workspace',
+    m.findWorkspaceRoot(os.tmpdir()) === undefined,
+  );
+
+  console.log('image-mode root resolution (code outside any workspace)');
+  const alienRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'alien-'));
+  const alienSrc = path.join(alienRoot, 'src', 'pi-nest', 'src');
+  fs.mkdirSync(alienSrc, { recursive: true });
+  fs.symlinkSync(
+    path.join(PRODUCT_ROOT, 'node_modules'),
+    path.join(alienRoot, 'src', 'node_modules'),
+    'junction',
+  );
+  for (const mod of ['env-manager.mjs', 'sdk-bridge.mjs', 'layout.mjs', 'provider-env-keys.mjs']) {
+    fs.copyFileSync(path.join(NEST, mod), path.join(alienSrc, mod));
+  }
+  const am = await import(pathToFileURL(path.join(alienSrc, 'env-manager.mjs')));
+  report(
+    'code outside any workspace resolves no root (no silent wrong fallback)',
+    am.workspaceRoot() === undefined && am.envsRoot() === null,
+  );
+  threw = false;
+  try {
+    am.planEnvAdd({ name: 'img-x', repo: 'sf' });
+  } catch (e) {
+    threw = String(e).includes('no workspace root resolved');
+  }
+  report('image-mode env add fails loudly instead of doubling paths', threw);
+  am.setEnvWorkspaceRoot(fakeWs);
+  report(
+    'server --cwd override fixes the image-mode resolution',
+    am.workspaceRoot() === fakeWs &&
+      am.planEnvAdd({ name: 'img-x', repo: 'sf' }).repos[0].sourceRepo ===
+        path.join(fakeWs, 'StudioFramework'),
+  );
+
+  console.log('cli worktreesRoot rule');
+  const binLib = path.join(PRODUCT_ROOT, 'bin', 'lib', 'instances.mjs');
+  const probe = (cwd, extraEnv = {}) => {
+    const { spawnSync } = require('node:child_process');
+    const r = spawnSync(
+      process.execPath,
+      [
+        '-e',
+        `import(${JSON.stringify(pathToFileURL(binLib))}).then((mm) => console.log(mm.worktreesRoot()))`,
+      ],
+      { cwd, encoding: 'utf8', env: { ...process.env, ...extraEnv } },
+    );
+    return r.status === 0 ? r.stdout.trim() : `ERR:${r.status}`;
+  };
+  report(
+    'cli: worktreesRoot follows the workspace from any cwd inside it',
+    probe(fakeWs) === path.join(fakeWs, '.branch') &&
+      probe(path.join(fakeWs, 'pi-agent-studio')) === path.join(fakeWs, '.branch'),
+  );
+  report(
+    'cli: packaged fallback stays the state root under PI_STUDIO_DIR',
+    probe(os.tmpdir(), { PI_STUDIO_DIR: alienRoot }) === path.join(alienRoot, '.branch'),
+  );
 
   console.log(fail === 0 ? `check:envtools PASSED (${pass} ✓)` : `check:envtools FAILED (${fail} ✗)`);
   process.exitCode = fail === 0 ? 0 : 1;

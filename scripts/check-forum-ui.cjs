@@ -7,6 +7,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const { pathToFileURL } = require('node:url');
 const { chromium } = createRequire(path.join(__dirname, '..', 'package.json'))('playwright');
+const { writeStubClient } = require('./lib/stub-backend.cjs');
 const {
   assertMemoryHeadroom,
   installStackCleanup,
@@ -19,7 +20,7 @@ const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
 const RUN_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'forum-ui-check-'));
 const SESSIONS_ROOT = path.join(RUN_ROOT, 'sessions');
 const STUB_STATE_DIR = path.join(RUN_ROOT, 'stub-state');
-const FORUM_DIR = path.join(RUN_ROOT, 'forum');
+const FORUM_DIR = path.join(RUN_ROOT, 'states', 'forum');
 const BACKEND_LOG = '/tmp/forum-ui-check-backend.log';
 const VITE_LOG = '/tmp/forum-ui-check-vite.log';
 const STAMP = 'check-forum-ui:stack';
@@ -249,24 +250,26 @@ async function seedForum() {
     const backendEnv = { ...process.env };
     backendEnv.PI_STUDIO_PORT = String(backendPort);
     backendEnv.PI_STUDIO_HOST = '127.0.0.1';
-    backendEnv.PI_STUDIO_SESSIONS = SESSIONS_ROOT;
-    backendEnv.PI_STUDIO_CWD = TEST_CWD;
+    backendEnv.PI_STUDIO_DIR = RUN_ROOT;
     backendEnv.PI_STUDIO_DB_PATH = path.join(RUN_ROOT, 'studio.db');
     backendEnv.PI_STUDIO_SPILL_PATH = path.join(RUN_ROOT, 'spill.json');
-    backendEnv.PI_STUDIO_STATES_PATH = path.join(RUN_ROOT, 'states.json');
     backendEnv.PI_STUDIO_DRAIN_MS = '3000';
     backendEnv.PI_SDK_DIR = STUB_SDK;
     backendEnv.STUB_STATE_DIR = STUB_STATE_DIR;
-    backendEnv.PI_STUDIO_FORUM_DIR = FORUM_DIR;
     backendEnv.FORUM_GIT = '0';
-    delete backendEnv.FORUM_ROOT;
 
     procs.push(
-      spawnStackProc(spawn, STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: backendEnv,
-        stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
-      }),
+      spawnStackProc(
+        spawn,
+        STAMP,
+        'node',
+        ['src/pi-studio/server/index.mjs', '--sessions', SESSIONS_ROOT, '--cwd', TEST_CWD],
+        {
+          cwd: PRODUCT_ROOT,
+          env: backendEnv,
+          stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
+        },
+      ),
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
 
@@ -1104,25 +1107,27 @@ async function seedForum() {
     );
 
     const degradedPort = await freePort();
+    const degradedStub = writeStubClient(RUN_ROOT);
     const degradedEnv = { ...process.env };
     degradedEnv.PI_STUDIO_PORT = String(degradedPort);
     degradedEnv.PI_STUDIO_HOST = '127.0.0.1';
-    degradedEnv.PI_STUDIO_SESSIONS = path.join(RUN_ROOT, 'sessions-degraded');
-    degradedEnv.PI_STUDIO_CWD = TEST_CWD;
-    degradedEnv.PI_STUDIO_DB_PATH = path.join(RUN_ROOT, 'degraded-studio.db');
-    degradedEnv.PI_STUDIO_SPILL_PATH = path.join(RUN_ROOT, 'degraded-spill.json');
-    degradedEnv.PI_STUDIO_STATES_PATH = path.join(RUN_ROOT, 'degraded-states.json');
+    degradedEnv.PI_STUDIO_DIR = path.join(RUN_ROOT, 'degraded-root');
+    degradedEnv.PI_STUDIO_CLIENT_MODULE = degradedStub.stubPath;
+    degradedEnv.STUB_CONTROL_FILE = degradedStub.controlPath;
     degradedEnv.PI_SDK_DIR = STUB_SDK;
     degradedEnv.STUB_STATE_DIR = STUB_STATE_DIR;
     degradedEnv.FORUM_GIT = '0';
-    delete degradedEnv.PI_STUDIO_FORUM_DIR;
-    delete degradedEnv.FORUM_ROOT;
-    fs.mkdirSync(degradedEnv.PI_STUDIO_SESSIONS, { recursive: true });
-    const degraded = spawnStackProc(spawn, STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-      cwd: PRODUCT_ROOT,
-      env: degradedEnv,
-      stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
-    });
+    const degraded = spawnStackProc(
+      spawn,
+      STAMP,
+      'node',
+      ['src/pi-studio/server/index.mjs', '--cwd', TEST_CWD],
+      {
+        cwd: PRODUCT_ROOT,
+        env: degradedEnv,
+        stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
+      },
+    );
     procs.push(degraded);
     await waitHttp(`http://127.0.0.1:${degradedPort}/api/health`, 'degraded backend');
     const dTopics = await fetchRaw(degradedPort, '/api/forum/topics');
@@ -1139,7 +1144,7 @@ async function seedForum() {
     });
     const dReplyPost = await postJson(degradedPort, '/api/forum/reply', { id: 1, body: 'nope' });
     report(
-      'degraded: boot without a forum dir answers 503 on every forum route (API-only, no browser)',
+      'degraded: stub-client backend (no forum store attached) answers 503 on every forum route (API-only, no browser)',
       dTopics.status === 503 &&
         String(dTopics.body?.error ?? '').includes('forum') &&
         dTags.status === 503 &&
@@ -1165,7 +1170,24 @@ async function seedForum() {
         p.kill('SIGTERM');
       } catch {}
     }
-    fs.rmSync(RUN_ROOT, { recursive: true, force: true });
+    const drainDeadline = Date.now() + 3000;
+    while (Date.now() < drainDeadline && procs.some((p) => p && p.exitCode === null)) {
+      await delay(100);
+    }
+    for (const p of procs) {
+      if (!p || p.exitCode !== null) continue;
+      try {
+        p.kill('SIGKILL');
+      } catch {}
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        fs.rmSync(RUN_ROOT, { recursive: true, force: true });
+        break;
+      } catch {
+        await delay(200);
+      }
+    }
   }
   process.exit(isFailed() ? 1 : 0);
 })().catch((e) => {

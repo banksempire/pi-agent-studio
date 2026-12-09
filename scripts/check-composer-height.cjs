@@ -170,23 +170,35 @@ function seedSession(dir, stamp, marker, reply) {
     console.log(`stack: backend :${backendPort} vite :${vitePort} root ${RUN_ROOT}`);
 
     procs.push(
-      spawnStackProc(spawn, STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(backendPort),
-          PI_STUDIO_HOST: '127.0.0.1',
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_CWD: TEST_CWD,
-          PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
-          PI_STUDIO_SPILL_PATH: path.join(RUN_ROOT, 'spill.json'),
-          PI_STUDIO_STATES_PATH: path.join(RUN_ROOT, 'states.json'),
-          PI_STUDIO_DRAIN_MS: '3000',
-          PI_SDK_DIR: STUB_SDK,
-          STUB_STATE_DIR,
+      spawnStackProc(
+        spawn,
+        STAMP,
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          TEST_CWD,
+          '--states',
+          path.join(RUN_ROOT, 'states.json'),
+        ],
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(backendPort),
+            PI_STUDIO_HOST: '127.0.0.1',
+            PI_STUDIO_DIR: RUN_ROOT,
+            PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
+            PI_STUDIO_SPILL_PATH: path.join(RUN_ROOT, 'spill.json'),
+            PI_STUDIO_DRAIN_MS: '3000',
+            PI_SDK_DIR: STUB_SDK,
+            STUB_STATE_DIR,
+          },
+          stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
         },
-        stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
-      }),
+      ),
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
     procs.push(

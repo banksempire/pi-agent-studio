@@ -461,26 +461,37 @@ async function unitChecks({ report }) {
     writeSessionFile('peak-hours-check');
 
     procs.push(
-      spawnStackProc(spawn, 'check-peak-hours:stack', 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(backendPort),
-          PI_STUDIO_HOST: '127.0.0.1',
-          PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-          STUB_CONTROL_FILE: stub.controlPath,
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_STATES_PATH: STATES_PATH,
-          PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
-          PI_STUDIO_PEAK_HOURS_PATH: PEAK_HOURS_PATH,
-          PI_STUDIO_CWD: RUN_ROOT,
-        },
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/peak-hours-check-backend.log', 'a'),
-          fs.openSync('/tmp/peak-hours-check-backend.log', 'a'),
+      spawnStackProc(
+        spawn,
+        'check-peak-hours:stack',
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          RUN_ROOT,
+          '--states',
+          STATES_PATH,
         ],
-      }),
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(backendPort),
+            PI_STUDIO_HOST: '127.0.0.1',
+            PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+            STUB_CONTROL_FILE: stub.controlPath,
+            PI_STUDIO_DIR: RUN_ROOT,
+            PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
+          },
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/peak-hours-check-backend.log', 'a'),
+            fs.openSync('/tmp/peak-hours-check-backend.log', 'a'),
+          ],
+        },
+      ),
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
     const jfetch = async (p, opts) => {
@@ -531,6 +542,7 @@ async function unitChecks({ report }) {
         contentType: 'application/json',
         body: JSON.stringify({
           models: STUB_MODELS,
+          allModels: STUB_MODELS.map((m) => ({ ...m, hasAuth: true })),
           default: STUB_MODELS[0],
           defaultSource: 'settings',
           defaultThinkingLevel: null,
@@ -1811,6 +1823,7 @@ async function unitChecks({ report }) {
         contentType: 'application/json',
         body: JSON.stringify({
           models: STUB_MODELS,
+          allModels: STUB_MODELS.map((m) => ({ ...m, hasAuth: true })),
           default: STUB_MODELS[0],
           defaultSource: 'settings',
           defaultThinkingLevel: null,
@@ -1827,6 +1840,32 @@ async function unitChecks({ report }) {
     await mpage.waitForSelector('.model-catalog', { timeout: 30000 });
     await mpage.locator('.model-catalog-row', { hasText: 'Stub Pro' }).first().click();
     await delay(300);
+    const mobileCatalogMarker = await mpage.evaluate(() => {
+      const row = document.querySelector('.model-catalog-row--selected');
+      const badges = [...document.querySelectorAll('.model-catalog-row .model-catalog-badge')];
+      const visible = badges.filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.height > 0 && r.width > 0;
+      });
+      const marker = row ? row.querySelector('.model-catalog-badge') : null;
+      const rect = marker ? marker.getBoundingClientRect() : null;
+      return {
+        selectedText: row ? (row.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 60) : '',
+        visibleBadges: visible.length,
+        inSelectedRow: !!marker && rect.height > 0 && rect.width > 0,
+        inNameCell: !!marker?.closest('[data-col="name"]'),
+        text: marker ? (marker.textContent ?? '').trim() : '',
+      };
+    });
+    report(
+      'mobile catalog: the default-model marker renders in the tapped default row\u2019s title line',
+      mobileCatalogMarker.selectedText.includes('Stub Pro') &&
+        mobileCatalogMarker.visibleBadges === 1 &&
+        mobileCatalogMarker.inSelectedRow &&
+        mobileCatalogMarker.inNameCell &&
+        mobileCatalogMarker.text === 'default',
+      JSON.stringify(mobileCatalogMarker),
+    );
     await mpage.locator('.sf-mobile-rp-btn').click();
     await mpage.waitForSelector('[data-sub-body="peak-hours"]', { timeout: 10000 });
     await mpage.locator('[data-sub-body="peak-hours"] .sf-ph-act').click();
@@ -1902,26 +1941,37 @@ async function unitChecks({ report }) {
 
     const secondPort = await freePort();
     procs.push(
-      spawnStackProc(spawn, 'check-peak-hours:stack', 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(secondPort),
-          PI_STUDIO_HOST: '127.0.0.1',
-          PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-          STUB_CONTROL_FILE: stub.controlPath,
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_STATES_PATH: path.join(RUN_ROOT, 'states2.json'),
-          PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio2.db'),
-          PI_STUDIO_PEAK_HOURS_PATH: PEAK_HOURS_PATH,
-          PI_STUDIO_CWD: RUN_ROOT,
-        },
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/peak-hours-check-backend2.log', 'a'),
-          fs.openSync('/tmp/peak-hours-check-backend2.log', 'a'),
+      spawnStackProc(
+        spawn,
+        'check-peak-hours:stack',
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          RUN_ROOT,
+          '--states',
+          path.join(RUN_ROOT, 'states2.json'),
         ],
-      }),
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(secondPort),
+            PI_STUDIO_HOST: '127.0.0.1',
+            PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+            STUB_CONTROL_FILE: stub.controlPath,
+            PI_STUDIO_DIR: RUN_ROOT,
+            PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio2.db'),
+          },
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/peak-hours-check-backend2.log', 'a'),
+            fs.openSync('/tmp/peak-hours-check-backend2.log', 'a'),
+          ],
+        },
+      ),
     );
     await waitHttp(`http://127.0.0.1:${secondPort}/api/health`, 'second backend');
     r = await fetch(`http://127.0.0.1:${secondPort}/api/peak-hours`).then((x) => x.json());

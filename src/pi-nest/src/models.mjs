@@ -1,6 +1,6 @@
 import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { layoutPaths } from './layout.mjs';
 import {
   NEW_CHAT_CWD,
   SESSIONS_ROOT,
@@ -9,6 +9,7 @@ import {
   settingsSdk,
   supportedThinkingLevels,
 } from './sdk-bridge.mjs';
+import { buildSessionResourceOptions } from './skills-injection.mjs';
 import { SUBAGENTS_DIRNAME } from './subagents.mjs';
 
 const CATALOG_TTL_MS = 30 * 1000;
@@ -18,7 +19,7 @@ const VALID_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 const LATEST_CHAT_SCAN_FILES = 8;
 const LATEST_CHAT_TAIL_BYTES = 64 * 1024;
 
-export function serializeModel(m) {
+export function serializeModel(m, keyedProviders) {
   if (!m) return null;
   return {
     id: m.id,
@@ -39,6 +40,7 @@ export function serializeModel(m) {
         }
       : undefined,
     thinkingLevels: supportedThinkingLevels(m),
+    hasAuth: keyedProviders?.has(m.provider) ?? false,
   };
 }
 
@@ -49,6 +51,14 @@ export function findModel(models, term) {
 
 const catalogs = new Map();
 const inflight = new Map();
+let catalogGeneration = 0;
+
+export class SdkAuthUnavailableError extends Error {
+  constructor(reason) {
+    super(`SDK auth surface unavailable: ${reason}`);
+    this.name = 'SdkAuthUnavailableError';
+  }
+}
 
 function evictCatalogs() {
   while (catalogs.size > CATALOG_MAX_ENTRIES) {
@@ -64,15 +74,41 @@ function evictCatalogs() {
   }
 }
 
+async function credentialProviderIds(runtime) {
+  try {
+    const list = await runtime.listCredentials();
+    return new Set(list.map((entry) => entry.providerId));
+  } catch {
+    return new Set();
+  }
+}
+
+export function allModelsOf(runtime, keyedProviders) {
+  if (typeof runtime.getModels !== 'function') return null;
+  try {
+    return runtime.getModels().map((m) => serializeModel(m, keyedProviders));
+  } catch {
+    return null;
+  }
+}
+
 async function fetchCatalog(cwd) {
   const sm = sdk.SessionManager.inMemory(cwd);
-  const { session } = await sdk.createAgentSession({ sessionManager: sm });
+  const resourceOpts = await buildSessionResourceOptions(cwd);
+  const { session } = await sdk.createAgentSession({
+    sessionManager: sm,
+    agentDir: layoutPaths().agentDir,
+    ...resourceOpts,
+  });
   try {
     const models = await session.modelRuntime.getAvailable().catch(() => []);
+    const keyedProviders = await credentialProviderIds(session.modelRuntime);
     return {
       models,
+      allModels: allModelsOf(session.modelRuntime, keyedProviders),
       defaultModel: session.model,
       defaultLevel: session.thinkingLevel ?? null,
+      keyedProviders,
     };
   } finally {
     try {
@@ -85,8 +121,9 @@ function catalogEntryOf(data) {
   return {
     at: Date.now(),
     ...data,
-    serialized: data.models.map(serializeModel),
-    serializedDefault: serializeModel(data.defaultModel),
+    serialized: data.models.map((m) => serializeModel(m, data.keyedProviders)),
+    serializedAll: data.allModels ?? null,
+    serializedDefault: serializeModel(data.defaultModel, data.keyedProviders),
   };
 }
 
@@ -95,20 +132,30 @@ async function catalogFor(cwd) {
   const hit = catalogs.get(key);
   if (hit && Date.now() - hit.at <= CATALOG_TTL_MS) return hit;
   const pending = inflight.get(key);
-  if (pending) return pending;
+  if (pending && pending.gen === catalogGeneration) return pending.p;
+  const gen = catalogGeneration;
   const p = (async () => {
     const data = await fetchCatalog(key);
     const entry = catalogEntryOf(data);
-    catalogs.set(key, entry);
-    evictCatalogs();
+    if (gen === catalogGeneration) {
+      catalogs.set(key, entry);
+      evictCatalogs();
+    }
     return entry;
   })();
-  inflight.set(key, p);
+  const pendingEntry = { gen, p };
+  inflight.set(key, pendingEntry);
   try {
     return await p;
   } finally {
-    inflight.delete(key);
+    if (inflight.get(key) === pendingEntry) inflight.delete(key);
   }
+}
+
+export function invalidateCatalogCache() {
+  catalogGeneration += 1;
+  catalogs.clear();
+  inflight.clear();
 }
 
 function agentSettings() {
@@ -230,7 +277,7 @@ function effectiveDefault(cat) {
 function defaultView(cat) {
   const eff = effectiveDefault(cat);
   return {
-    default: serializeModel(eff.model) ?? cat.serializedDefault ?? null,
+    default: serializeModel(eff.model, cat.keyedProviders) ?? cat.serializedDefault ?? null,
     defaultSource: eff.source,
     defaultThinkingLevel: eff.level,
   };
@@ -254,6 +301,7 @@ export async function getModelsData(registry, file) {
     const cat = await catalogFor(NEW_CHAT_CWD);
     return {
       models: cat.serialized,
+      allModels: cat.serializedAll ?? cat.serialized.map((m) => ({ ...m, hasAuth: true })),
       ...defaultView(cat),
       current: null,
       currentThinkingLevel: cat.defaultLevel,
@@ -264,24 +312,34 @@ export async function getModelsData(registry, file) {
     const cat = await catalogFor(pending.cwd);
     return {
       models: cat.serialized,
+      allModels: cat.serializedAll ?? cat.serialized.map((m) => ({ ...m, hasAuth: true })),
       ...defaultView(cat),
-      current: serializeModel(pending.model) ?? cat.serializedDefault,
+      current: serializeModel(pending.model, cat.keyedProviders) ?? cat.serializedDefault,
       currentThinkingLevel: pending.thinkLevel ?? cat.defaultLevel,
     };
   }
   const live = await registry.open(file);
   const models = await live.session.modelRuntime.getAvailable().catch(() => []);
+  const keyedProviders = await credentialProviderIds(live.session.modelRuntime);
   return {
-    models: models.map(serializeModel),
+    models: models.map((m) => serializeModel(m, keyedProviders)),
+    allModels:
+      allModelsOf(live.session.modelRuntime, keyedProviders) ??
+      models.map((m) => ({ ...serializeModel(m, keyedProviders), hasAuth: true })),
     default: null,
-    current: serializeModel(live.session.model),
+    current: serializeModel(live.session.model, keyedProviders),
     currentThinkingLevel: live.session.thinkingLevel ?? null,
   };
 }
 
 export async function refreshCatalog() {
   const sm = sdk.SessionManager.inMemory(NEW_CHAT_CWD);
-  const { session } = await sdk.createAgentSession({ sessionManager: sm });
+  const resourceOpts = await buildSessionResourceOptions(NEW_CHAT_CWD);
+  const { session } = await sdk.createAgentSession({
+    sessionManager: sm,
+    agentDir: layoutPaths().agentDir,
+    ...resourceOpts,
+  });
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);
@@ -292,16 +350,21 @@ export async function refreshCatalog() {
       clearTimeout(timer);
     }
     const errors = [...(result?.errors?.keys() ?? [])];
+    const keyedProviders = await credentialProviderIds(session.modelRuntime);
+    const availableModels = session.modelRuntime.getAvailableSnapshot();
     const entry = catalogEntryOf({
-      models: session.modelRuntime.getAvailableSnapshot(),
+      models: availableModels,
+      allModels: allModelsOf(session.modelRuntime, keyedProviders),
       defaultModel: session.model,
       defaultLevel: session.thinkingLevel ?? null,
+      keyedProviders,
     });
     catalogs.clear();
     catalogs.set(NEW_CHAT_CWD, entry);
     return {
       errors,
       models: entry.serialized,
+      allModels: entry.serializedAll ?? entry.serialized.map((m) => ({ ...m, hasAuth: true })),
       ...defaultView(entry),
       current: null,
       currentThinkingLevel: entry.defaultLevel,
@@ -311,6 +374,86 @@ export async function refreshCatalog() {
       session.dispose();
     } catch {}
   }
+}
+
+const API_KEY_PATH_PATTERN = /api[-_ ]?key|bearer/i;
+
+function requireRuntimeMethod(runtime, method) {
+  if (typeof runtime?.[method] !== 'function') {
+    throw new SdkAuthUnavailableError(`modelRuntime.${method} missing`);
+  }
+}
+
+async function withAuthRuntime(fn) {
+  const sm = sdk.SessionManager.inMemory(NEW_CHAT_CWD);
+  const resourceOpts = await buildSessionResourceOptions(NEW_CHAT_CWD);
+  const { session } = await sdk.createAgentSession({
+    sessionManager: sm,
+    agentDir: layoutPaths().agentDir,
+    ...resourceOpts,
+  });
+  try {
+    return await fn(session.modelRuntime);
+  } finally {
+    try {
+      session.dispose();
+    } catch {}
+  }
+}
+
+function loginInteraction(providerId, apiKey) {
+  return {
+    prompt(prompt) {
+      if (prompt.type === 'select') {
+        const options = [...(prompt.options ?? [])];
+        if (options.length <= 1) return options[0]?.id ?? '';
+        const hit = options.find((o) => API_KEY_PATH_PATTERN.test(`${o.id} ${o.label ?? ''}`));
+        return (hit ?? options[0]).id;
+      }
+      if (prompt.type === 'secret') return apiKey;
+      throw new Error(
+        `provider ${providerId} requires additional login fields the web flow does not support; use pi-agent-studio tui to sign in`,
+      );
+    },
+    notify(event) {
+      try {
+        console.log(`[pi-nest] auth login event: ${event?.type ?? 'unknown'}`);
+      } catch {}
+    },
+  };
+}
+
+export async function listAuthProviders() {
+  return withAuthRuntime(async (runtime) => {
+    requireRuntimeMethod(runtime, 'listCredentials');
+    const keyed = new Set((await runtime.listCredentials()).map((entry) => entry.providerId));
+    const known =
+      typeof runtime.getProviders === 'function' ? runtime.getProviders().map((p) => String(p.id)) : [];
+    const ids = new Set([...known, ...keyed]);
+    return [...ids].sort((a, b) => a.localeCompare(b)).map((id) => ({ id, hasKey: keyed.has(id) }));
+  });
+}
+
+export async function addApiKey(provider, apiKey) {
+  const id = String(provider ?? '').trim();
+  const key = String(apiKey ?? '').trim();
+  if (!id) throw new Error('provider required');
+  if (!key) throw new Error('apiKey required');
+  return withAuthRuntime(async (runtime) => {
+    requireRuntimeMethod(runtime, 'login');
+    await runtime.login(id, 'api_key', loginInteraction(id, key));
+    invalidateCatalogCache();
+  });
+}
+
+export async function removeApiKey(provider) {
+  const id = String(provider ?? '').trim();
+  if (!id) throw new Error('provider required');
+  return withAuthRuntime(async (runtime) => {
+    requireRuntimeMethod(runtime, 'logout');
+    await runtime.logout(id);
+    invalidateCatalogCache();
+  });
 }
 
 export async function setDefaultModel({ model, thinkLevel }) {
@@ -345,6 +488,7 @@ export async function setDefaultModel({ model, thinkLevel }) {
   return {
     errors: [],
     models: entry.serialized,
+    allModels: entry.serializedAll ?? entry.serialized.map((m) => ({ ...m, hasAuth: true })),
     ...defaultView(entry),
     current: null,
     currentThinkingLevel: entry.defaultLevel,
@@ -355,7 +499,7 @@ function clearExplicitDefault() {
   const Mod = settingsManagerMod;
   const Storage = Mod?.FileSettingsStorage;
   if (!Storage) throw new Error('Settings unavailable');
-  const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.pi', 'agent');
+  const agentDir = process.env.PI_CODING_AGENT_DIR ?? layoutPaths().agentDir;
   const storage = new Storage(NEW_CHAT_CWD, agentDir);
   storage.withLock('global', (current) => {
     let s;
@@ -371,7 +515,7 @@ function clearExplicitDefault() {
         changed = true;
       }
     }
-    return changed ? `${JSON.stringify(s, null, 2)}\n` : undefined;
+    return changed ? JSON.stringify(s, null, 2) : undefined;
   });
 }
 

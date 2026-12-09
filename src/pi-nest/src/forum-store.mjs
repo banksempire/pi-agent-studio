@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { layoutPaths } from './layout.mjs';
 
 export const BODY_LIMIT = 256 * 1024;
 
@@ -38,9 +39,8 @@ const INDEX_TABLES = ['meta', 'topics', 'topic_tags', 'posts', 'tag_groups'];
 
 export class ForumError extends Error {}
 
-export function resolveForumDir(env = process.env) {
-  const dir = env.PI_STUDIO_FORUM_DIR ?? env.FORUM_ROOT;
-  return typeof dir === 'string' && dir.trim() ? dir : null;
+export function resolveForumDir() {
+  return layoutPaths().forumDir;
 }
 
 let mutationTail = Promise.resolve();

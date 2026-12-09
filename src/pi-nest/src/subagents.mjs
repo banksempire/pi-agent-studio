@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { SlotGovernor } from './governor.mjs';
+import { layoutPaths } from './layout.mjs';
 import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 import { sdk, supportedThinkingLevels, textOf, typebox } from './sdk-bridge.mjs';
+import { buildSessionResourceLoader, childLoaderOptions, productSkillsDir } from './skills-injection.mjs';
 import { sweepRunServices } from './teardown.mjs';
 import {
   applyItem,
@@ -181,7 +183,7 @@ export function truncate(text, cap = TOOL_RESULT_CAP, location = '') {
 const SHOW_RESULT_MAX_LINES = 2000;
 const SHOW_RESULT_MAX_BYTES = 50 * 1024;
 const FORUM_UNCONFIGURED =
-  'forum store is not configured on this backend (PI_STUDIO_FORUM_DIR / FORUM_ROOT unset) - the forum is unavailable, keep everything in your messages';
+  'forum store is not configured on this backend (stub client mode - no forum store attached) - the forum is unavailable, keep everything in your messages';
 
 function showPaged(rendered, offset, limit) {
   const all = String(rendered ?? '').split('\n');
@@ -236,6 +238,7 @@ export function createSubagentManager({
   resolveTierConfig = null,
   loadRoleRegistry: loadRoles = null,
   forumStore = null,
+  workspaceRoot = null,
 } = {}) {
   const governor = sharedGovernor ?? new SlotGovernor(limits);
   const rolesLoader = loadRoles ?? loadRoleRegistry;
@@ -332,25 +335,31 @@ export function createSubagentManager({
     return path.join(baseDir(run.parent), run.id, 'transcript.jsonl');
   }
 
-  function childSession(run, parentSession, modelRuntime, model, thinkingLevel) {
+  async function childSession(run, parentSession, modelRuntime, model, thinkingLevel) {
     const parent = parentSession ?? getSession(run.parent);
     const cwd = resolveRunCwd(run, parent);
     const dir = path.join(baseDir(run.parent), run.id);
     mkdirSync(dir, { recursive: true });
     const sm = new sdk.SessionManager(cwd, dir, path.join(dir, 'transcript.jsonl'), true);
-    const loader = new sdk.DefaultResourceLoader({
-      cwd,
-      agentDir: sdk.getAgentDir(),
-      appendSystemPromptOverride: (base) => [
-        ...base,
-        [run.mode === 'write' ? SUBAGENT_CONTRACT_WRITE : SUBAGENT_CONTRACT, run.roleContract]
-          .filter(Boolean)
-          .join(' '),
-      ],
-    });
+    const appendContract = (base) => [
+      ...base,
+      [run.mode === 'write' ? SUBAGENT_CONTRACT_WRITE : SUBAGENT_CONTRACT, run.roleContract]
+        .filter(Boolean)
+        .join(' '),
+    ];
+    const injectedLoader = await buildSessionResourceLoader(cwd, childLoaderOptions(appendContract));
+    const loader =
+      injectedLoader ??
+      new sdk.DefaultResourceLoader({
+        cwd,
+        agentDir: sdk.getAgentDir(),
+        additionalSkillPaths: [productSkillsDir()],
+        ...childLoaderOptions(appendContract),
+      });
     return sdk.createAgentSession({
       cwd,
       sessionManager: sm,
+      agentDir: layoutPaths().agentDir,
       resourceLoader: loader,
       modelRuntime: modelRuntime ?? parent?.modelRuntime,
       model: model ?? parent?.model ?? undefined,
@@ -433,7 +442,9 @@ export function createSubagentManager({
           run.status = 'failed';
           run.timedOut = true;
           run.error = 'timed out';
-          const sweep = await sweepRunServices(resolveRunCwd(run, parentSession));
+          const sweep = await sweepRunServices(resolveRunCwd(run, parentSession), {
+            sharedRoot: workspaceRoot,
+          });
           if (sweep.killed.length > 0) {
             run.error += `; teardown killed ${sweep.killed.length} orphaned service process(es)`;
           }

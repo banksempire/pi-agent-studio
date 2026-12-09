@@ -6,11 +6,16 @@ import { defineConfig } from 'vite';
 import { sfPwa } from '../StudioFramework/src/pwa/vite';
 
 function apiProxyTarget() {
-  try {
-    const stateDir = process.env.PI_STUDIO_STATE_DIR ?? path.resolve(process.cwd(), '..', '.studio', 'state');
-    const rec = JSON.parse(fs.readFileSync(path.join(stateDir, 'pids', 'web.json'), 'utf8'));
-    if (rec?.pid === process.pid && rec?.backendPort) return `http://127.0.0.1:${Number(rec.backendPort)}`;
-  } catch {}
+  const stateDirs = [
+    ...(process.env.PI_STUDIO_DIR ? [process.env.PI_STUDIO_DIR] : []),
+    path.resolve(process.cwd(), '..', '.studio', 'state'),
+  ];
+  for (const dir of stateDirs) {
+    try {
+      const rec = JSON.parse(fs.readFileSync(path.join(dir, 'pids', 'web.json'), 'utf8'));
+      if (rec?.pid === process.pid && rec?.backendPort) return `http://127.0.0.1:${Number(rec.backendPort)}`;
+    } catch {}
+  }
   return process.env.PI_API_PROXY ?? 'http://127.0.0.1:7494';
 }
 

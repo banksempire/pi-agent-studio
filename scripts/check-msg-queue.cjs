@@ -156,39 +156,50 @@ function baseEnv(port) {
     ...process.env,
     PI_STUDIO_PORT: String(port),
     PI_STUDIO_HOST: '127.0.0.1',
-    PI_STUDIO_SESSIONS: SESSIONS_ROOT,
+    PI_STUDIO_DIR: RUN_ROOT,
     PI_STUDIO_DB_PATH: DB_PATH,
-    PI_STUDIO_CWD: RUN_ROOT,
     PI_STUDIO_QUEUE_HOLD_MS: String(HOLD_MS),
     PI_STUDIO_DRAIN_MS: '1500',
   };
 }
 
 function spawnClientBackend(port, stub) {
-  return spawnStackProc(spawn, SUITE_STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-    detached: true,
-    cwd: PRODUCT_ROOT,
-    env: {
-      ...baseEnv(port),
-      PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-      STUB_CONTROL_FILE: stub.controlPath,
-      STUB_PROMPT_LOG: PROMPT_LOG,
+  return spawnStackProc(
+    spawn,
+    SUITE_STAMP,
+    'node',
+    ['src/pi-studio/server/index.mjs', '--sessions', SESSIONS_ROOT, '--cwd', RUN_ROOT],
+    {
+      detached: true,
+      cwd: PRODUCT_ROOT,
+      env: {
+        ...baseEnv(port),
+        PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+        STUB_CONTROL_FILE: stub.controlPath,
+        STUB_PROMPT_LOG: PROMPT_LOG,
+      },
+      stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
     },
-    stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
-  });
+  );
 }
 
 function spawnSdkBackend(port) {
-  return spawnStackProc(spawn, SUITE_STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-    detached: true,
-    cwd: PRODUCT_ROOT,
-    env: {
-      ...baseEnv(port),
-      PI_SDK_DIR: STUB_SDK,
-      STUB_STATE_DIR: SDK_STATE_DIR,
+  return spawnStackProc(
+    spawn,
+    SUITE_STAMP,
+    'node',
+    ['src/pi-studio/server/index.mjs', '--sessions', SESSIONS_ROOT, '--cwd', RUN_ROOT],
+    {
+      detached: true,
+      cwd: PRODUCT_ROOT,
+      env: {
+        ...baseEnv(port),
+        PI_SDK_DIR: STUB_SDK,
+        STUB_STATE_DIR: SDK_STATE_DIR,
+      },
+      stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
     },
-    stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
-  });
+  );
 }
 
 function uiQueueRows() {

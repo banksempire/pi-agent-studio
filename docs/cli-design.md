@@ -53,11 +53,13 @@ stack start (persisting it as a tombstone) and wires web to it via ENV.
 | `web` | Persisted in instance config; stable across restarts | Unique across instances; `main` = 17000; `review` pins 17001; dev branches auto-pick 17002-17009 (the container only exposes 17000-17019; 17010-17019 belong to quant-studio); never 7494; no other instance may use 17000 |
 | `backend` | Ephemeral; recorded in runtime state for the stack's lifetime | Chosen at `up` from free ports, loopback bind |
 
-Wiring per launch (CLI composes child argv; it never injects env):
+Wiring per launch (CLI composes child argv; the one injected env is
+`PI_STUDIO_DIR=<instance state dir>`, each service's layout root):
 - backend ← `--port`, `--host 127.0.0.1`, `--sessions`, `--cwd`, `--db`,
   `--spill` (+ `--states` when the instance has one)
-- web ← proxy target via the web pidfile record (`backendPort`, matched by
-  pid inside vite.config.ts); `PI_API_PROXY` stays the manual/container channel
+- web ← proxy target via the web pidfile record (`<instance state
+  dir>/pids/web.json` — `backendPort`, matched by pid inside vite.config.ts);
+  `PI_API_PROXY` stays the manual/container channel
 
 Services resolve argv > env > defaults, so CLI wiring always wins over any
 ambient env, and the child environ stays exactly as the caller set it — agent
@@ -134,7 +136,10 @@ line to `<state>/audit.log` (ts, reason, service, pid, caller argv).
 - Default `<workdir>` is the main pair root (e.g. `/workspace/sf`), so branches
   live at `/workspace/sf/.branch/<branch>/` — on the same filesystem as the
   repos by construction (`node_modules` can be hardlink-copied, never a full
-  install). `PI_STUDIO_WORKTREES` overrides the root if you want it elsewhere.
+  install). The branch-folder root derives from the layout law: when
+  `PI_STUDIO_DIR` is exported it is `<PI_STUDIO_DIR>/.branch` (product-mode
+  semantics — dev checkouts normally do not export it), else the main pair
+  root's `.branch/`; the historical `PI_STUDIO_WORKTREES` override is removed.
 - **One branch = one folder = one instance.** Instance id == branch name;
   `worktree rm <id> --purge` deletes the whole folder — worktrees, sessions
   and runtime state included — leaving nothing behind on the machine.
@@ -176,8 +181,8 @@ lives inside the sf folder**: the instance registry at
 `<workdir>/.studio/config/`, main's runtime state at `<workdir>/.studio/state/`,
 branch folders under `<workdir>/.branch/`. Legacy `~/.config/…` and
 `~/.local/state/…` records are migrated into `.studio/` on first use
-(one-time; `PI_STUDIO_CONFIG_DIR` / `PI_STUDIO_STATE_DIR` still override,
-e.g. for the hermetic check suite).
+(one-time; the `PI_STUDIO_CONFIG_DIR`/`PI_STUDIO_STATE_DIR` overrides are
+removed — check suites redirect via `PI_STUDIO_DIR`, the one product env var).
 
 ### 4a. Task worktrees — write sub-agents (`worktree add-task <parent> <task>`)
 
@@ -212,13 +217,16 @@ worktrees give each one its own tree, stacked on the coordinator's dev branch:
 
 | Instance | Sessions dir | Why |
 |:--|:--|:--|
-| `main` (product) | `~/.pi/agent/sessions` (default) | **Shared with the pi TUI on purpose** — TUI is the fallback UI if the web stack is down; web UI can prompt TUI sessions as today |
+| `main` (product) | `<PI_STUDIO_DIR>/states/sessions` (the layout default) | **Shared with the bundled TUI on purpose** — `pi-agent-studio tui` points at the same profile (`<root>/config/agent`) and sessions dir; web UI can prompt TUI sessions as today |
 | `test`, `dev-*` | `<pairRoot>/.studio/sessions` | Isolated from `main` and from each other; gitignored; disposable with the worktree |
 
-- The backend gets `PI_STUDIO_SESSIONS`, set to the instance's dir by the CLI.
-- `PI_STUDIO_STATES_PATH` is always set per instance
-  (`<pairRoot>/.studio/states.json`) — two backends sharing the default
-  `~/.pi/agent/studio-session-states.json` would clobber each other.
+- Service wiring is argv-only with one exception: the CLI injects
+  `PI_STUDIO_DIR=<instance state dir>`, so each service boots its own layout
+  root — sessions default to `<PI_STUDIO_DIR>/states/sessions` and the
+  session states file to `<PI_STUDIO_DIR>/states/studio-session-states.json`.
+  The historical `PI_STUDIO_SESSIONS` / `PI_STUDIO_STATES_PATH` env
+  injections are removed; two backends sharing one states file would still
+  clobber each other, which the per-instance layout roots prevent.
 - Guard: starting an instance whose sessions dir equals another live
   instance's → **hard error**. This is what enforces "main / test / dev
   sessions never mix".
@@ -235,7 +243,7 @@ Every tunable resolves through four layers, first hit wins:
 | Layer | Example | Who sets it |
 |:--|:--|:--|
 | 1. CLI args | `pi-agent-studio up --port web=7601 --sessions /tmp/s` | Ad-hoc override; never persisted |
-| 2. Environment | `PI_STUDIO_PORT`, `PI_STUDIO_SESSIONS`, … | Shell / container |
+| 2. Environment | `PI_STUDIO_DIR` + tuning knobs (`PI_STUDIO_PORT`, …) | Shell / container |
 | 3. Instance config | `<workdir>/.studio/config/instances/<id>.json` | `pi-agent-studio init` / `instance set` |
 | 4. Built-in defaults | see §10 table | The services themselves |
 
@@ -362,19 +370,19 @@ CLI passes; env is the container/manual channel):
 |:--|:--|:--|:--|
 | `--port` | `PI_STUDIO_PORT` | `7494` | backend bind port |
 | `--host` | `PI_STUDIO_HOST` | `127.0.0.1` | loopback bind; the web /api proxy is the only intended entry |
-| `--sessions` | `PI_STUDIO_SESSIONS` | `~/.pi/agent/sessions` | sessions root (`src/pi-nest/src/sdk-bridge.mjs`, configured via `configureSessionPaths`) |
-| `--cwd` | `PI_STUDIO_CWD` | `/workspace/sf` | new-chat working dir / session-tree root |
+| `--sessions` | — | `<PI_STUDIO_DIR>/states/sessions` | sessions root (`src/pi-nest/src/sdk-bridge.mjs`; `PI_STUDIO_SESSIONS` removed — the layout owns the default) |
+| `--cwd` | — | home | new-chat working dir (`NEW_CHAT_CWD`, default home; `PI_STUDIO_CWD` removed — instances pin it via instance config, passed as argv) |
 | `--db` | `PI_STUDIO_DB_PATH` | `<spill dir>/studio.db` | SQLite journal location |
 | `--spill` | `PI_STUDIO_SPILL_PATH` | — | legacy: a leftover `backend-spill.json` here is imported into the journal once on boot |
-| `--states` | `PI_STUDIO_STATES_PATH` | `~/.pi/agent/studio-session-states.json` | legacy states import / stub-mode persist |
-| — | `PI_STUDIO_PEAK_HOURS_PATH` | `<db dir>/peak-hours.json` | peak-hours store location |
+| `--states` | — | `<PI_STUDIO_DIR>/states/studio-session-states.json` | legacy states import / stub-mode persist (`PI_STUDIO_STATES_PATH` removed — layout-owned default) |
+| — | — | `<journal dir>/peak-hours.json` | peak-hours store location (next to the layout journal; `PI_STUDIO_PEAK_HOURS_PATH` removed) |
 | — | `PI_API_PROXY` | `http://127.0.0.1:7494` | web proxy target (manual/container); CLI-spawned webs take it from the pid-matched pidfile record instead |
 | — | `PI_STUDIO_CACHE_MAX_BYTES` | 128 MB | session-parse cache budget, LRU whole-file eviction |
 | — | `PI_STUDIO_DRAIN_MS` | 45000 | SIGTERM drain deadline; CLI stop grace = deadline + 20s |
-| — | `PI_STUDIO_RESUME` / `PI_STUDIO_RESUME_MODE` | `on` / `nudge` | `off` disables interrupted-run resume; mode `nudge` / `replay` / `skip` |
+| — | — | `nudge` | interrupted-run resume mode is fixed at `nudge` (`PI_STUDIO_RESUME` / `PI_STUDIO_RESUME_MODE` are removed) |
 | — | `PI_STUDIO_CLIENT_MODULE` | — | test seam: ESM module exporting `createClient()` replaces the registry (check suites; passes to CLI-spawned backends via inherited env) |
 | — | `PI_SDK_DIR` / `PI_REAL_SDK_DIR` / `STUB_*` | — | SDK resolution and stub-SDK state (test seams; inherited, never injected) |
-| CLI only | `PI_STUDIO_WORKTREES` | `<pairRoot>/.branch` | branch-folder root (same filesystem as the repos) |
+| CLI only | — | `<pairRoot>/.branch` (or `<PI_STUDIO_DIR>/.branch` when `PI_STUDIO_DIR` is exported) | branch-folder root (same filesystem as the repos; `PI_STUDIO_WORKTREES` removed) |
 | CLI only | `PI_STUDIO_WEB_HOST` / `PI_STUDIO_WEB_PORT` | instance config | web bind host / port fallbacks below args and above instance config |
 
 Container usage: the CLI is the only supported way to start an instance —
@@ -394,7 +402,7 @@ single services.
 | Stale pidfiles (dead PID) | warn, auto-fixable |
 | Backend `/api/health` (heap %, RSS %) | err unreachable; warn heap ≥85% / RSS ≥80% |
 | Live agent count on the backend | info (context for restarts) |
-| Orphan sweep under `--fix` | kills unattributed service processes — but only with the default registry; under `PI_STUDIO_CONFIG_DIR`/`PI_STUDIO_STATE_DIR` (isolated registries, e.g. check runs) it reports them and leaves them alone |
+| Orphan sweep under `--fix` | kills unattributed service processes — but only with the default registry; under an isolated registry (ambient `PI_STUDIO_DIR`, e.g. check runs) it reports them and leaves them alone |
 | Heap snapshot files present | warn, auto-fixable via `clean` |
 | Per-worktree: `../StudioFramework/src` resolvable, `node_modules` present in this worktree | err |
 | Checked-out branch ≠ recorded branch | warn |
@@ -414,8 +422,9 @@ single services.
   `<workdir>/.studio/state/instances/main/` for main's pidfiles/logs/lock
   (branch instances keep state in their branch folder) — all inside the sf
   folder so they survive container restarts;
-  both relocatable via `PI_STUDIO_CONFIG_DIR` / `PI_STUDIO_STATE_DIR` for tests
-  and containers.
+  relocatable via `PI_STUDIO_DIR` (the one product env var) for tests and
+  containers — the historical `PI_STUDIO_CONFIG_DIR`/`PI_STUDIO_STATE_DIR`
+  overrides are removed.
 - Regression: `npm run check:cli` (`scripts/check-cli.cjs`) — 21 assertions
   covering worktree pair creation, up with ENV-pinned ports, sessions
   isolation, the backend guard (exit 5), graceful drain/spill/restore, port

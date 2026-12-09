@@ -36,13 +36,16 @@ npm run dev      # frontend: vite → 0.0.0.0:17000 (proxies /api → 7494)
 ```
 
 Open http://localhost:17000. Backend config resolves argv > env > default —
-the CLI wires services via argv (`--port`, `--sessions`, `--db`, …) and never
-injects env. For manual/container starts, env works directly:
-`PI_STUDIO_PORT` (7494), `PI_STUDIO_CWD` (new-chat working dir, default
-`/workspace/sf`), `PI_SDK_DIR` (default: global pi install),
-`PI_STUDIO_DRAIN_MS` (grace period for in-flight prompts on SIGTERM,
-default 45000), `PI_STUDIO_SPILL_PATH` (where queued prompts are spilled
-across a graceful restart). On SIGTERM the backend drains running prompts
+the CLI wires services via argv (`--port`, `--sessions`, `--cwd`, `--db`, …) and injects
+one env var, `PI_STUDIO_DIR` (the instance's layout root). For manual/container
+starts, env works directly: `PI_STUDIO_DIR` (the one product env var — the
+state root, default `~/.pi-agent-studio/`; every state path derives from it),
+`PI_STUDIO_PORT` (7494), `PI_SDK_DIR` (test seam; default resolves the pinned dep
+`@earendil-works/pi-coding-agent` from this checkout's `node_modules` — no
+global pi install), `PI_STUDIO_DRAIN_MS` (grace period for in-flight prompts
+on SIGTERM, default 45000), `PI_STUDIO_SPILL_PATH` (override for where queued
+prompts are spilled across a graceful restart; default derives from the layout
+root). On SIGTERM the backend drains running prompts
 (aborting at the deadline), spills queued prompts to disk and exits 0; on
 boot a leftover spill file is consumed and the queued prompts resume.
 

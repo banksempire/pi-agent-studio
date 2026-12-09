@@ -116,21 +116,32 @@ function deepEqual(a, b) {
     console.log(`stack: backend :${backendPort} vite :${vitePort}`);
 
     procs.push(
-      spawnStackProc(spawn, STACK_STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(backendPort),
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
-          PI_STUDIO_STATES_PATH: path.join(RUN_ROOT, 'states.json'),
-          PI_STUDIO_CWD: RUN_ROOT,
-          PI_SDK_DIR: STUB_SDK,
-          STUB_STATE_DIR: path.join(RUN_ROOT, 'stub-state'),
-          PI_STUDIO_MODEL_TIERS_PATH: TIERS_PATH,
+      spawnStackProc(
+        spawn,
+        STACK_STAMP,
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          RUN_ROOT,
+          '--states',
+          path.join(RUN_ROOT, 'states.json'),
+        ],
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(backendPort),
+            PI_STUDIO_DIR: RUN_ROOT,
+            PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
+            PI_SDK_DIR: STUB_SDK,
+            STUB_STATE_DIR: path.join(RUN_ROOT, 'stub-state'),
+          },
+          stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
         },
-        stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
-      }),
+      ),
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
 
@@ -296,7 +307,7 @@ function deepEqual(a, b) {
       return false;
     };
 
-    const catalogBtn = (label) => page.locator(`.model-catalog-bar button:text-is("${label}")`).first();
+    const catalogBtn = (label) => page.locator(`.model-catalog button:text-is("${label}")`).first();
     const dialogBtn = (label) => page.locator('.sf-dialog-foot button', { hasText: label }).first();
     const dialogGone = () =>
       page
@@ -317,32 +328,59 @@ function deepEqual(a, b) {
     await page.waitForSelector('.model-catalog', { timeout: 20000 });
 
     const toolbar = await page.evaluate(() => {
-      const bar = document.querySelector('.model-catalog-bar');
+      const bar = document.querySelector('.model-catalog .sf-tbl-search');
       if (!bar) return null;
+      const label = (b) => (b.textContent ?? '').trim();
       const btns = [...bar.querySelectorAll('button')];
-      const configs = btns.filter((b) => (b.textContent ?? '').trim() === 'Config');
-      const refreshes = btns.filter((b) => (b.textContent ?? '').trim() === 'Refresh');
-      if (configs.length !== 1 || refreshes.length !== 1) {
-        return { present: false, configs: configs.length, refreshes: refreshes.length };
-      }
-      const config = configs[0];
-      const refresh = refreshes[0];
-      const order = btns.indexOf(config) < btns.indexOf(refresh);
-      const adjacent =
-        config.nextElementSibling === refresh || btns.indexOf(refresh) === btns.indexOf(config) + 1;
-      const a = config.getBoundingClientRect();
-      const b = refresh.getBoundingClientRect();
-      const geometry = Math.abs(a.top - b.top) < 2 && a.right <= b.left + 0.5;
-      return { present: true, order, adjacent, geometry };
+      const plus = btns.filter((b) => label(b) === '+');
+      const configs = btns.filter((b) => label(b) === 'Config');
+      const refreshes = btns.filter((b) => label(b) === 'Refresh');
+      const legacy = btns.filter((b) => ['Add', 'All models', 'Available only'].includes(label(b)));
+      const lead = bar.querySelector('.sf-tbl-search-side:not(.sf-tbl-search-side--end)');
+      const end = bar.querySelector('.sf-tbl-search-side--end');
+      const input = bar.querySelector('.sf-tbl-search-input');
+      const count = bar.querySelector('[data-testid="model-catalog-count"]');
+      const config = configs[0] ?? null;
+      const refresh = refreshes[0] ?? null;
+      const center = (el) => (el.getBoundingClientRect().top + el.getBoundingClientRect().bottom) / 2;
+      const plusInLead = plus.length === 1 && !!lead && lead.contains(plus[0]);
+      const plusLeftOfSearch =
+        plus.length === 1 &&
+        !!input &&
+        plus[0].getBoundingClientRect().right <= input.getBoundingClientRect().left + 0.5;
+      const plusOnBarRow = plus.length === 1 && !!input && Math.abs(center(plus[0]) - center(input)) < 3;
+      const endOwns = !!end && !!config && !!refresh && end.contains(config) && end.contains(refresh);
+      const countFirst =
+        !!count && !!config && !!(count.compareDocumentPosition(config) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const adjacent = !!config && !!refresh && config.nextElementSibling === refresh;
+      const a = config?.getBoundingClientRect();
+      const b = refresh?.getBoundingClientRect();
+      const geometry = !!a && !!b && Math.abs(a.top - b.top) < 2 && a.right <= b.left + 0.5;
+      return {
+        counts: {
+          plus: plus.length,
+          configs: configs.length,
+          refreshes: refreshes.length,
+          legacy: legacy.length,
+        },
+        plusInLead,
+        plusLeftOfSearch,
+        plusOnBarRow,
+        endOwns,
+        countFirst,
+        adjacent,
+        geometry,
+        present: plus.length === 1 && configs.length === 1 && refreshes.length === 1 && legacy.length === 0,
+      };
     });
     report(
-      "catalog toolbar renders exactly one 'Config' and one 'Refresh' button",
-      !!toolbar && toolbar.present,
+      "catalog toolbar renders exactly one '+' and one 'Config' and one 'Refresh' — the availability toggle is gone",
+      !!toolbar && toolbar.present && toolbar.plusInLead && toolbar.endOwns && toolbar.countFirst,
       JSON.stringify(toolbar),
     );
     report(
-      'Config button is the immediate LEFT sibling of Refresh (DOM order first, same row, no gap)',
-      !!toolbar && toolbar.present && toolbar.order && toolbar.adjacent && toolbar.geometry,
+      "'+' sits LEFT of the search box on the toolbar row; count → Config → Refresh keep DOM order and adjacency in the end slot (Config the immediate LEFT sibling of Refresh, same row, no gap)",
+      !!toolbar && toolbar.plusLeftOfSearch && toolbar.plusOnBarRow && toolbar.adjacent && toolbar.geometry,
       JSON.stringify(toolbar),
     );
 
@@ -464,7 +502,7 @@ function deepEqual(a, b) {
 
     const fileSaved = await waitFileTiers(SAVED_TIERS.tiers);
     report(
-      'tiers file at PI_STUDIO_MODEL_TIERS_PATH matches the exact JSON shape',
+      'tiers file next to the studio.db journal matches the exact JSON shape',
       fileSaved,
       fileSaved
         ? ''
@@ -598,7 +636,7 @@ function deepEqual(a, b) {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForSelector('.model-catalog', { timeout: 10000 });
     const mobileToolbar = await page.evaluate(() => {
-      const bar = document.querySelector('.model-catalog-bar');
+      const bar = document.querySelector('.model-catalog .sf-tbl-search');
       const btns = [...(bar?.querySelectorAll('button') ?? [])];
       const config = btns.find((b) => (b.textContent ?? '').trim() === 'Config');
       const refresh = btns.find((b) => (b.textContent ?? '').trim() === 'Refresh');

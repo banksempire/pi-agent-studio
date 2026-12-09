@@ -19,7 +19,7 @@ const STUB_STATE_DIR = path.join(TMP, 'stub-state');
 const DB_PATH = path.join(TMP, 'studio.db');
 
 process.env.PI_SDK_DIR = STUB_SDK;
-process.env.PI_STUDIO_SESSIONS = SESSIONS_ROOT;
+process.env.PI_STUDIO_DIR = TMP;
 process.env.STUB_STATE_DIR = STUB_STATE_DIR;
 
 let failed = false;
@@ -643,8 +643,35 @@ async function engineTests() {
   report(
     'loadRoleRegistry discovers agentDir + cwd + ancestor .pi/.agents skills, names namespaced skill-key',
     JSON.stringify([...reg.keys()].sort()) ===
-      JSON.stringify(['alpha-r1', 'beta-r1', 'delta-probe', 'twin-r1']),
+      JSON.stringify([
+        'alpha-r1',
+        'beta-r1',
+        'debug-explorer',
+        'debug-fixer',
+        'debug-runner',
+        'debug-verifier',
+        'delta-probe',
+        'pdca-checker',
+        'pdca-coder',
+        'pdca-explorer',
+        'twin-r1',
+      ]),
     JSON.stringify([...reg.keys()].sort()),
+  );
+  report(
+    'product package skills register their roles (pdca-*/debug-*) with contracts and tiers',
+    [
+      'debug-explorer',
+      'debug-fixer',
+      'debug-runner',
+      'debug-verifier',
+      'pdca-checker',
+      'pdca-coder',
+      'pdca-explorer',
+    ].every((k) => reg.get(k)?.contract?.length > 0 && ['high', 'mid', 'low'].includes(reg.get(k)?.tier)) &&
+      reg.get('pdca-checker')?.tier === 'high' &&
+      reg.get('debug-verifier')?.tier === 'high',
+    JSON.stringify(reg.get('pdca-checker')),
   );
   report(
     'agentDir skills are scanned before the cwd walk-up',
@@ -2429,14 +2456,14 @@ async function managerTests() {
   {
     const pidsDir = path.join(TMP, '.studio', 'state', 'instances', 'tk', 'pids');
     fs.mkdirSync(pidsDir, { recursive: true });
-    const sh = spawn('sh', ['-c', 'sleep 30 & echo $!'], {
+    const sh = spawn('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], {
       cwd: TMP,
       detached: true,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     let out = '';
     sh.stdout.on('data', (c) => (out += c));
-    const orphanPid = await new Promise((resolve) => sh.on('exit', () => resolve(Number(out.trim()))));
+    const orphanPid = await new Promise((resolve) => sh.on('close', () => resolve(Number(out.trim()))));
     await delay(150);
     const orphanPidFile = path.join(pidsDir, 'backend.json');
     fs.writeFileSync(
@@ -2822,14 +2849,14 @@ async function managerTests() {
   );
   const spawnOrphan = (cwd) =>
     new Promise((resolve) => {
-      const sh = spawn('sh', ['-c', 'sleep 30 & echo $!'], {
+      const sh = spawn('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], {
         cwd,
         detached: true,
         stdio: ['ignore', 'pipe', 'ignore'],
       });
       let out = '';
       sh.stdout.on('data', (c) => (out += c));
-      sh.on('exit', () => resolve({ pid: Number(out.trim()), pgid: sh.pid }));
+      sh.on('close', () => resolve({ pid: Number(out.trim()), pgid: sh.pid }));
     });
   const svcRoot = path.join(TMP, 'svc-root');
   const pidsDir = path.join(svcRoot, '.studio', 'state', 'instances', 'inst', 'pids');
@@ -2865,15 +2892,12 @@ async function managerTests() {
     orphanPidFile,
     `${JSON.stringify({ pid: orphan2.pid, pgid: orphan2.pid, service: 'backend', instance: 'inst', cwd: svcRoot })}\n`,
   );
-  const prevCwdEnv = process.env.PI_STUDIO_CWD;
-  process.env.PI_STUDIO_CWD = svcRoot;
-  const guarded = await sweepRunServices(svcRoot);
+  const guarded = await sweepRunServices(svcRoot, { sharedRoot: svcRoot });
   report(
     'sweep never touches the shared workspace root instances',
     guarded.killed.length === 0 && fs.existsSync(orphanPidFile),
     JSON.stringify(guarded.killed),
   );
-  process.env.PI_STUDIO_CWD = prevCwdEnv;
   const sweep2 = await sweepRunServices(svcRoot);
   report('guard lifted: sweep kills the remaining orphan', sweep2.killed.length === 1);
   report(
@@ -3791,14 +3815,13 @@ function patchJson(port, p, body) {
 async function httpTests() {
   console.log('backend http surface');
   const port = await freePort();
-  const child = spawn('node', ['src/pi-studio/server/index.mjs'], {
+  const child = spawn('node', ['src/pi-studio/server/index.mjs', '--sessions', SESSIONS_ROOT, '--cwd', TMP], {
     cwd: PRODUCT_ROOT,
     env: {
       ...process.env,
       PI_STUDIO_PORT: String(port),
       PI_STUDIO_HOST: '127.0.0.1',
-      PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-      PI_STUDIO_CWD: TMP,
+      PI_STUDIO_DIR: TMP,
       PI_STUDIO_DB_PATH: DB_PATH,
       PI_SDK_DIR: STUB_SDK,
       STUB_STATE_DIR,

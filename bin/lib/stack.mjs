@@ -131,7 +131,6 @@ async function waitUntil(fn, timeoutMs, label, pid = null) {
 
 export function resolveSessionsDir(instance, opts = {}) {
   if (opts.sessions) return path.resolve(opts.sessions);
-  if (process.env.PI_STUDIO_SESSIONS) return path.resolve(process.env.PI_STUDIO_SESSIONS);
   return instanceSessionsDir(instance);
 }
 
@@ -191,7 +190,7 @@ function identityMatches(proc, instance) {
   for (const hint of [env.PI_STUDIO_DB_PATH, argvFlag(proc.argv, 'db')]) {
     if (hint && path.resolve(hint) !== path.resolve(expectedDb)) return false;
   }
-  for (const hint of [env.PI_STUDIO_CWD, argvFlag(proc.argv, 'cwd')]) {
+  for (const hint of [argvFlag(proc.argv, 'cwd')]) {
     if (hint && path.resolve(hint) !== path.resolve(expectedCwd)) return false;
   }
   return true;
@@ -389,6 +388,7 @@ async function ensureBackend(out, instance, { sessionsDir, used, ports, spawned,
     cmd: 'node',
     args,
     cwd: repo,
+    env: { PI_STUDIO_DIR: instanceStateDir(instance.id) },
     logFile: logPath(instance.id, 'backend'),
     pidfile: pidfilePath(instance.id, 'backend'),
     record: { service: 'backend', instance: instance.id, port, sessionsDir },
@@ -485,6 +485,7 @@ async function ensureWeb(out, instance, { used, ports, spawned, opts }) {
       '--strictPort',
     ],
     cwd: repo,
+    env: { PI_STUDIO_DIR: instanceStateDir(instance.id) },
     logFile: logPath(instance.id, 'web'),
     pidfile: pidfilePath(instance.id, 'web'),
     record: { service: 'web', instance: instance.id, port, host, backendPort: ports.backend, allowHosts },

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { layoutPaths } from '../../src/pi-nest/src/layout.mjs';
 
 export const PRODUCT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const SF_ROOT = path.join(path.dirname(PRODUCT_ROOT), 'StudioFramework');
@@ -22,20 +23,18 @@ export function mainPairRoot() {
 }
 
 export function configDir() {
-  if (process.env.PI_STUDIO_CONFIG_DIR) return process.env.PI_STUDIO_CONFIG_DIR;
+  if (process.env.PI_STUDIO_DIR) return layoutPaths().configDir;
   return path.join(mainPairRoot(), '.studio', 'config');
 }
 
 export function stateRoot() {
-  if (process.env.PI_STUDIO_STATE_DIR) return process.env.PI_STUDIO_STATE_DIR;
+  if (process.env.PI_STUDIO_DIR) return layoutPaths().statesDir;
   return path.join(mainPairRoot(), '.studio', 'state');
 }
 
 export function worktreesRoot() {
-  if (process.env.PI_STUDIO_WORKTREES) return process.env.PI_STUDIO_WORKTREES;
-  const main = loadInstance('main');
-  const pairRoot = main?.pairRoot ?? path.dirname(PRODUCT_ROOT);
-  return path.join(pairRoot, '.branch');
+  if (process.env.PI_STUDIO_DIR) return path.join(layoutPaths().root, '.branch');
+  return path.join(mainPairRoot(), '.branch');
 }
 
 export function instancesDir() {
@@ -46,7 +45,7 @@ let configMigrated = false;
 function maybeMigrateConfig() {
   if (configMigrated) return;
   configMigrated = true;
-  if (process.env.PI_STUDIO_CONFIG_DIR) return;
+  if (process.env.PI_STUDIO_DIR) return;
   const legacy = path.join(os.homedir(), '.config', 'pi-agent-studio', 'instances');
   const target = instancesDir();
   try {
@@ -62,7 +61,7 @@ let stateMigrated = false;
 function maybeMigrateState() {
   if (stateMigrated) return;
   stateMigrated = true;
-  if (process.env.PI_STUDIO_STATE_DIR) return;
+  if (process.env.PI_STUDIO_DIR) return;
   const legacy = path.join(os.homedir(), '.local', 'state', 'pi-agent-studio');
   const target = stateRoot();
   try {
@@ -102,7 +101,7 @@ export function appendAudit(id, meta) {
 }
 
 export function defaultSessionsDir() {
-  return path.join(os.homedir(), '.pi', 'agent', 'sessions');
+  return layoutPaths().sessionsDir;
 }
 
 export function isMain(instance) {

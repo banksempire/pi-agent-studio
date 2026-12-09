@@ -208,19 +208,29 @@ async function waitDown(port, tries = 40) {
 }
 
 function spawnBackend(port, stub) {
-  const child = spawn('node', ['src/pi-studio/server/index.mjs'], {
-    cwd: PRODUCT_ROOT,
-    env: {
-      ...process.env,
-      PI_STUDIO_PORT: String(port),
-      PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-      STUB_CONTROL_FILE: stub.controlPath,
-      PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-      PI_STUDIO_STATES_PATH: STATES_PATH,
-      PI_STUDIO_CWD: RUN_ROOT,
+  const child = spawn(
+    'node',
+    [
+      'src/pi-studio/server/index.mjs',
+      '--sessions',
+      SESSIONS_ROOT,
+      '--cwd',
+      RUN_ROOT,
+      '--states',
+      STATES_PATH,
+    ],
+    {
+      cwd: PRODUCT_ROOT,
+      env: {
+        ...process.env,
+        PI_STUDIO_PORT: String(port),
+        PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+        STUB_CONTROL_FILE: stub.controlPath,
+        PI_STUDIO_DIR: RUN_ROOT,
+      },
+      stdio: ['ignore', fs.openSync(GATEWAY_LOG, 'a'), fs.openSync(GATEWAY_LOG, 'a')],
     },
-    stdio: ['ignore', fs.openSync(GATEWAY_LOG, 'a'), fs.openSync(GATEWAY_LOG, 'a')],
-  });
+  );
   return child;
 }
 

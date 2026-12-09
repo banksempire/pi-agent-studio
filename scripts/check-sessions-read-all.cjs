@@ -180,20 +180,32 @@ function collectPageErrors(page, errors) {
     writeSessions();
     const backendUrl = `http://127.0.0.1:${backendPort}`;
 
-    const backend = spawnStackProc(spawn, STACK_STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-      cwd: PRODUCT_ROOT,
-      env: {
-        ...process.env,
-        PI_STUDIO_PORT: String(backendPort),
-        PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-        PI_STUDIO_DB_PATH: DB_PATH,
-        PI_STUDIO_STATES_PATH: path.join(RUN_ROOT, 'states.json'),
-        PI_STUDIO_CWD: TEST_CWD,
-        PI_SDK_DIR: STUB_SDK,
-        STUB_STATE_DIR: path.join(RUN_ROOT, 'stub-state'),
+    const backend = spawnStackProc(
+      spawn,
+      STACK_STAMP,
+      'node',
+      [
+        'src/pi-studio/server/index.mjs',
+        '--sessions',
+        SESSIONS_ROOT,
+        '--cwd',
+        TEST_CWD,
+        '--states',
+        path.join(RUN_ROOT, 'states.json'),
+      ],
+      {
+        cwd: PRODUCT_ROOT,
+        env: {
+          ...process.env,
+          PI_STUDIO_PORT: String(backendPort),
+          PI_STUDIO_DIR: RUN_ROOT,
+          PI_STUDIO_DB_PATH: DB_PATH,
+          PI_SDK_DIR: STUB_SDK,
+          STUB_STATE_DIR: path.join(RUN_ROOT, 'stub-state'),
+        },
+        stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
       },
-      stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
-    });
+    );
     procs.push(backend);
     await waitHttp(`${backendUrl}/api/health`, 'backend');
 

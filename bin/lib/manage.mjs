@@ -165,10 +165,13 @@ export async function cmdInit(out, opts = {}) {
     webPort,
     host,
     sessionsDir,
+    ...(opts.cwd ? { cwd: path.resolve(opts.cwd) } : {}),
     createdAt: Date.now(),
   });
   out.line(`${okSym} instance ${paint('bold', id)} → ${pairRoot}`);
-  out.line(`    branch ${branch} · web :${webPort} (${host}) · sessions ${sessionsDir}`);
+  out.line(
+    `    branch ${branch} · web :${webPort} (${host}) · sessions ${sessionsDir}${opts.cwd ? ` · cwd ${path.resolve(opts.cwd)}` : ''}`,
+  );
   out.line(`    start with: pi-agent-studio -i ${id} up`);
   if (skippedPa || skippedSf) {
     out.line(`${warnSym} node_modules missing and --no-install given — run npm install before 'up'`);
@@ -626,7 +629,7 @@ export async function cmdDoctor(out, opts = {}) {
         }
       }
     }
-    const isolatedRegistry = !!(process.env.PI_STUDIO_CONFIG_DIR || process.env.PI_STUDIO_STATE_DIR);
+    const isolatedRegistry = !!process.env.PI_STUDIO_DIR;
     for (const u of unattributed) {
       if (isolatedRegistry) {
         out.line(

@@ -221,19 +221,29 @@ export async function createClient() {
 }
 
 const spawnBackend = (port, stubPath) =>
-  spawn('node', ['src/pi-studio/server/index.mjs'], {
-    cwd: PRODUCT_ROOT,
-    env: {
-      ...process.env,
-      PI_STUDIO_PORT: String(port),
-      PI_STUDIO_CLIENT_MODULE: stubPath,
-      PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-      PI_STUDIO_STATES_PATH: STATES_PATH,
-      PI_STUDIO_CWD: RUN_ROOT,
+  spawn(
+    'node',
+    [
+      'src/pi-studio/server/index.mjs',
+      '--sessions',
+      SESSIONS_ROOT,
+      '--cwd',
+      RUN_ROOT,
+      '--states',
+      STATES_PATH,
+    ],
+    {
+      cwd: PRODUCT_ROOT,
+      env: {
+        ...process.env,
+        PI_STUDIO_PORT: String(port),
+        PI_STUDIO_CLIENT_MODULE: stubPath,
+        PI_STUDIO_DIR: RUN_ROOT,
+      },
+      stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
+      detached: true,
     },
-    stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
-    detached: true,
-  });
+  );
 
 (async () => {
   const { report, isFailed } = makeReporter();

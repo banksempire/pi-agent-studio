@@ -28,6 +28,7 @@
     "check:dockericons": "node scripts/check-docker-icons.cjs",
     "check:jobeditor": "node scripts/check-job-editor.cjs",
     "check:sse": "node scripts/check-sse-flood.cjs",
+    "check:staticserve": "node scripts/check-static-serve.cjs",
     "check:tabresources": "node scripts/check-tab-resources.cjs",
     "check:states": "node scripts/check-session-states.cjs",
     "check:sync": "node scripts/check-session-sync.cjs",
@@ -45,6 +46,7 @@
     "check:backend-restart": "node scripts/check-backend-restart.cjs",
     "check:restart-selfkill": "node scripts/check-restart-selfkill.cjs",
     "check:modelapi": "node scripts/check-model-api.cjs",
+    "check:authapi": "node scripts/check-auth-api.cjs",
     "check:model-tiers": "node scripts/check-model-tiers.cjs",
     "check:peakhours": "node scripts/check-peak-hours.cjs",
     "check:scheduler": "node scripts/check-scheduler.cjs",
@@ -55,9 +57,13 @@
     "check:sessions-read-all": "node scripts/check-sessions-read-all.cjs",
     "check:transcript-race": "node scripts/check-transcript-race.cjs",
     "check:forum": "node scripts/check-forum.cjs",
-    "check:forumui": "node scripts/check-forum-ui.cjs"
+    "check:forumui": "node scripts/check-forum-ui.cjs",
+    "check:migrate": "node scripts/check-migrate.cjs",
+    "check:skills": "node scripts/check-skills.cjs",
+    "check:isolation": "node scripts/check-isolation.cjs"
   },
   "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "dompurify": "^3.4.17",
     "marked": "^18.1.2",
     "vue": "^3.5.44"

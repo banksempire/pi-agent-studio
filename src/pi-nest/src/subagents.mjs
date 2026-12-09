@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { buildEnvTool, dockerCliAvailable } from './env-manager.mjs';
 import { SlotGovernor } from './governor.mjs';
 import { layoutPaths } from './layout.mjs';
 import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
+import { buildSandboxTool } from './sandbox-tool.mjs';
 import { sdk, supportedThinkingLevels, textOf, typebox } from './sdk-bridge.mjs';
 import { buildSessionResourceLoader, childLoaderOptions, productSkillsDir } from './skills-injection.mjs';
 import { sweepRunServices } from './teardown.mjs';
@@ -18,7 +20,7 @@ import {
 } from './workflow-engine.mjs';
 
 export const SUBAGENTS_DIRNAME = '_subagents';
-export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read'];
+export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read', 'sandbox'];
 export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
 export { FORUM_MAINTAINER_CAPABILITY };
 
@@ -365,7 +367,10 @@ export function createSubagentManager({
       model: model ?? parent?.model ?? undefined,
       thinkingLevel: thinkingLevel ?? undefined,
       tools: run.mode === 'write' ? CHILD_TOOLS_WRITE : CHILD_TOOLS,
-      customTools: forumStore ? [buildForumReadTool()] : [],
+      customTools: [
+        ...(forumStore ? [buildForumReadTool()] : []),
+        ...(dockerCliAvailable() ? [buildSandboxTool(cwd)] : []),
+      ],
     });
   }
 
@@ -1115,7 +1120,7 @@ export function createSubagentManager({
     });
   }
 
-  function toolsFor(agentId, { capability = null } = {}) {
+  function toolsFor(agentId, { capability = null, cwd = null } = {}) {
     void capability;
     const workflowTool = sdk.defineTool({
       name: 'workflow',
@@ -1201,7 +1206,12 @@ export function createSubagentManager({
       },
     });
 
-    return [workflowTool, buildForumReadTool(), buildForumWriteTool({ agentId })];
+    return [
+      workflowTool,
+      buildForumReadTool(),
+      buildForumWriteTool({ agentId }),
+      ...(dockerCliAvailable() ? [buildSandboxTool(cwd ?? process.cwd()), buildEnvTool()] : []),
+    ];
   }
 
   function readChildRow(parentId, childId) {

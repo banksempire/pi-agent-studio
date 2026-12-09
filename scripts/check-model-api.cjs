@@ -1073,6 +1073,7 @@ const ALL_STUB_MODELS = [
           providers: [
             { id: 'stub', hasKey: authKeyed },
             { id: 'unkeyed', hasKey: false },
+            ...Array.from({ length: 42 }, (_, i) => ({ id: `bulk-provider-${i + 1}`, hasKey: false })),
           ],
         }),
       });
@@ -1122,6 +1123,28 @@ const ALL_STUB_MODELS = [
 
     await page.locator('[data-testid="provider-manager-list"] .sf-pl-item--add').click();
     await page.waitForSelector('.sf-sm-menu', { timeout: 5000 });
+    const addMenuClamp = await page.evaluate(() => {
+      const menu = document.querySelector('.sf-sm-menu');
+      if (!menu) return null;
+      const rect = menu.getBoundingClientRect();
+      const style = getComputedStyle(menu);
+      return {
+        height: rect.height,
+        rows: menu.querySelectorAll('.sf-sm-menu-row').length,
+        scrollHeight: menu.scrollHeight,
+        clientHeight: menu.clientHeight,
+        overflowY: style.overflowY,
+      };
+    });
+    report(
+      'provider add menu clamps to the viewport and scrolls (long option lists stay on screen)',
+      addMenuClamp !== null &&
+        addMenuClamp.rows >= 20 &&
+        addMenuClamp.height <= 0.6 * 900 + 1 &&
+        addMenuClamp.scrollHeight > addMenuClamp.clientHeight &&
+        addMenuClamp.overflowY === 'auto',
+      JSON.stringify(addMenuClamp),
+    );
     await page.locator('.sf-sm-menu-row', { hasText: 'stub' }).first().click();
     await page.waitForSelector('#auth-provider', { timeout: 5000 });
     const preselected = await page.evaluate(() => {

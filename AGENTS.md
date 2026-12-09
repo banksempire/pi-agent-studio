@@ -63,6 +63,12 @@ The SDK surface the code actually leans on — check every item when the pinned 
 - `getAgentDir()` — the SDK caches nothing at module load for it, but the profile envs must be set before the SDK import (internals construct paths during module init in some paths); `setProfileEnv()` at the top of sdk-bridge's module body guarantees it for every entry point.
 - `DefaultResourceLoader` with `additionalSkillPaths` + `reload()` — the skills-injection seam (see Product skills).
 
+## Dev environments (WEP-0002 / PAEP-0008)
+
+- `env` (main sessions only, docker-gated): create/list/remove a dev environment — git branch + pair worktrees under `.branch/<name>/` (node_modules copied) + sandbox container `sf-dev-<name>` (workspace mount via `WORKSPACE_HOST_DIR`, memory cap, `STUDIO_BOX=devbox`). `rm` destroys container + worktrees + branch ref. The coordinator owns environments as it owns merges; children never see this tool.
+- `sandbox` (mains + children, docker-gated): run a command in the cwd-resolved dev box (`.branch/<b>/…` → `sf-dev-<b>`), box-marked output, loud missing-container errors, never a cockpit fallback. Suites/builds/servers go through it; git/probes stay in bash. `check:envtools` pins the loop (live E2E: add → exec → rm).
+- Suite stacks print a cockpit-box banner when `STUDIO_BOX=cockpit` — bare-cockpit runs are loud. The dev image is the pas Dockerfile `dev` stage (base + playwright).
+
 ## Operational notes
 
 - `doctor` orphan sweeps are registry-scoped to the instance's own pair roots — run from `/workspace/sf` for a global sweep. It also sweeps PPID-1 browser strays; some survive doctor — kill them by PID. Every CLI-initiated terminate is audited in the instance's `audit.log` (`<instance state dir>/audit.log`; the ambient root's lands at `states/audit.log`) (ts, reason, service, pid, caller) — check it first when a process died unexpectedly.

@@ -5,6 +5,7 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const {
   assertMemoryHeadroom,
   installStackCleanup,
@@ -20,6 +21,13 @@ const SKILLS_INJECTION = path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'skill
 const TUI_SPAWN = path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'tui-spawn.mjs');
 const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
 const DEP_SDK = path.join(PRODUCT_ROOT, 'node_modules', '@earendil-works', 'pi-coding-agent');
+const PROVIDER_ENV_KEYS_MODULE = path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'provider-env-keys.mjs');
+const PI_AI_DIST = [
+  path.join(DEP_SDK, 'node_modules', '@earendil-works', 'pi-ai', 'dist'),
+  path.join(PRODUCT_ROOT, 'node_modules', '@earendil-works', 'pi-ai', 'dist'),
+].find((d) => fs.existsSync(d));
+const ENV_KEY_LITERAL = /['"]([A-Z][A-Z0-9_]*_(?:API_KEY|TOKEN))['"]/g;
+const SCRUB_LINE = '[pi-nest] scrubbed';
 const REAL_HOME = os.homedir();
 const REAL_PI_DIR = path.join(REAL_HOME, '.pi');
 const REAL_STUDIO_DIR = path.join(REAL_HOME, '.pi-agent-studio');
@@ -173,6 +181,7 @@ async function waitHealth(port, label) {
 }
 
 function bootStack(port, studioDir, home, stubState, logPath) {
+  const logFd = fs.openSync(logPath, 'w');
   return spawnStackProc(spawn, STACK_STAMP, 'node', [SERVER, '--port', String(port)], {
     cwd: PRODUCT_ROOT,
     env: {
@@ -182,7 +191,7 @@ function bootStack(port, studioDir, home, stubState, logPath) {
       STUB_STATE_DIR: stubState,
       HOME: home,
     },
-    stdio: ['ignore', fs.openSync(logPath, 'w'), fs.openSync(logPath, 'w')],
+    stdio: ['ignore', logFd, logFd],
   });
 }
 
@@ -215,6 +224,28 @@ function writeProbes() {
       '  rootBefore: before,',
       '  rootAfter: after,',
       '}));',
+      '',
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    path.join(RUN_ROOT, 'scrub-probe.mjs'),
+    [
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      'const envBefore = process.env.ANTHROPIC_API_KEY ?? null;',
+      `const mod = await import(${JSON.stringify(SDK_BRIDGE)});`,
+      'const envAfter = process.env.ANTHROPIC_API_KEY ?? null;',
+      "const authPath = path.join(process.env.PI_CODING_AGENT_DIR, 'auth.json');",
+      'fs.mkdirSync(path.dirname(authPath), { recursive: true });',
+      'const scrubbedRt = await mod.sdk.ModelRuntime.create({ authPath });',
+      "const scrubbedModels = (await scrubbedRt.getAvailable('anthropic')).length;",
+      'const scrubbedCreds = (await scrubbedRt.listCredentials()).map((c) => c.providerId);',
+      "fs.writeFileSync(authPath, JSON.stringify({ anthropic: { type: 'api_key', key: 'k-scrubbed-store' } }, null, 2) + '\\n', { mode: 0o600 });",
+      'const storeRt = await mod.sdk.ModelRuntime.create({ authPath });',
+      "const storeModels = (await storeRt.getAvailable('anthropic')).length;",
+      'const storeCreds = (await storeRt.listCredentials()).map((c) => c.providerId);',
+      'fs.writeFileSync(process.env.SCRUB_PROBE_OUT, JSON.stringify({ envBefore, envAfter, scrubbedModels, scrubbedCreds, storeModels, storeCreds }));',
+      'console.log(JSON.stringify({ envBefore, envAfter, scrubbedModels, storeModels }));',
       '',
     ].join('\n'),
   );
@@ -294,6 +325,22 @@ function runProbe(file, env) {
   return { json, stdout: res.stdout ?? '', stderr: res.stderr ?? '', status: res.status };
 }
 
+function extractDistEnvKeyNames() {
+  const names = new Set();
+  if (!PI_AI_DIST) return [];
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.isFile() && ent.name.endsWith('.js')) {
+        for (const m of fs.readFileSync(full, 'utf8').matchAll(ENV_KEY_LITERAL)) names.add(m[1]);
+      }
+    }
+  };
+  walk(PI_AI_DIST);
+  return [...names].sort();
+}
+
 function buildFixtures() {
   fs.mkdirSync(path.join(FIXTURE_HOME, '.pi', 'agent'), { recursive: true });
   fs.writeFileSync(
@@ -342,7 +389,7 @@ async function main() {
   buildFixtures();
   const canaryBefore = canarySnapshot();
   console.log(
-    'check:isolation — PI_STUDIO_DIR isolation, layout law, boot ordering, resolution order, TUI contract, deep-import loudness, product skills, child-loader contract, gap-warning stub gate, inverse-direction fixture',
+    'check:isolation — PI_STUDIO_DIR isolation, layout law, boot ordering, provider env-key scrub law + dist drift, resolution order, TUI contract, deep-import loudness, product skills, child-loader contract, gap-warning stub gate, inverse-direction fixture',
   );
   console.log(
     'canary scope: every file under real ~/.pi and ~/.pi-agent-studio must stay byte-identical, EXCLUDING exactly the two live transcript',
@@ -350,6 +397,54 @@ async function main() {
     'concurrently; any other sessions-named path stays in scope and a leak there fails) and the live main',
     "instance's churn files (config/agent/auth.json + models-store.json token/store refreshes, states/studio-session-states.json web",
     'UI writes, legacy agent/models-store.json refreshes) — those files are written by unrelated concurrent processes on this machine',
+  );
+
+  const { PROVIDER_ENV_KEYS } = await import(pathToFileURL(PROVIDER_ENV_KEYS_MODULE).href);
+  const distNames = extractDistEnvKeyNames();
+  const unknownEnvKeys = distNames.filter((n) => !PROVIDER_ENV_KEYS.includes(n));
+  const staleEnvKeys = PROVIDER_ENV_KEYS.filter((n) => !distNames.includes(n));
+  report(
+    `env-key law drift: every env-key-shaped string literal in the installed pi-ai dist (${distNames.length} names) is listed in PROVIDER_ENV_KEYS (${PROVIDER_ENV_KEYS.length} entries)`,
+    unknownEnvKeys.length === 0 && distNames.length > 0,
+    !PI_AI_DIST
+      ? 'pi-ai dist not found under the pinned dep or product node_modules'
+      : unknownEnvKeys.length
+        ? `unknown: ${unknownEnvKeys.join(', ')}`
+        : `${PI_AI_DIST} fully covered${staleEnvKeys.length ? ` (informational, list-only names absent from dist: ${staleEnvKeys.join(', ')})` : ''}`,
+  );
+
+  const scrub = runProbe('scrub-probe.mjs', {
+    PI_STUDIO_DIR: path.join(RUN_ROOT, 'root-scrub'),
+    ANTHROPIC_API_KEY: 'k-scrubbed-test',
+    SCRUB_PROBE_OUT: path.join(RUN_ROOT, 'scrub-probe-out.json'),
+  });
+  const scrubOut = fs.existsSync(path.join(RUN_ROOT, 'scrub-probe-out.json'))
+    ? JSON.parse(fs.readFileSync(path.join(RUN_ROOT, 'scrub-probe-out.json'), 'utf8'))
+    : null;
+  const scrubLines = (scrub.stderr ?? '').split('\n').filter((l) => l.includes(SCRUB_LINE));
+  report(
+    'scrub law: a child booted with ANTHROPIC_API_KEY=k-scrubbed-test imports the sdk-bridge boot chain and the var is gone from process.env after the import',
+    scrub.json?.envBefore === 'k-scrubbed-test' && scrub.json?.envAfter === null,
+    `out=${JSON.stringify(scrubOut)}`,
+  );
+  report(
+    'scrub law: the boot prints exactly one console.error scrub line naming the count and the removed vars (silent when nothing to scrub)',
+    scrubLines.length === 1 &&
+      /scrubbed 1 provider env key/.test(scrubLines[0] ?? '') &&
+      (scrubLines[0] ?? '').includes('ANTHROPIC_API_KEY'),
+    scrubLines[0] ?? '(no scrub line)',
+  );
+  report(
+    'scrub law: ModelRuntime.create in that scrubbed process reports anthropic NOT available with zero credentials (no auth.json key, env channel deleted at boot)',
+    scrubOut?.scrubbedModels === 0 &&
+      Array.isArray(scrubOut?.scrubbedCreds) &&
+      scrubOut.scrubbedCreds.length === 0,
+    `models=${scrubOut?.scrubbedModels} creds=${JSON.stringify(scrubOut?.scrubbedCreds ?? null)}`,
+  );
+  report(
+    'scrub law inverse sanity: a store key written to the temp root auth.json in the same scrubbed env makes anthropic available — the store channel is the only key channel and it works',
+    scrubOut?.storeModels > 0 && scrubOut?.storeCreds?.includes('anthropic') === true,
+    `models=${scrubOut?.storeModels} creds=${JSON.stringify(scrubOut?.storeCreds ?? null)}`,
   );
 
   const stubHit = runProbe('bridge-probe.mjs', {

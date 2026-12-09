@@ -5,8 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { layoutPaths, setProfileEnv } from './layout.mjs';
+import { scrubProviderEnvKeys } from './provider-env-keys.mjs';
 
 setProfileEnv();
+const scrubbedEnvKeys = scrubProviderEnvKeys();
+if (scrubbedEnvKeys.length > 0) {
+  console.error(
+    `[pi-nest] scrubbed ${scrubbedEnvKeys.length} provider env key(s) from the process: ${scrubbedEnvKeys.join(', ')}`,
+  );
+}
 
 export let SESSIONS_ROOT = layoutPaths().sessionsDir;
 export let NEW_CHAT_CWD = os.homedir();

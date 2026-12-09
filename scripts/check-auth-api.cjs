@@ -175,6 +175,7 @@ function walkFiles(dir) {
 const modelKey = (m) => `${m.provider}/${m.id}`;
 
 function bootBackend({ port, studioDir, home, logPath, extraEnv = {} }) {
+  const logFd = fs.openSync(logPath, 'w');
   return spawnStackProc(spawn, STACK_STAMP, 'node', [SERVER, '--port', String(port)], {
     cwd: PRODUCT_ROOT,
     env: {
@@ -183,7 +184,7 @@ function bootBackend({ port, studioDir, home, logPath, extraEnv = {} }) {
       HOME: home,
       ...extraEnv,
     },
-    stdio: ['ignore', fs.openSync(logPath, 'w'), fs.openSync(logPath, 'w')],
+    stdio: ['ignore', logFd, logFd],
   });
 }
 
@@ -200,7 +201,7 @@ async function stopStack(child) {
   await delay(300);
 }
 
-function assertCatalogInvariants(allModels, models, label) {
+function assertCatalogInvariants(allModels, models, label, { allowEmptyModels = false } = {}) {
   const shaped =
     Array.isArray(models) &&
     Array.isArray(allModels) &&
@@ -217,7 +218,8 @@ function assertCatalogInvariants(allModels, models, label) {
   const missing = [...modelKeys].filter((k) => !allKeys.has(k));
   report(
     `${label}: allModels ⊇ models (every available provider/id appears in the universe)`,
-    models.length > 0 && missing.length === 0,
+    (models.length > 0 || allowEmptyModels) && missing.length === 0,
+
     `models=${models.length} allModels=${allModels.length} missing=${missing.length}`,
   );
   const filtered = allModels.filter((m) => m.hasAuth);
@@ -249,9 +251,21 @@ async function realPhase(procs) {
   try {
     await waitHealth(port, 'real-dep backend');
     report(
-      'real-dep boot: server up on a free port (pinned SDK, PI_SDK_DIR unset, unique temp PI_STUDIO_DIR, fake env key)',
+      'real-dep boot: server up on a free port (pinned SDK, PI_SDK_DIR unset, unique temp PI_STUDIO_DIR, fake env key that the boot law must scrub)',
       true,
       `port=${port} pid=${child.pid} root=${studioDir}`,
+    );
+
+    const bootScrubLines = fs
+      .readFileSync(REAL_LOG, 'utf8')
+      .split('\n')
+      .filter((l) => l.includes('[pi-nest] scrubbed'));
+    report(
+      `scrub law: the backend boot log carries exactly one scrub line naming the count and the removed vars including ${ENV_VAR} (the operator sees the law working)`,
+      bootScrubLines.length === 1 &&
+        /scrubbed \d+ provider env key/.test(bootScrubLines[0] ?? '') &&
+        (bootScrubLines[0] ?? '').includes(ENV_VAR),
+      bootScrubLines[0] ?? '(no scrub line in log)',
     );
 
     let r = await requestJson(port, 'GET', '/api/auth');
@@ -268,7 +282,16 @@ async function realPhase(procs) {
     r = await requestJson(port, 'GET', '/api/models');
     const baselineModels = r.json?.models ?? [];
     const baselineAll = r.json?.allModels ?? [];
-    assertCatalogInvariants(baselineAll, baselineModels, 'GET /api/models (env-keyed only)');
+    report(
+      `scrub law: with ${ENV_VAR} set in the boot env, models on a fresh root is EMPTY — zero keyed models until a key is POSTed (the env key was deleted at boot; env is not a key channel)`,
+      baselineModels.length === 0,
+      `models=${baselineModels.length}`,
+    );
+    report(
+      'GET /api/models (fresh root): allModels is the full universe and every entry carries hasAuth:false (nothing is available without a store key)',
+      baselineAll.length > 0 && baselineAll.every((m) => m.hasAuth === false),
+      `allModels=${baselineAll.length}`,
+    );
 
     const availableProviders = new Set(baselineModels.map((m) => m.provider));
     const universeCounts = new Map();
@@ -276,20 +299,21 @@ async function realPhase(procs) {
     const unconfigured = [...universeCounts.entries()]
       .filter(([id]) => !availableProviders.has(id))
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    const target = unconfigured[0]?.[0];
-    const targetCount = unconfigured[0]?.[1] ?? 0;
+    const pickable = unconfigured.filter(([id]) => id !== ENV_PROVIDER);
+    const target = pickable[0]?.[0];
+    const targetCount = pickable[0]?.[1] ?? 0;
     report(
-      `GET /api/models: unconfigured providers sit in allModels with hasAuth:false (${target} has the most models: ${targetCount})`,
-      unconfigured.length > 0 && !!target && targetCount > 0,
+      `GET /api/models: unconfigured providers sit in allModels with hasAuth:false (${target} has the most models among non-${ENV_PROVIDER} providers: ${targetCount})`,
+      pickable.length > 0 && !!target && targetCount > 0,
       `unconfiguredProviders=${unconfigured.length} top=${target}#${targetCount}`,
     );
     const fixtureEntry =
-      unconfigured.find(([id]) => FIXTURE_CANDIDATES.includes(id) && id !== target) ??
-      unconfigured.find(([id]) => id !== target);
+      pickable.find(([id]) => FIXTURE_CANDIDATES.includes(id) && id !== target) ??
+      pickable.find(([id]) => id !== target);
     const fixture = fixtureEntry?.[0];
     const fixtureCount = fixtureEntry?.[1] ?? 0;
     report(
-      `store-mechanics fixture is a real unconfigured provider (${fixture}, ${fixtureCount} models), distinct from the most-models pick ${target} (write-through fallback removed)`,
+      `store-mechanics fixture is a real unconfigured provider (${fixture}, ${fixtureCount} models), distinct from the most-models pick ${target} and from the env-scrubbed ${ENV_PROVIDER} (write-through fallback removed)`,
       !!fixture && fixture !== target && fixture !== ENV_PROVIDER,
       `fixture=${fixture} target=${target}`,
     );
@@ -303,14 +327,9 @@ async function realPhase(procs) {
     const envModels = baselineModels.filter((m) => m.provider === ENV_PROVIDER);
     const envAll = baselineAll.filter((m) => m.provider === ENV_PROVIDER);
     report(
-      `GET /api/models: env-keyed ${ENV_PROVIDER} (fake ${ENV_VAR}) is usable — its models are in models and allModels with hasAuth:true`,
-      envModels.length > 0 && envAll.length === envModels.length && envAll.every((m) => m.hasAuth === true),
-      `models/${ENV_PROVIDER}=${envModels.length}`,
-    );
-    report(
-      `models keeps store-keyed-only hasAuth semantics: with zero store keys even the env-keyed ${ENV_PROVIDER} entries carry hasAuth:false (the usable flag lives on allModels)`,
-      envModels.every((m) => m.hasAuth === false),
-      `models/${ENV_PROVIDER}=${envModels.length}`,
+      `scrub law flip: env-keyed ${ENV_PROVIDER} (fake ${ENV_VAR} in the boot env) is NOT usable — no ${ENV_PROVIDER} entries in models and hasAuth:false on every allModels entry (the scrub deleted the env key before any runtime existed)`,
+      envModels.length === 0 && envAll.length > 0 && envAll.every((m) => m.hasAuth === false),
+      `models/${ENV_PROVIDER}=${envModels.length} allModels/${ENV_PROVIDER}=${envAll.length}`,
     );
 
     r = await requestJson(port, 'POST', '/api/auth', { provider: fixture, apiKey: PADDED_KEYS.first });
@@ -431,7 +450,7 @@ async function realPhase(procs) {
     const targetEntry = (r.json?.providers ?? []).find((p) => p.id === target);
     const envAfterKey = (r.json?.providers ?? []).find((p) => p.id === ENV_PROVIDER);
     report(
-      `GET /api/auth: store-keyed ${target} hasKey:true while env-keyed ${ENV_PROVIDER} still hasKey:false`,
+      `GET /api/auth: store-keyed ${target} hasKey:true while ${ENV_PROVIDER} — whose env key was scrubbed at boot — stays hasKey:false (hasKey is store-only)`,
       r.status === 200 && targetEntry?.hasKey === true && envAfterKey?.hasKey === false,
       `target=${JSON.stringify(targetEntry)} env=${JSON.stringify(envAfterKey)}`,
     );
@@ -439,7 +458,11 @@ async function realPhase(procs) {
     r = await requestJson(port, 'GET', '/api/models');
     const keyedModels = r.json?.models ?? [];
     const keyedAll = r.json?.allModels ?? [];
-    assertCatalogInvariants(keyedAll, keyedModels, 'GET /api/models (env-keyed + store-keyed)');
+    assertCatalogInvariants(
+      keyedAll,
+      keyedModels,
+      'GET /api/models (store-keyed only — the env key was scrubbed)',
+    );
     const keyedTargetInModels = keyedModels.filter((m) => m.provider === target);
     const keyedTargetInAll = keyedAll.filter((m) => m.provider === target);
     report(
@@ -455,9 +478,9 @@ async function realPhase(procs) {
       `allModels=${keyedAll.length} (pre ${baselineAll.length}) models=${keyedModels.length} (pre ${baselineModels.length})`,
     );
     report(
-      `in models, store-keyed ${target} entries carry hasAuth:true while env-keyed ${ENV_PROVIDER} entries stay hasAuth:false (store-keyed-only semantics unchanged)`,
+      `in models, store-keyed ${target} entries carry hasAuth:true while ${ENV_PROVIDER} has no entries at all — the scrubbed env key never contributes models (store-keyed-only semantics)`,
       keyedModels.filter((m) => m.provider === target).every((m) => m.hasAuth === true) &&
-        keyedModels.filter((m) => m.provider === ENV_PROVIDER).every((m) => m.hasAuth === false),
+        keyedModels.every((m) => m.provider !== ENV_PROVIDER),
       `target=${keyedModels.filter((m) => m.provider === target).length} env=${keyedModels.filter((m) => m.provider === ENV_PROVIDER).length}`,
     );
 
@@ -470,11 +493,18 @@ async function realPhase(procs) {
     r = await requestJson(port, 'GET', '/api/models');
     const hiddenModels = r.json?.models ?? [];
     const hiddenAll = r.json?.allModels ?? [];
-    assertCatalogInvariants(hiddenAll, hiddenModels, 'GET /api/models (after DELETE-driven reload)');
+    assertCatalogInvariants(
+      hiddenAll,
+      hiddenModels,
+      'GET /api/models (after DELETE-driven reload — models empty by law)',
+      {
+        allowEmptyModels: true,
+      },
+    );
     report(
-      `the DELETE-driven catalog reload auto-hides ${target}: its models are gone from models`,
-      hiddenModels.length === baselineModels.length && !hiddenModels.some((m) => m.provider === target),
-      `models=${hiddenModels.length} (pre-key ${baselineModels.length}) targetModels=${hiddenModels.filter((m) => m.provider === target).length}`,
+      `the DELETE-driven catalog reload auto-hides ${target}: its models are gone from models (${keyedModels.length} keyed → 0, the fresh-root empty set — nothing keyed remains)`,
+      hiddenModels.length === 0 && !hiddenModels.some((m) => m.provider === target),
+      `models=${hiddenModels.length} (keyed pre-delete ${keyedModels.length}) targetModels=${hiddenModels.filter((m) => m.provider === target).length}`,
     );
     const hiddenTargetInAll = hiddenAll.filter((m) => m.provider === target);
     report(
@@ -496,17 +526,18 @@ async function realPhase(procs) {
 
     r = await requestJson(port, 'POST', '/api/auth', { provider: ENV_PROVIDER, apiKey: KEYS.rotation });
     report(
-      `POST /api/auth {${ENV_PROVIDER}} (store key over the ambient env key — rotation) → 200`,
+      `POST /api/auth {${ENV_PROVIDER}} (store key into the scrubbed env — rotation with no ambient fallback) → 200`,
       r.status === 200 && r.json?.ok === true,
       `status=${r.status}`,
     );
     r = await requestJson(port, 'GET', '/api/models');
     const rotatedModels = r.json?.models ?? [];
     report(
-      `rotation keeps ${ENV_PROVIDER} usable: models count and provider presence unchanged`,
-      rotatedModels.length === baselineModels.length &&
-        rotatedModels.some((m) => m.provider === ENV_PROVIDER),
-      `models=${rotatedModels.length} (pre ${baselineModels.length})`,
+      `rotation makes ${ENV_PROVIDER} available from the store alone: models goes from the empty fresh-root baseline to ${ENV_PROVIDER}\u2019s full set, every entry hasAuth:true`,
+      rotatedModels.length === envAll.length &&
+        rotatedModels.length > 0 &&
+        rotatedModels.every((m) => m.provider === ENV_PROVIDER && m.hasAuth === true),
+      `models=${rotatedModels.length} (fresh-root baseline ${baselineModels.length})`,
     );
     r = await requestJson(port, 'GET', '/api/auth');
     const rotatedEntry = (r.json?.providers ?? []).find((p) => p.id === ENV_PROVIDER);
@@ -519,16 +550,16 @@ async function realPhase(procs) {
     r = await requestJson(port, 'GET', '/api/models');
     const deRotated = r.json?.models ?? [];
     report(
-      `after logout the env key keeps ${ENV_PROVIDER} usable (hasAuth derives from the available set, not the store)`,
+      `scrub law flip: after logout ${ENV_PROVIDER} is unavailable again — no ambient fallback (the env key was scrubbed at boot; the store was the only key channel)`,
       r.status === 200 &&
         deRotated.length === baselineModels.length &&
-        deRotated.some((m) => m.provider === ENV_PROVIDER),
-      `models=${deRotated.length}`,
+        !deRotated.some((m) => m.provider === ENV_PROVIDER),
+      `models=${deRotated.length} (fresh-root baseline ${baselineModels.length})`,
     );
     r = await requestJson(port, 'GET', '/api/auth');
     const deRotatedEntry = (r.json?.providers ?? []).find((p) => p.id === ENV_PROVIDER);
     report(
-      `GET /api/auth: ${ENV_PROVIDER} back to hasKey:false after logout (store entry removed, ambient env credential untouched)`,
+      `GET /api/auth: ${ENV_PROVIDER} back to hasKey:false after logout (store entry removed; no ambient env credential exists to fall back to)`,
       r.status === 200 && deRotatedEntry?.hasKey === false,
       `entry=${JSON.stringify(deRotatedEntry)}`,
     );
@@ -685,7 +716,9 @@ async function main() {
   const procs = [];
   const browserRef = { current: null };
   installStackCleanup({ procs, stamp: STACK_STAMP, browserRef, label: 'check-authapi' });
-  console.log(`check:authapi — temp root ${RUN_ROOT}`);
+  console.log(
+    `check:authapi — temp root ${RUN_ROOT} (env-key law: provider env keys are scrubbed at boot — env-keyed providers are NOT usable, hasKey/hasAuth are store-only)`,
+  );
   await realPhase(procs);
   await stubPhase(procs);
   try {

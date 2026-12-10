@@ -111,7 +111,7 @@ There is **no** `restart`, `kill`, or `logs` in quant-studio:
 
 ## Post-restart verification checklist
 
-1. `pi-agent-studio status` and `quant-studio status <id>` — services up (pi-agent-studio: every row of the deployment's shape), **stray-free** (no warning line).
+1. `pi-agent-studio status` and `quant-studio status <id>` — every expected row up (pi-agent-studio: all rows of the deployment's shape, no missing services; quant: no dead-pidfile or port warnings).
 2. `curl -s -o /dev/null -w '%{http_code}'` through the web proxies — the web port `/` and `/api/health` — all 200 (proxy wiring intact). In dist serve mode the web port is the backend itself.
 3. Backend log tails — pi-agent-studio (`logs backend`): clean boot lines (`journal recovery: …`, `agent event stream wired`), no error spam. quant (`…/instances/<id>/logs/backend.log`): `qs-server listening on …`, and when the Futu feed is enabled `futu sidecar status: connected`.
 4. If the restart followed a release merge: confirm the served code is new (web was restarted, not just the backend).

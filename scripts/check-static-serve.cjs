@@ -345,6 +345,7 @@ async function distModeTests({ report, procs }) {
     ['restart', 'web'],
     ['down', 'web'],
     ['logs', 'web'],
+    ['kill', 'web'],
   ]) {
     const res = cliSync(args, root);
     report(
@@ -382,8 +383,28 @@ async function distModeTests({ report, procs }) {
       `status=${webDoc.status}`,
     );
   }
+  const flipRes = cliSync(['up'], srcRoot, { PI_STUDIO_SERVE: 'dist' });
+  report(
+    'serve-mode flip under a live stack: up refuses naming the recorded stack (exit 4)',
+    flipRes.status === 4 && (flipRes.stderr + flipRes.stdout).includes('run down first'),
+    `status=${flipRes.status} err=${flipRes.stderr.slice(0, 140)}`,
+  );
   const srcDown = cliSync(['down', '--yes'], srcRoot);
   report('source mode control: down exits 0', srcDown.status === 0, `status=${srcDown.status}`);
+  const dstNoDistRoot = path.join(RUN_ROOT, 'dst-no-dist');
+  await writeSuiteSettings(dstNoDistRoot, { serve: 'dist' });
+  fs.renameSync(DIST_DIR, DIST_BACKUP);
+  let noDistRes;
+  try {
+    noDistRes = cliSync(['up'], dstNoDistRoot);
+  } finally {
+    fs.renameSync(DIST_BACKUP, DIST_DIR);
+  }
+  report(
+    'dist mode without a built dist/: up refuses with the build remedy (exit 1)',
+    noDistRes.status === 1 && (noDistRes.stderr + noDistRes.stdout).includes('npm run build'),
+    `status=${noDistRes.status} err=${noDistRes.stderr.slice(0, 140)}`,
+  );
 }
 
 (async () => {

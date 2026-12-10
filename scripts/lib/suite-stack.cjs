@@ -122,6 +122,7 @@ async function writeSuiteSettings(root, opts = {}) {
     host: opts.host ?? '127.0.0.1',
   };
   if (opts.cwd) settings.cwd = opts.cwd;
+  if (opts.serve) settings.serve = opts.serve;
   const dir = path.join(root, 'config', 'pi-agent-studio');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);

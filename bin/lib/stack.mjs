@@ -189,8 +189,15 @@ export function backendLivePid() {
 async function tryAdopt(out, dep, service) {
   const rec = readPidfile(pidfilePath(service));
   if (!rec?.pid || !alive(rec.pid)) return null;
-  const fallback = service === 'backend' ? backendPortFor(dep) : dep.webPort;
-  const port = pidPort(rec, fallback);
+  const expected = service === 'backend' ? backendPortFor(dep) : dep.webPort;
+  const port = pidPort(rec, expected);
+  const recServe = rec.serve ?? 'source';
+  if (recServe !== dep.serve || port !== expected) {
+    throw new CliError(
+      `recorded ${service} stack (pid ${rec.pid}, :${port}, serve '${recServe}') does not match this deployment (serve '${dep.serve}', :${expected}) — run down first`,
+      4,
+    );
+  }
   await waitUntil(async () => (await serviceHealth(service, port)).ok, 15000, service, rec.pid);
   out.event({
     event: 'up',
@@ -373,14 +380,23 @@ export async function upLocked(out, dep, opts = {}) {
       1,
     );
   }
-  if (!fs.existsSync(path.join(repo, 'node_modules', '.bin', 'vite'))) {
-    throw new CliError(`node_modules missing in ${repo} — run npm install`, 1);
-  }
-  if (!fs.existsSync(path.join(dep.sfRoot, 'src'))) {
-    throw new CliError(
-      `StudioFramework checkout missing at ${dep.sfRoot} — the @sf alias needs it as a sibling of the repo`,
-      1,
-    );
+  if (dep.serve === 'dist') {
+    if (!fs.existsSync(path.join(repo, 'node_modules', '@earendil-works', 'pi-coding-agent'))) {
+      throw new CliError(`node_modules missing in ${repo} — run npm install`, 1);
+    }
+    if (!fs.existsSync(path.join(repo, 'dist', 'index.html'))) {
+      throw new CliError(`built dist/ missing in ${repo} — run npm run build`, 1);
+    }
+  } else {
+    if (!fs.existsSync(path.join(repo, 'node_modules', '.bin', 'vite'))) {
+      throw new CliError(`node_modules missing in ${repo} — run npm install`, 1);
+    }
+    if (!fs.existsSync(path.join(dep.sfRoot, 'src'))) {
+      throw new CliError(
+        `StudioFramework checkout missing at ${dep.sfRoot} — the @sf alias needs it as a sibling of the repo`,
+        1,
+      );
+    }
   }
   fs.mkdirSync(dep.sessionsDir, { recursive: true });
   const only = opts.service ?? null;

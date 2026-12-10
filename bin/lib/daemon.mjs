@@ -189,8 +189,11 @@ export async function cmdDaemon(out) {
       ? `${paint('cyan', 'daemon')}  supervising ${dep.repoRoot} (dist mode: the backend serves :${dep.webPort})`
       : `${paint('cyan', 'daemon')}  supervising ${dep.repoRoot} (web :${dep.webPort}, backend :${dep.backendPort})`,
   );
-  const viteBin = path.join(dep.repoRoot, 'node_modules', '.bin', 'vite');
-  if (!fs.existsSync(viteBin)) {
+  const depsMissing =
+    dep.serve === 'dist'
+      ? !fs.existsSync(path.join(dep.repoRoot, 'node_modules', '@earendil-works', 'pi-coding-agent'))
+      : !fs.existsSync(path.join(dep.repoRoot, 'node_modules', '.bin', 'vite'));
+  if (depsMissing) {
     out.line(`  ${warnSym} node_modules missing — running npm ci (lockfile assembly)`);
     const res = spawnSync('npm', ['ci', '--no-audit', '--no-fund'], { cwd: dep.repoRoot, stdio: 'inherit' });
     appendAudit({

@@ -4,7 +4,7 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
+const { writeSuiteSettings, xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const SF_ROOT = path.join(path.dirname(PRODUCT_ROOT), 'StudioFramework');
@@ -17,11 +17,12 @@ const workspaceHooksDir = () => {
 const RUN_ID = `studio-cli-check-${process.pid}-${Date.now()}`;
 const TMPROOT = path.join(os.tmpdir(), 'studio-cli-check');
 const BASE = path.join(TMPROOT, RUN_ID);
-const CFG = path.join(BASE, 'config', 'pi-agent-studio');
 const WT = path.join(BASE, '.branch');
 const PAIR = path.join(WT, 'check');
-const ID = 'check';
-const RESERVED = [17000, 7494];
+const CFG = path.join(BASE, 'config', 'pi-agent-studio');
+const DATA = path.join(BASE, 'data', 'pi-agent-studio');
+const STATE = path.join(BASE, 'state', 'pi-agent-studio');
+const CHAT_CWD = path.join(BASE, 'chat-cwd');
 const XDG_KEYS = [
   'XDG_CONFIG_HOME',
   'XDG_DATA_HOME',
@@ -47,22 +48,6 @@ function makeReporter() {
   return { report, isFailed: () => failed };
 }
 
-function bindable(port) {
-  return new Promise((resolve) => {
-    const srv = net.createServer();
-    srv.once('error', () => resolve(false));
-    srv.listen(port, '127.0.0.1', () => srv.close(() => resolve(true)));
-  });
-}
-
-async function freePortAbove(min) {
-  for (let p = min; p < min + 400; p++) {
-    if (RESERVED.includes(p)) continue;
-    if (await bindable(p)) return p;
-  }
-  throw new Error('no free port for check');
-}
-
 function studio(args, { env = {}, expect = null, label = '', cwd = null } = {}) {
   const res = spawnSync('node', [BIN, ...args], {
     cwd: cwd ?? PRODUCT_ROOT,
@@ -70,6 +55,7 @@ function studio(args, { env = {}, expect = null, label = '', cwd = null } = {}) 
     env: {
       ...process.env,
       ...xdgIsolationEnv(BASE),
+      PI_STUDIO_APP_DIR: PAIR,
       ...env,
     },
   });
@@ -90,21 +76,24 @@ function sh(cmd, args, opts = {}) {
 }
 
 function pidfile(service) {
-  const file = path.join(PAIR, '.studio', 'state', 'pids', `${service}.json`);
+  const file = path.join(STATE, 'pids', `${service}.json`);
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 }
 
 function backendLog() {
-  const file = path.join(PAIR, '.studio', 'state', 'logs', 'backend.log');
+  const file = path.join(STATE, 'logs', 'backend.log');
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
 }
 
-function portServing(port) {
+function portServing(port, hostHeader = null) {
   return new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port, path: '/' }, (res) => {
-      res.resume();
-      resolve(true);
-    });
+    const req = http.get(
+      { host: '127.0.0.1', port, path: '/', headers: hostHeader ? { host: hostHeader } : {} },
+      (res) => {
+        res.resume();
+        resolve(true);
+      },
+    );
     req.on('error', () => resolve(false));
     req.setTimeout(2000, () => {
       req.destroy();
@@ -135,11 +124,39 @@ function getJson(port, p, method = 'GET', body = null) {
   });
 }
 
+function procEnviron(pid) {
+  return fs.existsSync(`/proc/${pid}/environ`)
+    ? fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
+    : [];
+}
+
+function procArgv(pid) {
+  return fs.existsSync(`/proc/${pid}/cmdline`)
+    ? fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean)
+    : [];
+}
+
+function spawnOccupier(port) {
+  const child = spawn('node', ['-e', `require('http').createServer(() => {}).listen(${port}, '127.0.0.1')`], {
+    stdio: 'ignore',
+    detached: true,
+  });
+  child.unref();
+  return child;
+}
+
+function freePort() {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+  });
+}
+
 async function main() {
   const { report, isFailed } = makeReporter();
-  const backendPort = await freePortAbove(7600);
-  const webPort = await freePortAbove(7800);
-  const env = { PI_STUDIO_PORT: String(backendPort), PI_STUDIO_DRAIN_MS: '1500' };
 
   const CHECK_ROOT = TMPROOT;
   if (fs.existsSync(CHECK_ROOT)) {
@@ -202,33 +219,6 @@ async function main() {
   const g5 = run('git', ['commit', '-qm', 'probe'], branchRepo);
   report('commits inside .branch/* allowed', g5.status === 0, g5.stderr);
 
-  const envProbe = spawnSync(
-    'node',
-    [
-      '--input-type=module',
-      `-e`,
-      `import { configDir, stateRoot } from ${JSON.stringify(
-        `file://${path.join(PRODUCT_ROOT, 'bin', 'lib', 'instances.mjs')}`,
-      )}; console.log(configDir()); console.log(stateRoot());`,
-    ],
-    {
-      encoding: 'utf8',
-      env: (() => {
-        const e = { ...process.env };
-        for (const key of XDG_KEYS) delete e[key];
-        return e;
-      })(),
-    },
-  );
-  const [defConfig, defState] = (envProbe.stdout ?? '').split('\n');
-  report(
-    'default registry/state derive from the XDG homes (HOME defaults, restart-persistent)',
-    envProbe.status === 0 &&
-      defConfig === path.join(os.homedir(), '.config', 'pi-agent-studio') &&
-      defState === path.join(os.homedir(), '.local', 'state', 'pi-agent-studio'),
-    `${defConfig ?? envProbe.stderr?.split('\n')[0] ?? 'no output'}`,
-  );
-
   sh('git', ['worktree', 'add', '--detach', path.join(PAIR, 'pi-agent-studio'), 'HEAD'], {
     cwd: PRODUCT_ROOT,
   });
@@ -236,6 +226,20 @@ async function main() {
     cwd: SF_ROOT,
   });
   sh('cp', ['-r', `${path.join(PRODUCT_ROOT, 'src')}/.`, path.join(PAIR, 'pi-agent-studio', 'src')]);
+  fs.copyFileSync(
+    path.join(PRODUCT_ROOT, 'vite.config.ts'),
+    path.join(PAIR, 'pi-agent-studio', 'vite.config.ts'),
+  );
+  fs.symlinkSync(
+    path.join(PRODUCT_ROOT, 'node_modules'),
+    path.join(PAIR, 'pi-agent-studio', 'node_modules'),
+    'dir',
+  );
+  fs.symlinkSync(
+    path.join(SF_ROOT, 'node_modules'),
+    path.join(PAIR, 'StudioFramework', 'node_modules'),
+    'dir',
+  );
 
   const stampPast = new Date(Date.now() - 60_000);
   const stampWalk = (dir) => {
@@ -253,21 +257,16 @@ async function main() {
     stampWalk(path.join(PAIR, 'pi-agent-studio', rel));
   }
 
-  try {
-    const initRes = studio(
-      ['init', '--pair-root', PAIR, '--id', ID, `--port`, `web=${webPort}`, '--no-install'],
-      {
-        expect: 0,
-        label: 'init',
-      },
-    );
-    report('pi-agent-studio init registers the pair', initRes.status === 0);
-    report(
-      'init copies node_modules (zero-friction branch setup)',
-      fs.existsSync(path.join(PAIR, 'pi-agent-studio', 'node_modules', '.bin', 'vite')),
-      '',
-    );
+  const suiteSettings = await writeSuiteSettings(BASE, { cwd: CHAT_CWD });
+  report(
+    'suite settings.json lands in the isolated config home (own ports, never the product ports)',
+    fs.existsSync(path.join(CFG, 'settings.json')) &&
+      suiteSettings.webPort !== 17000 &&
+      suiteSettings.backendPort !== 7494,
+    JSON.stringify(suiteSettings),
+  );
 
+  try {
     const pairRepo = path.join(PAIR, 'pi-agent-studio');
     const hookGit = ['-c', `core.hooksPath=${workspaceHooksDir()}`];
     fs.writeFileSync(path.join(pairRepo, 'lintprobe.mjs'), 'const x = "double";\n');
@@ -283,88 +282,137 @@ async function main() {
     const b2 = run('git', [...hookGit, 'commit', '-qm', 'lint probe fixed'], pairRepo);
     report('pre-commit passes when biome-clean', b2.status === 0, b2.stderr);
 
-    const upRes = studio(['-i', ID, 'up'], { env, expect: 0, label: 'up' });
-    report('pi-agent-studio up starts the stack', upRes.status === 0, upRes.status === 0 ? '' : upRes.stderr);
+    const upRes = studio(['up'], { expect: 0, label: 'up' });
+    report(
+      'pi-agent-studio up starts the stack (no -i, implicit deployment)',
+      upRes.status === 0,
+      upRes.stderr,
+    );
 
     const backendRec = pidfile('backend');
     const webRec = pidfile('web');
     report(
-      'ENV pins backend port (args > env > config)',
-      backendRec?.port === backendPort,
-      `${backendRec?.port} vs ${backendPort}`,
+      'backend port comes from the config home settings.json',
+      backendRec?.port === suiteSettings.backendPort,
+      `${backendRec?.port} vs ${suiteSettings.backendPort}`,
     );
-    report('web port comes from instance config', webRec?.port === webPort, `${webRec?.port} vs ${webPort}`);
     report(
-      'nest service is gone (merged into backend)',
-      !fs.existsSync(path.join(PAIR, '.studio', 'state', 'pids', 'nest.json')),
+      'web port comes from the config home settings.json',
+      webRec?.port === suiteSettings.webPort,
+      `${webRec?.port} vs ${suiteSettings.webPort}`,
+    );
+    report(
+      'pidfiles live flat in the XDG state home (no instance nesting)',
+      fs.existsSync(path.join(STATE, 'pids', 'backend.json')) &&
+        !fs.existsSync(path.join(STATE, 'instances')),
       '',
     );
 
-    const health = await getJson(backendPort, '/api/health');
+    const health = await getJson(suiteSettings.backendPort, '/api/health');
     report('backend healthy (merged agents + HTTP in one process)', !!health?.ok && health.nest === true);
 
-    const chat = await getJson(backendPort, '/api/new-chat', 'POST', {});
+    const chat = await getJson(suiteSettings.backendPort, '/api/new-chat', 'POST', {});
     report(
-      'sessions isolated in the pair (--sessions argv pins the pair sessions dir)',
-      typeof chat?.file === 'string' && chat.file.startsWith(path.join(PAIR, '.studio', 'sessions')),
+      'new chats land in the data home sessions root',
+      typeof chat?.file === 'string' && chat.file.startsWith(path.join(DATA, 'sessions')),
       chat?.file ?? 'no file',
     );
-    report(
-      'pair sessions do not leak into the default root',
-      typeof chat?.file === 'string' && !chat.file.includes(`${path.sep}.pi${path.sep}`),
-      '',
-    );
 
-    const procEnviron = (pid) =>
-      fs.existsSync(`/proc/${pid}/environ`)
-        ? fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
-        : [];
-    const injectedWiring = (pid) =>
-      procEnviron(pid).filter((v) =>
-        /^(PI_STUDIO_HOST|PI_STUDIO_SESSIONS|PI_STUDIO_CWD|PI_STUDIO_DB_PATH|PI_STUDIO_SPILL_PATH|PI_STUDIO_STATES_PATH)=/.test(
-          v,
-        ),
-      );
-    const backendInjected = injectedWiring(backendRec?.pid);
+    const injectedWiring = procEnviron(backendRec?.pid).filter((v) =>
+      /^(PI_STUDIO_HOST|PI_STUDIO_SESSIONS|PI_STUDIO_CWD|PI_STUDIO_DB_PATH|PI_STUDIO_SPILL_PATH|PI_STUDIO_STATES_PATH)=/.test(
+        v,
+      ),
+    );
     report(
       'backend is wired via argv — CLI injects no wiring env',
-      backendRec?.pid > 0 && backendInjected.length === 0,
-      backendInjected.join(' '),
+      backendRec?.pid > 0 && injectedWiring.length === 0,
+      injectedWiring.join(' '),
     );
-    const injectedRoot = procEnviron(backendRec?.pid).find((v) => v.startsWith('PI_STUDIO_DIR='));
     report(
       'backend environ carries no PI_STUDIO_DIR (the variable is retired)',
-      injectedRoot === undefined,
-      injectedRoot ?? 'absent',
+      !procEnviron(backendRec?.pid).some((v) => v.startsWith('PI_STUDIO_DIR=')),
+      '',
     );
     const injectedXdg = procEnviron(backendRec?.pid).filter((v) =>
       /^XDG_(CONFIG|DATA|STATE|CACHE)_HOME=/.test(v),
     );
     report(
-      'non-main backend gets its four XDG homes injected under the instance state root',
+      'backend inherits the four XDG homes verbatim (per-deployment env, nothing injected)',
       backendRec?.pid > 0 &&
         injectedXdg.length === 4 &&
-        injectedXdg.includes(`XDG_CONFIG_HOME=${path.join(PAIR, '.studio', 'state', 'config')}`) &&
-        injectedXdg.includes(`XDG_DATA_HOME=${path.join(PAIR, '.studio', 'state', 'data')}`),
+        injectedXdg.includes(`XDG_CONFIG_HOME=${path.join(BASE, 'config')}`) &&
+        injectedXdg.includes(`XDG_DATA_HOME=${path.join(BASE, 'data')}`),
       injectedXdg.join(' ') || 'missing',
     );
-    const webInjected = procEnviron(webRec?.pid).filter((v) => /^PI_API_PROXY=/.test(v));
+    const backendArgv = procArgv(backendRec?.pid);
+    const argvHas = (flag, value) => {
+      const i = backendArgv.indexOf(`--${flag}`);
+      return i >= 0 && backendArgv[i + 1] === value;
+    };
     report(
-      'web proxy target comes from the pidfile record — no PI_API_PROXY injected',
-      webRec?.pid > 0 && webInjected.length === 0,
-      webInjected.join(' '),
+      'backend argv wires --port/--sessions/--db/--spill from the deployment record',
+      argvHas('port', String(suiteSettings.backendPort)) &&
+        argvHas('sessions', path.join(DATA, 'sessions')) &&
+        argvHas('db', path.join(DATA, 'studio.db')) &&
+        argvHas('spill', path.join(DATA, 'backend-spill.json')),
+      backendArgv.join(' ').slice(0, 160),
     );
-    const viaWeb = await getJson(webPort, '/api/health');
     report(
-      '/api proxies through web to the argv-wired backend',
+      'backend argv carries --cwd pinned by settings.json cwd',
+      argvHas('cwd', CHAT_CWD),
+      backendArgv.join(' ').slice(0, 160),
+    );
+    report(
+      'web environ carries no PI_API_PROXY (proxy target from the pidfile record)',
+      webRec?.pid > 0 && !procEnviron(webRec?.pid).some((v) => v.startsWith('PI_API_PROXY=')),
+      '',
+    );
+    report(
+      'web pidfile records the backend port',
+      webRec?.backendPort === suiteSettings.backendPort,
+      `${webRec?.backendPort} vs ${suiteSettings.backendPort}`,
+    );
+    const viaWeb = await getJson(suiteSettings.webPort, '/api/health');
+    report(
+      '/api proxies through web to the argv-wired backend (XDG-state pidfile lookup)',
       !!viaWeb?.ok,
       JSON.stringify(viaWeb)?.slice(0, 80),
     );
 
+    const upAgain = studio(['up'], { expect: 0, label: 'up idempotent' });
+    report(
+      'up is idempotent: a live pidfile with a healthy probe is adopted',
+      upAgain.status === 0 && pidfile('backend')?.pid === backendRec.pid && /already up/.test(upAgain.stdout),
+      upAgain.stdout.slice(0, 120),
+    );
+
+    const statusJson = studio(['status', '--json'], { expect: 0, label: 'status json' });
+    let statusParsed = null;
+    try {
+      statusParsed = JSON.parse(statusJson.stdout);
+    } catch {}
+    report(
+      'status --json reports both services with settings ports',
+      statusParsed?.services?.backend?.state === 'up' &&
+        statusParsed?.services?.backend?.port === suiteSettings.backendPort &&
+        statusParsed?.services?.web?.state === 'up' &&
+        statusParsed?.services?.web?.port === suiteSettings.webPort,
+      statusJson.stdout.slice(0, 160),
+    );
+    const statusHuman = studio(['status'], { expect: 0, label: 'status' });
+    report(
+      'status renders the single-stack table',
+      /SERVICE/.test(statusHuman.stdout) &&
+        /backend/.test(statusHuman.stdout) &&
+        /web/.test(statusHuman.stdout),
+      statusHuman.stdout.split('\n').slice(0, 3).join(' | '),
+    );
+
+    const logsRes = studio(['logs', 'backend'], { expect: 0, label: 'logs' });
+    report('logs tails the managed backend log', logsRes.status === 0 && logsRes.stdout.trim() !== '', '');
+
     const phAdd = studio(
       [
-        '-i',
-        ID,
         'peak-hours',
         'add',
         '--model',
@@ -378,7 +426,7 @@ async function main() {
       ],
       { label: 'peak-hours add' },
     );
-    let phAll = await getJson(backendPort, '/api/peak-hours');
+    let phAll = await getJson(suiteSettings.backendPort, '/api/peak-hours');
     const phEntry = (phAll?.entries ?? []).find((e) => e.key === 'cli-pro/m1');
     report(
       'peak-hours add creates the window with canonical UTC',
@@ -394,23 +442,10 @@ async function main() {
     );
 
     const phAgain = studio(
-      [
-        '-i',
-        ID,
-        'peak-hours',
-        'add',
-        '--model',
-        'cli-pro/m1',
-        '--start',
-        '14:00',
-        '--end',
-        '18:00',
-        '--offset',
-        '480',
-      ],
+      ['peak-hours', 'add', '--model', 'cli-pro/m1', '--start', '14:00', '--end', '18:00', '--offset', '480'],
       { label: 'peak-hours add again' },
     );
-    phAll = await getJson(backendPort, '/api/peak-hours');
+    phAll = await getJson(suiteSettings.backendPort, '/api/peak-hours');
     report(
       're-adding an identical window is an idempotent skip (minutes offset form)',
       phAgain.status === 0 &&
@@ -422,8 +457,6 @@ async function main() {
 
     const phWeekdays = studio(
       [
-        '-i',
-        ID,
         'peak-hours',
         'add',
         '--model',
@@ -437,7 +470,7 @@ async function main() {
       ],
       { label: 'peak-hours add weekdays' },
     );
-    phAll = await getJson(backendPort, '/api/peak-hours');
+    phAll = await getJson(suiteSettings.backendPort, '/api/peak-hours');
     const phM3 = (phAll?.entries ?? []).find((e) => e.key === 'cli-pro/m3');
     report(
       'add --weekdays mon-fri stores working days only',
@@ -448,7 +481,7 @@ async function main() {
       `exit=${phWeekdays.status} out=${phWeekdays.stdout.trim().slice(0, 80)} m3=${JSON.stringify(phM3?.weekdays)}`,
     );
 
-    const phList = studio(['-i', ID, 'peak-hours', 'list'], { label: 'peak-hours list' });
+    const phList = studio(['peak-hours', 'list'], { label: 'peak-hours list' });
     report(
       'peak-hours list shows key, window and UTC equivalent',
       phList.status === 0 &&
@@ -462,8 +495,6 @@ async function main() {
 
     const phBadWeekdays = studio(
       [
-        '-i',
-        ID,
         'peak-hours',
         'add',
         '--model',
@@ -484,18 +515,7 @@ async function main() {
     );
 
     const phNoProvider = studio(
-      [
-        '-i',
-        ID,
-        'peak-hours',
-        'add',
-        '--provider',
-        'no-such-provider-zzz',
-        '--start',
-        '14:00',
-        '--end',
-        '18:00',
-      ],
+      ['peak-hours', 'add', '--provider', 'no-such-provider-zzz', '--start', '14:00', '--end', '18:00'],
       { label: 'peak-hours unknown provider' },
     );
     report(
@@ -504,7 +524,7 @@ async function main() {
       `exit=${phNoProvider.status}`,
     );
 
-    const phNoStart = studio(['-i', ID, 'peak-hours', 'add', '--model', 'cli-pro/m2', '--end', '18:00'], {
+    const phNoStart = studio(['peak-hours', 'add', '--model', 'cli-pro/m2', '--end', '18:00'], {
       label: 'peak-hours missing start',
     });
     report(
@@ -515,8 +535,6 @@ async function main() {
 
     const phBadOffset = studio(
       [
-        '-i',
-        ID,
         'peak-hours',
         'add',
         '--model',
@@ -536,29 +554,25 @@ async function main() {
       `exit=${phBadOffset.status}`,
     );
 
-    const phDisable = studio(['-i', ID, 'peak-hours', 'disable', phEntry.id], {
-      label: 'peak-hours disable',
-    });
-    phAll = await getJson(backendPort, '/api/peak-hours');
-    report(
-      'disable toggles the window off',
-      phDisable.status === 0 && (phAll?.entries ?? []).find((e) => e.id === phEntry.id)?.enabled === false,
-      `exit=${phDisable.status}`,
-    );
-    const phEnable = studio(['-i', ID, 'peak-hours', 'enable', phEntry.id], {
-      label: 'peak-hours enable',
-    });
-    phAll = await getJson(backendPort, '/api/peak-hours');
-    report(
-      'enable toggles the window back on',
-      phEnable.status === 0 && (phAll?.entries ?? []).find((e) => e.id === phEntry.id)?.enabled === true,
-      `exit=${phEnable.status}`,
-    );
+    if (phEntry?.id) {
+      const phDisable = studio(['peak-hours', 'disable', phEntry.id], { label: 'peak-hours disable' });
+      phAll = await getJson(suiteSettings.backendPort, '/api/peak-hours');
+      report(
+        'disable toggles the window off',
+        phDisable.status === 0 && (phAll?.entries ?? []).find((e) => e.id === phEntry.id)?.enabled === false,
+        `exit=${phDisable.status}`,
+      );
+      const phEnable = studio(['peak-hours', 'enable', phEntry.id], { label: 'peak-hours enable' });
+      phAll = await getJson(suiteSettings.backendPort, '/api/peak-hours');
+      report(
+        'enable toggles the window back on',
+        phEnable.status === 0 && (phAll?.entries ?? []).find((e) => e.id === phEntry.id)?.enabled === true,
+        `exit=${phEnable.status}`,
+      );
+    }
 
-    const phRm = studio(['-i', ID, 'peak-hours', 'rm', '--key', 'cli-pro/m1'], {
-      label: 'peak-hours rm',
-    });
-    phAll = await getJson(backendPort, '/api/peak-hours');
+    const phRm = studio(['peak-hours', 'rm', '--key', 'cli-pro/m1'], { label: 'peak-hours rm' });
+    phAll = await getJson(suiteSettings.backendPort, '/api/peak-hours');
     report(
       'rm --key deletes the window',
       phRm.status === 0 &&
@@ -567,156 +581,7 @@ async function main() {
       `exit=${phRm.status} out=${phRm.stdout.trim()}`,
     );
 
-    const otherPair = path.join(BASE, 'other-pair');
-    const otherSrv = path.join(otherPair, 'pi-agent-studio', 'src', 'pi-studio', 'server');
-    fs.mkdirSync(otherSrv, { recursive: true });
-    fs.writeFileSync(path.join(otherSrv, 'index.mjs'), 'setInterval(() => {}, 60000);\n');
-    const fakeOther = spawn('node', [path.join(otherSrv, 'index.mjs')], {
-      cwd: otherSrv,
-      stdio: 'ignore',
-      detached: true,
-    });
-    fakeOther.unref();
-    fs.writeFileSync(
-      path.join(CFG, 'instances', 'other.json'),
-      JSON.stringify(
-        {
-          createdAt: Date.now(),
-          id: 'other',
-          pairRoot: otherPair,
-          branch: 'other',
-          webPort: webPort + 1,
-          host: '127.0.0.1',
-          sessionsDir: path.join(otherPair, '.studio', 'sessions'),
-        },
-        null,
-        2,
-      ),
-    );
-    await delay(600);
-    const docRes = studio(['-i', ID, 'doctor', '--json'], { label: 'doctor scoped' });
-    let orphanRows = null;
-    try {
-      orphanRows = JSON.parse(docRes.stdout).results.filter((r) => r.scope === 'orphans');
-    } catch {}
-    report(
-      'scoped doctor never classifies another instance service as an orphan (kill-sweep guard)',
-      Array.isArray(orphanRows) && !orphanRows.some((r) => (r.detail ?? '').includes(`pid ${fakeOther.pid}`)),
-      orphanRows === null
-        ? docRes.stdout.slice(0, 100)
-        : orphanRows
-            .map((r) => r.detail)
-            .join(' | ')
-            .slice(0, 120),
-    );
-
-    const fakeBrowser = spawn('setsid', ['bash', '-c', 'exec -a headless_shell sleep 300'], {
-      stdio: 'ignore',
-      detached: true,
-    });
-    fakeBrowser.unref();
-    await delay(600);
-    const browserPid = (() => {
-      for (const d of fs.readdirSync('/proc')) {
-        if (!/^\d+$/.test(d)) continue;
-        try {
-          const argv = fs.readFileSync(`/proc/${d}/cmdline`, 'utf8').split('\0');
-          if (argv[0] === 'headless_shell' && argv[1] === '300') {
-            const stat = fs.readFileSync(`/proc/${d}/stat`, 'utf8');
-            const parts = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-            if (parts[1] === '1') return Number(d);
-          }
-        } catch {}
-      }
-      return null;
-    })();
-    report('planted an orphaned headless-shell process', browserPid !== null, `pid ${browserPid}`);
-    const docBrowsers = studio(['doctor', '--json'], { label: 'doctor browser orphans' });
-    let browserRows = null;
-    try {
-      browserRows = JSON.parse(docBrowsers.stdout).results.filter(
-        (r) =>
-          r.scope === 'orphans' && r.name === 'browser' && (r.detail ?? '').includes(`pid ${browserPid}`),
-      );
-    } catch {}
-    report(
-      'doctor lists the orphaned browser process',
-      Array.isArray(browserRows) && browserRows.length === 1,
-      docBrowsers.stdout.slice(0, 120),
-    );
-    const docFixBrowsers = studio(['doctor', '--fix'], { label: 'doctor --fix browser orphans' });
-    await delay(400);
-    const procAlive = (pid) => {
-      try {
-        const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-        const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
-        return state !== 'Z';
-      } catch {
-        return false;
-      }
-    };
-    const browserGone = browserPid !== null && !procAlive(browserPid);
-    report(
-      'doctor --fix kills the orphaned browser process',
-      docFixBrowsers.status === 0 && browserGone,
-      docFixBrowsers.stderr.slice(0, 120),
-    );
-
-    const foreignPair = path.join(BASE, 'foreign-pair');
-    const foreignSrv = path.join(foreignPair, 'pi-agent-studio', 'src', 'pi-studio', 'server');
-    fs.mkdirSync(foreignSrv, { recursive: true });
-    fs.writeFileSync(path.join(foreignSrv, 'index.mjs'), 'setInterval(() => {}, 60000);\n');
-    const fakeForeign = spawn('node', [path.join(foreignSrv, 'index.mjs')], {
-      cwd: foreignSrv,
-      stdio: 'ignore',
-      detached: true,
-    });
-    fakeForeign.unref();
-    await delay(600);
-    const branchCli = path.join(BASE, 'branchcli', 'pi-agent-studio');
-    fs.cpSync(path.join(PRODUCT_ROOT, 'bin'), path.join(branchCli, 'bin'), { recursive: true });
-    fs.cpSync(path.join(PRODUCT_ROOT, 'src'), path.join(branchCli, 'src'), { recursive: true });
-    fs.copyFileSync(path.join(PRODUCT_ROOT, 'package.json'), path.join(branchCli, 'package.json'));
-    const cleanEnv = { ...process.env };
-    for (const k of Object.keys(cleanEnv)) {
-      if (k.startsWith('PI_STUDIO_') || k === 'PI_API_PROXY') delete cleanEnv[k];
-    }
-    Object.assign(cleanEnv, xdgIsolationEnv(BASE));
-    const branchCliRun = (args) =>
-      spawnSync('node', [path.join(branchCli, 'bin', 'pi-agent-studio.mjs'), ...args], {
-        cwd: BASE,
-        encoding: 'utf8',
-        env: cleanEnv,
-      });
-    const strayMain = path.join(BASE, 'branchcli', '.studio', 'config', 'instances', 'main.json');
-    branchCliRun(['status']);
-    report(
-      'bare commands from a worktree-style checkout never create a stray main instance',
-      !fs.existsSync(strayMain),
-      fs.existsSync(strayMain) ? `unexpected ${strayMain}` : '',
-    );
-    const branchDoc = branchCliRun(['doctor', '--fix']);
-    await delay(300);
-    let foreignAlive = true;
-    try {
-      process.kill(fakeForeign.pid, 0);
-    } catch {
-      foreignAlive = false;
-    }
-    report(
-      "branch-registry doctor --fix never kills another registry's service",
-      branchDoc.status === 0 && foreignAlive,
-      branchDoc.stderr.slice(0, 120),
-    );
-    try {
-      process.kill(fakeForeign.pid, 9);
-    } catch {}
-    try {
-      process.kill(fakeOther.pid, 'SIGKILL');
-    } catch {}
-    fs.rmSync(path.join(CFG, 'instances', 'other.json'), { force: true });
-
-    const guardRes = studio(['-i', ID, 'restart', 'backend'], { expect: 5, label: 'guard' });
+    const guardRes = studio(['restart', 'backend'], { expect: 5, label: 'guard' });
     report(
       'backend restart refused without --yes (exit 5)',
       guardRes.status === 5,
@@ -729,26 +594,17 @@ async function main() {
     );
 
     const oldPid = backendRec?.pid;
-    const restartRes = studio(['-i', ID, 'restart', 'backend', '--yes'], {
-      env,
-      expect: 0,
-      label: 'restart',
-    });
+    const restartRes = studio(['restart', 'backend', '--yes'], { expect: 0, label: 'restart' });
     const newRec = pidfile('backend');
     report('backend restart succeeds with --yes', restartRes.status === 0, restartRes.stderr);
     report(
-      'backend restart spawns a new pid',
-      newRec?.pid != null && newRec.pid !== oldPid,
-      `${oldPid} → ${newRec?.pid}`,
-    );
-    report(
-      'backend restart reuses the internal port (tombstone)',
-      newRec?.port === backendPort,
-      `${newRec?.port} vs ${backendPort}`,
+      'backend restart spawns a new pid on the same fixed port',
+      newRec?.pid != null && newRec.pid !== oldPid && newRec?.port === suiteSettings.backendPort,
+      `${oldPid} → ${newRec?.pid} :${newRec?.port}`,
     );
     let health2 = null;
     for (let i = 0; i < 12 && health2?.ok !== true; i++) {
-      health2 = await getJson(backendPort, '/api/health').catch(() => null);
+      health2 = await getJson(suiteSettings.backendPort, '/api/health').catch(() => null);
       if (health2?.ok !== true) await delay(500);
     }
     report('backend healthy after restart', health2?.ok === true);
@@ -758,12 +614,11 @@ async function main() {
       backendLog().split('\n').slice(-3).join(' | ').slice(0, 120),
     );
 
-    const auditFile = path.join(PAIR, '.studio', 'state', 'audit.log');
+    const auditFile = path.join(STATE, 'audit.log');
+    const auditText = fs.existsSync(auditFile) ? fs.readFileSync(auditFile, 'utf8') : '';
     report(
-      'CLI terminates are audited (pid + reason + caller)',
-      fs.existsSync(auditFile) &&
-        fs.readFileSync(auditFile, 'utf8').includes(String(oldPid)) &&
-        fs.readFileSync(auditFile, 'utf8').includes('"reason":"stop"'),
+      'CLI terminates are audited in the state home (pid + reason + caller)',
+      auditText.includes(String(oldPid)) && auditText.includes('"reason":"stop"'),
       auditFile,
     );
 
@@ -772,18 +627,14 @@ async function main() {
       new Date(),
       new Date(Date.now() + 5000),
     );
-    const restartNoYes = studio(['-i', ID, 'restart', 'backend'], {
-      env,
-      expect: 0,
-      label: 'restart-code-changed',
-    });
+    const restartNoYes = studio(['restart', 'backend'], { expect: 0, label: 'restart-code-changed' });
     report(
       'backend restart allowed without --yes when backend code changed',
       restartNoYes.status === 0 && pidfile('backend')?.pid !== newRec?.pid,
       restartNoYes.stderr.slice(0, 100),
     );
 
-    const spillPath = path.join(PAIR, '.studio', 'state', 'backend-spill.json');
+    const spillPath = path.join(DATA, 'backend-spill.json');
     fs.writeFileSync(
       spillPath,
       JSON.stringify({
@@ -791,288 +642,273 @@ async function main() {
         entries: [{ agentId: '/nonexistent/gone.jsonl', items: [{ message: 'x' }] }],
       }),
     );
-    const spillRestart = studio(['-i', ID, 'restart', 'backend', '--yes'], {
-      env,
-      expect: 0,
-      label: 'spill-restart',
-    });
+    const spillRestart = studio(['restart', 'backend', '--yes'], { expect: 0, label: 'spill-restart' });
     report(
       'spill file consumed on boot (stale agents skipped, no crash)',
       spillRestart.status === 0 && !fs.existsSync(spillPath),
       spillRestart.stderr.slice(0, 100),
     );
 
-    const killRes = studio(['-i', ID, 'kill', 'backend', '--yes'], { expect: 0, label: 'kill backend' });
+    const killRes = studio(['kill', 'backend', '--yes'], { expect: 0, label: 'kill backend' });
     report('kill backend stops it', killRes.status === 0 && !pidfile('backend')?.pid, killRes.stderr);
-    studio(['-i', ID, 'kill', 'web', '--yes'], { expect: 0, label: 'kill web' });
+    studio(['kill', 'web', '--yes'], { expect: 0, label: 'kill web' });
 
-    const upWebAfterKill = studio(['-i', ID, 'up', 'web'], { env, expect: 3, label: 'up web after kill' });
+    const upWebAfterKill = studio(['up', 'web'], { expect: 3, label: 'up web after kill' });
     report(
       'up web refuses without a live backend',
       upWebAfterKill.status === 3,
-      `exit=${upWebAfterKill.status}`,
+      `exit=${upWebAfterKill.status} ${upWebAfterKill.stderr.slice(0, 80)}`,
     );
 
-    const afterFailedUp = pidfile('backend');
+    const revive = studio(['up'], { expect: 0, label: 'revive' });
     report(
-      'failed up does not destroy the backend tombstone (port survives)',
-      afterFailedUp?.port === backendPort,
-      JSON.stringify(afterFailedUp),
-    );
-
-    const revive = studio(['-i', ID, 'up'], { env, expect: 0, label: 'revive' });
-    report(
-      'up revives the stack on the same backend port',
-      revive.status === 0 && pidfile('backend')?.port === backendPort,
+      'up revives the stack on the settings port',
+      revive.status === 0 && pidfile('backend')?.port === suiteSettings.backendPort,
       revive.stderr.slice(0, 100),
     );
 
-    const downRes = studio(['-i', ID, 'down'], { expect: 0, label: 'down' });
+    const downRes = studio(['down'], { expect: 0, label: 'down' });
     report('down tears down the full stack (no --yes needed, no agents)', downRes.status === 0, '');
     report('down stops the backend', !pidfile('backend')?.pid, '');
-    const webAfterDown = await portServing(webPort);
+    const webAfterDown = await portServing(suiteSettings.webPort);
     report('web port released after down', webAfterDown === false, '');
 
-    const occupiedPort = await freePortAbove(8600);
-    const occupier = spawn(
-      'node',
-      ['-e', `require('http').createServer(() => {}).listen(${occupiedPort}, '127.0.0.1')`],
-      { stdio: 'ignore', detached: true },
-    );
-    occupier.unref();
+    const backendOccupier = spawnOccupier(suiteSettings.backendPort);
     await delay(400);
-    const collisionUp = studio(['-i', ID, 'up', 'backend'], {
-      env: { ...env, PI_STUDIO_PORT: String(occupiedPort) },
-      expect: 4,
-      label: 'up backend on held port',
-    });
+    const collisionUp = studio(['up', 'backend'], { expect: 4, label: 'up backend on held port' });
     report(
-      'up refuses to re-wire the backend onto a port held by a foreign process (exit 4)',
-      collisionUp.status === 4 && /held by foreign pid/.test(collisionUp.stderr),
+      'up refuses to start onto a backend port held by a foreign process (exit 4)',
+      collisionUp.status === 4 && /held by a foreign process/.test(collisionUp.stderr),
       collisionUp.stderr.slice(0, 120),
     );
     try {
-      process.kill(occupier.pid, 'SIGKILL');
+      process.kill(backendOccupier.pid, 'SIGKILL');
     } catch {}
     await delay(200);
 
-    const pairUp = studio(['-i', ID, 'up', 'backend'], { env, expect: 0, label: 'up backend' });
+    const pairUp = studio(['up', 'backend'], { expect: 0, label: 'up backend' });
     report(
-      'up backend works standalone',
+      'up backend works standalone after the holder is gone',
       pairUp.status === 0 && pidfile('backend')?.pid != null,
       pairUp.stderr,
     );
 
-    const rogueId = 'check2';
-    const roguePair = path.join(BASE, 'check2pair');
-    fs.mkdirSync(roguePair, { recursive: true });
-    fs.writeFileSync(
-      path.join(CFG, 'instances', `${rogueId}.json`),
-      `${JSON.stringify({ createdAt: Date.now(), id: rogueId, pairRoot: roguePair, webPort: 0 }, null, 2)}\n`,
-    );
-    const rogueStateDir = path.join(roguePair, '.studio', 'state', 'pids');
-    fs.mkdirSync(rogueStateDir, { recursive: true });
-    const liveBackendRec = pidfile('backend');
-    const roguePidfile = {
-      service: 'backend',
-      instance: rogueId,
-      pid: liveBackendRec.pid,
-      port: liveBackendRec.port,
-    };
-    fs.writeFileSync(path.join(rogueStateDir, 'backend.json'), `${JSON.stringify(roguePidfile)}\n`);
-    const rogueKill = studio(['-i', rogueId, 'kill', 'backend', '--yes'], {
-      expect: 5,
-      label: 'rogue cross-instance kill',
-    });
-    const stillAlive = await getJson(backendPort, '/api/health').catch(() => null);
+    const webOccupier = spawnOccupier(suiteSettings.webPort);
+    await delay(400);
+    const docForeign = studio(['doctor', '--json'], { expect: 1, label: 'doctor foreign web port' });
+    let foreignRow = null;
+    try {
+      foreignRow = JSON.parse(docForeign.stdout).results.find(
+        (r) => r.scope === 'web port' && r.level === 'err',
+      );
+    } catch {}
     report(
-      'kill refuses to terminate a backend whose identity belongs to another instance (exit 5)',
-      rogueKill.status === 5 && /refused/.test(rogueKill.stderr) && stillAlive?.ok === true,
-      `${rogueKill.stderr.slice(0, 100)} alive=${!!stillAlive?.ok}`,
+      'doctor flags a web port held by a foreign process',
+      foreignRow != null && /foreign/.test(foreignRow.detail ?? ''),
+      docForeign.stdout.slice(0, 160),
     );
-    fs.writeFileSync(
-      path.join(rogueStateDir, 'backend.json'),
-      `${JSON.stringify({ ...roguePidfile, pid: roguePidfile.pid + 900000 })}\n`,
-    );
-    const rogueKill2 = studio(['-i', rogueId, 'kill', 'backend', '--yes'], {
-      expect: 0,
-      label: 'rogue kill with dead pid (incident replay)',
-    });
-    const stillAlive2 = await getJson(backendPort, '/api/health').catch(() => null);
+    const collisionWeb = studio(['up', 'web'], { expect: 4, label: 'up web on held port' });
     report(
-      'poisoned-port pidfile cannot lure a kill onto a live foreign backend (incident replay)',
-      rogueKill2.status === 0 && stillAlive2?.ok === true && pidfile('backend')?.pid === liveBackendRec.pid,
-      `alive=${!!stillAlive2?.ok}`,
+      'up refuses to start onto a web port held by a foreign process (exit 4)',
+      collisionWeb.status === 4 && /held by a foreign process/.test(collisionWeb.stderr),
+      collisionWeb.stderr.slice(0, 120),
     );
-    fs.rmSync(path.join(CFG, 'instances', `${rogueId}.json`), { force: true });
-    fs.rmSync(roguePair, { recursive: true, force: true });
+    try {
+      process.kill(webOccupier.pid, 'SIGKILL');
+    } catch {}
+    await delay(200);
+    const webBack = studio(['up', 'web'], { expect: 0, label: 'up web after holder gone' });
+    report('up web succeeds once the port is free again', webBack.status === 0, webBack.stderr);
 
-    const fullUp = studio(['-i', ID, 'up'], { env, expect: 0, label: 'up full for cascade' });
+    studio(['kill', 'web', '--yes'], { expect: 0, label: 'kill web for stale pidfile' });
+    const deadPid = spawnSync('node', ['-e', 'process.exit(0)']).pid;
+    await delay(300);
+    fs.writeFileSync(
+      path.join(STATE, 'pids', 'web.json'),
+      `${JSON.stringify({ service: 'web', pid: deadPid, port: suiteSettings.webPort })}\n`,
+    );
+    const docStale = studio(['doctor', '--json'], { expect: 0, label: 'doctor stale pidfile' });
+    let staleRow = null;
+    try {
+      staleRow = JSON.parse(docStale.stdout).results.find((r) => r.scope === 'pidfile');
+    } catch {}
+    report(
+      'doctor warns about a stale pidfile (pid-scoped check)',
+      staleRow != null && staleRow.level === 'warn' && /stale/.test(`${staleRow.name} ${staleRow.detail}`),
+      docStale.stdout.slice(0, 160),
+    );
+    const docFix = studio(['doctor', '--fix'], { expect: 0, label: 'doctor --fix stale pidfile' });
+    report(
+      'doctor --fix clears the stale pidfile and nothing else',
+      docFix.status === 0 &&
+        !fs.existsSync(path.join(STATE, 'pids', 'web.json')) &&
+        /applied 1 fix/.test(docFix.stdout),
+      docFix.stdout.slice(0, 120),
+    );
+
+    const fullUp = studio(['up'], { expect: 0, label: 'up full for cascade' });
     report('up full stack brings web back', fullUp.status === 0, fullUp.stderr);
-    const cascadeDown = studio(['-i', ID, 'down', 'backend'], { expect: 0, label: 'down backend' });
-    const webAfterCascade = await portServing(webPort);
+    const cascadeDown = studio(['down', 'backend'], { expect: 0, label: 'down backend' });
+    const webAfterCascade = await portServing(suiteSettings.webPort);
     report(
       'down backend cascades to web (web port released)',
       cascadeDown.status === 0 && !pidfile('backend')?.pid && webAfterCascade === false,
       cascadeDown.stderr.slice(0, 100),
     );
 
-    const upForRestart = studio(['-i', ID, 'up'], { env, expect: 0, label: 'up for restart' });
+    const upForRestart = studio(['up'], { expect: 0, label: 'up for restart' });
     report('up full stack again', upForRestart.status === 0, upForRestart.stderr);
-    const cascadeRestartRes = studio(['-i', ID, 'restart', 'backend', '--yes'], {
-      env,
+    const cascadeRestartRes = studio(['restart', 'backend', '--yes'], {
       expect: 0,
       label: 'restart backend --yes',
     });
-    const webAfterRestart = await portServing(webPort);
+    const webAfterRestart = await portServing(suiteSettings.webPort);
     report(
       'restart backend keeps web running (no cascade)',
       cascadeRestartRes.status === 0 && pidfile('backend')?.pid != null && webAfterRestart === true,
       cascadeRestartRes.stderr.slice(0, 100),
     );
+    const webBeforeRestartWeb = pidfile('web')?.pid;
+    const restartWebRes = studio(['restart', 'web'], { expect: 0, label: 'restart web' });
+    const webAfterRestartWeb = await portServing(suiteSettings.webPort);
+    report(
+      'restart web respawns vite (new pid, still serving)',
+      restartWebRes.status === 0 &&
+        pidfile('web')?.pid != null &&
+        pidfile('web')?.pid !== webBeforeRestartWeb &&
+        webAfterRestartWeb === true,
+      restartWebRes.stderr.slice(0, 100),
+    );
 
-    const strictEnv = { ...env, PI_STUDIO_STRICT: '1' };
-    const strictUp = studio(['up'], { cwd: PAIR, env: strictEnv, expect: 2, label: 'strict blocks bare up' });
-    report(
-      'PI_STUDIO_STRICT blocks bare studio up',
-      strictUp.status === 2 && /PI_STUDIO_STRICT/.test(strictUp.stderr),
-      strictUp.stderr.slice(0, 120),
-    );
-    const strictKill = studio(['kill', 'web'], {
-      cwd: PAIR,
-      env: strictEnv,
-      expect: 2,
-      label: 'strict blocks bare kill',
-    });
-    report(
-      'PI_STUDIO_STRICT blocks bare pi-agent-studio kill',
-      strictKill.status === 2 && /PI_STUDIO_STRICT/.test(strictKill.stderr),
-      strictKill.stderr.slice(0, 120),
-    );
-    const strictExplicit = studio(['-i', ID, 'up', 'backend'], {
-      env: strictEnv,
+    studio(['down'], { expect: 0, label: 'down before port precedence' });
+    const envPortNum = await freePort();
+    const envUp = studio(['up', 'backend'], {
+      env: { PI_STUDIO_PORT: String(envPortNum) },
       expect: 0,
-      label: 'strict allows explicit -i up',
+      label: 'up env port',
     });
     report(
-      'PI_STUDIO_STRICT allows explicit -i up',
-      strictExplicit.status === 0 && pidfile('backend')?.pid != null,
-      strictExplicit.stderr.slice(0, 120),
+      'PI_STUDIO_PORT env overrides settings.json for the backend port (env > settings)',
+      envUp.status === 0 && pidfile('backend')?.port === envPortNum,
+      `${pidfile('backend')?.port} vs ${envPortNum}`,
     );
+    studio(['down'], { expect: 0, label: 'down after env port' });
 
-    const argvPort = await freePortAbove(8800);
-    const preArgvDown = studio(['-i', ID, 'down', '--yes'], { expect: 0, label: 'down before argv test' });
-    const argvUp = studio(['-i', ID, 'up', 'backend', '--port', `backend=${argvPort}`], {
-      env,
+    const argPort = await freePort();
+    const argUp = studio(['up', 'backend', '--port', `backend=${argPort}`], {
+      env: { PI_STUDIO_PORT: String(envPortNum) },
       expect: 0,
-      label: 'up backend --port',
+      label: 'up argv port',
     });
     report(
-      'CLI --port overrides ambient env for service wiring (args > env)',
-      preArgvDown.status === 0 && argvUp.status === 0 && pidfile('backend')?.port === argvPort,
-      `${pidfile('backend')?.port} vs ${argvPort} · ${argvUp.stderr.slice(0, 80)}`,
+      'CLI --port overrides ambient env for service wiring (args > env > settings)',
+      argUp.status === 0 && pidfile('backend')?.port === argPort,
+      `${pidfile('backend')?.port} vs ${argPort}`,
     );
-    const argvHealth = await getJson(argvPort, '/api/health');
-    const envPortGone = !(await portServing(backendPort));
+    studio(['down'], { expect: 0, label: 'down after argv port' });
+
+    const settingsUp = studio(['up', 'backend'], { expect: 0, label: 'up settings port' });
     report(
-      'backend binds the argv port; the ambient env port stays dead (args > env in the service)',
-      !!argvHealth?.ok && envPortGone,
-      `argv ok=${!!argvHealth?.ok} env port serving=${!envPortGone}`,
+      'plain up resolves the settings.json port again',
+      settingsUp.status === 0 && pidfile('backend')?.port === suiteSettings.backendPort,
+      `${pidfile('backend')?.port} vs ${suiteSettings.backendPort}`,
     );
 
-    const taskName = 'probe-task';
-    const taskBranch = `${ID}-task-${taskName}`;
-    const taskRoot = path.join(PAIR, 'tasks', taskName);
-    const taskRepo = path.join(taskRoot, 'pi-agent-studio');
-    const parentTip = sh('git', ['rev-parse', 'HEAD'], { cwd: PRODUCT_ROOT });
-    fs.mkdirSync(path.join(BASE, 'pi-agent-studio'), { recursive: true });
-    fs.mkdirSync(path.join(BASE, 'StudioFramework'), { recursive: true });
-    const addTaskRes = studio(['worktree', 'add-task', ID, taskName, '--from', 'HEAD'], {
+    const altSessions = path.join(BASE, 'alt-sessions');
+    studio(['down'], { expect: 0, label: 'down before --sessions' });
+    const sessionsUp = studio(['up', '--sessions', altSessions], { expect: 0, label: 'up --sessions' });
+    const altChat = await getJson(suiteSettings.backendPort, '/api/new-chat', 'POST', {});
+    report(
+      'up --sessions pins the backend argv and new chats land there',
+      sessionsUp.status === 0 &&
+        pidfile('backend')?.sessionsDir === altSessions &&
+        typeof altChat?.file === 'string' &&
+        altChat.file.startsWith(altSessions),
+      `${pidfile('backend')?.sessionsDir} ${altChat?.file ?? ''}`,
+    );
+
+    const allowHost = 'mbp-check.example.org';
+    studio(['kill', 'web', '--yes'], { expect: 0, label: 'kill web for allow-host' });
+    const allowUp = studio(['up', 'web', '--allow-host', allowHost], {
       expect: 0,
-      label: 'worktree add-task',
-      cwd: BASE,
+      label: 'up web allow-host',
     });
-    report(
-      'worktree add-task creates the task worktree (branch + node_modules, no instance)',
-      addTaskRes.status === 0 &&
-        fs.existsSync(taskRepo) &&
-        fs.existsSync(path.join(taskRepo, 'node_modules')) &&
-        !fs.existsSync(path.join(CFG, 'instances', `${taskName}.json`)),
-      addTaskRes.stderr,
+    const wrapper = path.join(STATE, 'vite.config.allow-hosts.mjs');
+    const customHostServing = await portServing(
+      suiteSettings.webPort,
+      `${allowHost}:${suiteSettings.webPort}`,
     );
-    const sfLink = path.join(taskRoot, 'StudioFramework');
-    let sfLinkOk = false;
-    try {
-      sfLinkOk =
-        fs.lstatSync(sfLink).isSymbolicLink() &&
-        fs.realpathSync(sfLink) === fs.realpathSync(path.join(PAIR, 'StudioFramework'));
-    } catch {}
-    report('task StudioFramework sibling is a symlink to the parent pair', sfLinkOk);
-    const taskTip = sh('git', ['rev-parse', '--verify', `refs/heads/${taskBranch}`], {
-      cwd: PRODUCT_ROOT,
-      allowFail: true,
-    });
     report(
-      'task branch is stacked on the parent tip',
-      taskTip.status === 0 && taskTip.stdout.trim() === parentTip.stdout.trim(),
-      `${taskTip.stdout?.trim()} vs ${parentTip.stdout.trim()}`,
+      'up web --allow-host wires the wrapper config and the custom host serves',
+      allowUp.status === 0 &&
+        fs.existsSync(wrapper) &&
+        procArgv(pidfile('web')?.pid).some((a) => a.endsWith('vite.config.allow-hosts.mjs')) &&
+        procArgv(pidfile('web')?.pid).includes('runner') &&
+        customHostServing === true,
+      `wrapper=${fs.existsSync(wrapper)} host=${customHostServing}`,
     );
-    fs.appendFileSync(path.join(taskRepo, 'package.json'), '\n');
-    const rmDirty = studio(['worktree', 'rm-task', ID, taskName], {
-      expect: 2,
-      label: 'rm-task refuses dirty',
-      cwd: BASE,
-    });
-    report(
-      'rm-task refuses uncommitted tracked changes without --force',
-      rmDirty.status === 2 && /uncommitted/.test(rmDirty.stderr),
-      rmDirty.stderr,
-    );
-    const rmTaskRes = studio(['worktree', 'rm-task', ID, taskName, '--force', '--branch'], {
-      expect: 0,
-      label: 'rm-task --force --branch',
-      cwd: BASE,
-    });
-    report(
-      'rm-task --force removes the task worktree',
-      rmTaskRes.status === 0 && !fs.existsSync(taskRoot),
-      rmTaskRes.stderr,
-    );
-    const branchGone = sh('git', ['rev-parse', '--verify', `refs/heads/${taskBranch}`], {
-      cwd: PRODUCT_ROOT,
-      allowFail: true,
-    });
-    report('rm-task --branch deletes the task branch ref', branchGone.status !== 0);
 
-    const rmRes = studio(['worktree', 'rm', ID, '--purge', '--yes'], { expect: 0, label: 'worktree rm' });
-    report('worktree rm tears down the pair', rmRes.status === 0 && !fs.existsSync(PAIR), rmRes.stderr);
-    report('instance record removed', !fs.existsSync(path.join(CFG, 'instances', `${ID}.json`)), '');
-    report('sessions purged with the pair', !fs.existsSync(path.join(PAIR, '.studio')), '');
-
-    const proc = await import(path.join(PRODUCT_ROOT, 'bin', 'lib', 'proc.mjs'));
-    const wrapperArgv = [
-      'node',
-      'node_modules/.bin/vite',
-      '--config',
-      '/tmp/anywhere/state/vite.config.allow-hosts.mjs',
-      '--configLoader',
-      'runner',
-      '--host',
-      '0.0.0.0',
-      '--port',
-      '17099',
-      '--strictPort',
-    ];
+    const strictProbe = studio(['up'], { env: { PI_STUDIO_STRICT: '1' }, expect: 0, label: 'strict inert' });
     report(
-      'allow-hosts wrapper argv still classifies as web (restart/attribution guard)',
-      proc.serviceOfCmdline(wrapperArgv, PRODUCT_ROOT) === 'web',
+      'PI_STUDIO_STRICT is retired: bare commands run regardless (the guard is gone)',
+      strictProbe.status === 0 && /already up/.test(strictProbe.stdout),
+      strictProbe.stderr.slice(0, 100),
     );
+
+    const removedFlags = studio(['-i', 'main', 'status'], { expect: 2, label: '-i removed' });
     report(
-      'plain vite.config.ts argv classifies as web (unchanged path)',
-      proc.serviceOfCmdline(
-        ['node', 'node_modules/.bin/vite', '--config', 'vite.config.ts'],
-        PRODUCT_ROOT,
-      ) === 'web',
+      '-i/--instance is rejected loudly (exit 2, PAEP-0009)',
+      removedFlags.status === 2 && /removed/.test(removedFlags.stderr),
+      removedFlags.stderr.slice(0, 100),
+    );
+    for (const [args, name] of [
+      [['init', '--pair-root', PAIR], 'init'],
+      [['instance', 'ls'], 'instance'],
+      [['worktree', 'add', 'x'], 'worktree'],
+    ]) {
+      const res = studio(args, { expect: 2, label: `removed ${name}` });
+      report(
+        `the ${name} command family is gone (unknown command, exit 2)`,
+        res.status === 2 && /unknown command/.test(res.stderr),
+        res.stderr.slice(0, 80),
+      );
+    }
+
+    const helpRes = studio(['help']);
+    report(
+      'help shows the single-stack surface (no -i, no init/worktree/instance, no strict guard)',
+      /^ {2}up /m.test(helpRes.stdout) &&
+        !/--instance/.test(helpRes.stdout) &&
+        !/^ {2}(init|worktree|instance) /m.test(helpRes.stdout) &&
+        !/PI_STUDIO_STRICT/.test(helpRes.stdout),
+      '',
+    );
+    report('tui appears in the CLI help command list', /^ {2}tui /m.test(helpRes.stdout), '');
+
+    const badPair = path.join(BASE, 'bad-pair');
+    fs.mkdirSync(path.join(badPair, 'pi-agent-studio'), { recursive: true });
+    fs.writeFileSync(path.join(badPair, 'pi-agent-studio', 'package.json'), '{"name":"x"}\n');
+    const badUp = studio(['up'], {
+      env: { PI_STUDIO_APP_DIR: badPair },
+      expect: 1,
+      label: 'up without node_modules',
+    });
+    report(
+      'up fails loudly when the deployment repo has no node_modules',
+      badUp.status === 1 && /node_modules missing/.test(badUp.stderr),
+      badUp.stderr.slice(0, 100),
+    );
+    const emptyPair = path.join(BASE, 'empty-pair');
+    fs.mkdirSync(emptyPair, { recursive: true });
+    const noRepoUp = studio(['up'], {
+      env: { PI_STUDIO_APP_DIR: emptyPair },
+      expect: 1,
+      label: 'up without a repo',
+    });
+    report(
+      'up fails loudly when the app dir holds no pi-agent-studio repo',
+      noRepoUp.status === 1 && /deployment repo not found/.test(noRepoUp.stderr),
+      noRepoUp.stderr.slice(0, 100),
     );
 
     const jobs = await import(path.join(PRODUCT_ROOT, 'bin', 'lib', 'jobs.mjs'));
@@ -1160,11 +996,8 @@ async function main() {
       tuiDefault.args[2],
     );
 
-    const helpRes = studio(['help']);
-    report('tui appears in the CLI help command list', /^ {2}tui /m.test(helpRes.stdout), '');
-
-    const tuiRoot = path.join(BASE, 'tui-root');
     const stubSdk = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
+    const tuiRoot = path.join(BASE, 'tui-root');
     const tuiArgvFile = path.join(BASE, 'tui-argv.json');
     const tuiRes = spawnSync('node', [BIN, 'tui', '--version'], {
       cwd: PRODUCT_ROOT,
@@ -1209,9 +1042,16 @@ async function main() {
       JSON.stringify({ agentDir: tuiArgv?.agentDir, sessionDir: tuiArgv?.sessionDir }),
     );
 
+    const openRes = studio(['open'], { expect: 0, label: 'open' });
+    report(
+      'open prints the deployment web URL (settings webPort)',
+      openRes.status === 0 && openRes.stdout.includes(`http://127.0.0.1:${suiteSettings.webPort}/`),
+      openRes.stdout.slice(0, 80),
+    );
+
     return isFailed() ? 1 : 0;
   } finally {
-    studio(['-i', ID, 'down', '--yes']);
+    studio(['down', '--yes']);
     sh('git', ['worktree', 'remove', '--force', path.join(PAIR, 'pi-agent-studio')], {
       cwd: PRODUCT_ROOT,
       allowFail: true,

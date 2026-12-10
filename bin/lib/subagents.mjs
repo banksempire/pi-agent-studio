@@ -7,11 +7,13 @@ function fmtTs(ts) {
   return `${d.toISOString().slice(0, 16).replace('T', ' ')}Z`;
 }
 
-export async function cmdSubagents(out, instance, args) {
+export async function cmdSubagents(out, args) {
   const { positional, flags } = parseArgs(args);
   const sub = positional[0] ?? 'ls';
-  const live = await backendLivePid(instance);
-  if (!live?.port) throw new CliError(`backend is not running for instance ${instance.id}`, 1);
+  const live = await backendLivePid();
+  if (!live?.port) {
+    throw new CliError('backend is not running — start the stack first: pi-agent-studio up', 1);
+  }
   if (sub === 'ls') return ls(out, live.port, flags);
   if (sub === 'gc') return gc(out, live.port, flags);
   throw new CliError(`unknown subagents subcommand '${sub}' (ls | gc)`, 2);

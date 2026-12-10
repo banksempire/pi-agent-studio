@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -103,6 +104,30 @@ function xdgIsolationEnv(root) {
   };
 }
 
+function pickSuitePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+  });
+}
+
+async function writeSuiteSettings(root, opts = {}) {
+  const settings = {
+    webPort: opts.webPort ?? (await pickSuitePort()),
+    backendPort: opts.backendPort ?? (await pickSuitePort()),
+    host: opts.host ?? '127.0.0.1',
+  };
+  if (opts.cwd) settings.cwd = opts.cwd;
+  const dir = path.join(root, 'config', 'pi-agent-studio');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
+  return settings;
+}
+
 function spawnStackProc(spawn, stamp, cmd, args, opts = {}) {
   if (process.env.STUDIO_BOX === 'cockpit') {
     console.error(
@@ -158,5 +183,6 @@ module.exports = {
   spawnStackProc,
   suiteStudioRoot,
   sweepStaleStackProcesses,
+  writeSuiteSettings,
   xdgIsolationEnv,
 };

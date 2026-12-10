@@ -1,13 +1,13 @@
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
-const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const {
   assertMemoryHeadroom,
   installStackCleanup,
   sweepStaleStackProcesses,
+  writeSuiteSettings,
   xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
@@ -20,10 +20,11 @@ const TMPROOT = path.join(os.tmpdir(), 'studio-restart-selfkill');
 const BASE = path.join(TMPROOT, RUN_ID);
 const WT = path.join(BASE, '.branch');
 const PAIR = path.join(WT, 'selfkill');
-const ID = 'selfkill';
+const STATE = path.join(BASE, 'state', 'pi-agent-studio');
+const DATA = path.join(BASE, 'data', 'pi-agent-studio');
 const STUB_STATE_DIR = path.join(BASE, 'stub-state');
 const DRAIN_MS = 6000;
-const RESERVED = [17000, 17001, 7494];
+const STAMP = 'studio-restart-selfkill';
 
 for (const key of Object.keys(process.env)) {
   if (key.startsWith('PI_STUDIO_') || key === 'PI_API_PROXY') delete process.env[key];
@@ -54,6 +55,8 @@ function studioSync(args, env) {
     env: {
       ...process.env,
       ...xdgIsolationEnv(BASE),
+      PI_STUDIO_APP_DIR: PAIR,
+      SF_SUITE_STACK_STAMP: STAMP,
       ...env,
     },
   });
@@ -65,26 +68,12 @@ function studioAsync(args, env) {
     env: {
       ...process.env,
       ...xdgIsolationEnv(BASE),
+      PI_STUDIO_APP_DIR: PAIR,
+      SF_SUITE_STACK_STAMP: STAMP,
       ...env,
     },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
-}
-
-function bindable(port) {
-  return new Promise((resolve) => {
-    const srv = net.createServer();
-    srv.once('error', () => resolve(false));
-    srv.listen(port, '127.0.0.1', () => srv.close(() => resolve(true)));
-  });
-}
-
-async function freePortAbove(min) {
-  for (let p = min; p < min + 400; p++) {
-    if (RESERVED.includes(p)) continue;
-    if (await bindable(p)) return p;
-  }
-  throw new Error('no free port for check');
 }
 
 function getJson(port, p, method = 'GET', body = null) {
@@ -148,12 +137,12 @@ async function waitRunning(port, file, timeoutMs) {
 }
 
 function pidfile(service) {
-  const file = path.join(PAIR, '.studio', 'state', 'pids', `${service}.json`);
+  const file = path.join(STATE, 'pids', `${service}.json`);
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 }
 
 function writeSessionFile(name) {
-  const dir = path.join(PAIR, '.studio', 'sessions', '--selfkill--');
+  const dir = path.join(DATA, 'sessions', '--selfkill--');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${name}.jsonl`);
   const lines = [
@@ -196,10 +185,11 @@ async function main() {
   const procs = [];
   const cleanupRef = installStackCleanup({
     procs,
-    stamp: 'studio-restart-selfkill',
+    stamp: STAMP,
     label: 'restart-selfkill',
   });
-  const backendPort = await freePortAbove(8000);
+  const suiteSettings = await writeSuiteSettings(BASE);
+  const backendPort = suiteSettings.backendPort;
 
   try {
     fs.mkdirSync(WT, { recursive: true });
@@ -211,19 +201,25 @@ async function main() {
     });
     sh('cp', ['-r', `${path.join(PRODUCT_ROOT, 'src')}/.`, path.join(PAIR, 'pi-agent-studio', 'src')]);
     sh('cp', ['-r', `${path.join(PRODUCT_ROOT, 'bin')}/.`, path.join(PAIR, 'pi-agent-studio', 'bin')]);
-
-    const webPort = await freePortAbove(8400);
-    studioSync(['init', '--pair-root', PAIR, '--id', ID, '--port', `web=${webPort}`, '--no-install']);
+    fs.symlinkSync(
+      path.join(PRODUCT_ROOT, 'node_modules'),
+      path.join(PAIR, 'pi-agent-studio', 'node_modules'),
+      'dir',
+    );
+    fs.symlinkSync(
+      path.join(SF_ROOT, 'node_modules'),
+      path.join(PAIR, 'StudioFramework', 'node_modules'),
+      'dir',
+    );
     const env = {
-      PI_STUDIO_PORT: String(backendPort),
       PI_STUDIO_DRAIN_MS: String(DRAIN_MS),
       PI_SDK_DIR: STUB_SDK,
       STUB_STATE_DIR,
     };
     fs.rmSync(path.join(STUB_STATE_DIR, 'release'), { force: true });
-    studioSync(['-i', ID, 'up', 'backend'], env);
+    studioSync(['up', 'backend'], env);
     const upHealth = await waitHealthy(backendPort, 20000);
-    report('stack boots (stub sdk backend)', !!upHealth, '');
+    report('stack boots (stub sdk backend, settings-pinned port)', !!upHealth, `:${backendPort}`);
 
     const chatFile = writeSessionFile('selfkill-chat');
     bgPost(backendPort, '/api/chat', { file: chatFile, message: 'hang this generation please' });
@@ -231,7 +227,7 @@ async function main() {
     report('in-flight prompt hangs (drain will wait)', running, '');
 
     const oldPid = pidfile('backend')?.pid;
-    const cli = studioAsync(['-i', ID, 'restart', 'backend', '--yes'], env);
+    const cli = studioAsync(['restart', 'backend', '--yes'], env);
     procs.push(cli);
     let cliErr = '';
     cli.stderr?.on('data', (d) => (cliErr += d));
@@ -275,7 +271,7 @@ async function main() {
 
     fs.writeFileSync(path.join(STUB_STATE_DIR, 'release'), '1');
     await delay(1500);
-    const happy = studioSync(['-i', ID, 'restart', 'backend', '--yes'], env);
+    const happy = studioSync(['restart', 'backend', '--yes'], env);
     const happyHealth = await waitHealthy(backendPort, 20000);
     const happyPid = pidfile('backend')?.pid;
     await delay(3000);
@@ -286,10 +282,10 @@ async function main() {
       `exit=${happy.status} pid ${happyPid}→${stableAfter}`,
     );
 
-    studioSync(['-i', ID, 'down'], env);
+    studioSync(['down'], env);
   } finally {
     try {
-      studioSync(['-i', ID, 'kill', 'backend'], {});
+      studioSync(['kill', 'backend'], {});
     } catch {}
     try {
       sh('git', ['worktree', 'remove', '--force', path.join(PAIR, 'pi-agent-studio')], {

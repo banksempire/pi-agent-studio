@@ -215,31 +215,6 @@ async function main() {
         path.join(fakeWs, 'StudioFramework'),
   );
 
-  console.log('cli worktreesRoot rule');
-  const binLib = path.join(PRODUCT_ROOT, 'bin', 'lib', 'instances.mjs');
-  const probe = (cwd, extraEnv = {}) => {
-    const { spawnSync } = require('node:child_process');
-    const r = spawnSync(
-      process.execPath,
-      [
-        '-e',
-        `import(${JSON.stringify(pathToFileURL(binLib))}).then((mm) => console.log(mm.worktreesRoot()))`,
-      ],
-      { cwd, encoding: 'utf8', env: { ...process.env, ...extraEnv } },
-    );
-    return r.status === 0 ? r.stdout.trim() : `ERR:${r.status}`;
-  };
-  report(
-    'cli: worktreesRoot follows the workspace from any cwd inside it',
-    probe(fakeWs) === path.join(fakeWs, '.branch') &&
-      probe(path.join(fakeWs, 'pi-agent-studio')) === path.join(fakeWs, '.branch'),
-  );
-  report(
-    'cli: packaged fallback stays the pair root outside any workspace (no XDG coupling — the branch root is workspace-derived)',
-    probe(os.tmpdir(), { XDG_CONFIG_HOME: path.join(alienRoot, 'config') }) ===
-      path.join(path.dirname(PRODUCT_ROOT), '.branch'),
-  );
-
   console.log(fail === 0 ? `check:envtools PASSED (${pass} ✓)` : `check:envtools FAILED (${fail} ✗)`);
   process.exitCode = fail === 0 ? 0 : 1;
 }

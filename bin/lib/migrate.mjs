@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { layoutPaths } from '../../src/pi-nest/src/layout.mjs';
-import { appendAudit } from './instances.mjs';
+import { appendAudit } from './deployment.mjs';
 import { CliError } from './stack.mjs';
 import { okSym } from './ui.mjs';
 
@@ -468,7 +468,7 @@ export async function cmdMigrateLayout(out, opts) {
         `${JSON.stringify({ ts: new Date().toISOString(), root: resolved.root, copied, skipped: plan.skipped }, null, 2)}\n`,
       );
     }
-    appendAudit(null, {
+    appendAudit({
       action: 'migrate-layout',
       source: resolved.root,
       copied,

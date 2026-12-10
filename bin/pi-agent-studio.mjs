@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ensureMain, instanceForCwd, listInstances, loadInstance } from './lib/instances.mjs';
 import { cmdJobs } from './lib/jobs.mjs';
 import * as manage from './lib/manage.mjs';
 import { cmdMigrate, cmdMigrateLayout } from './lib/migrate.mjs';
@@ -26,13 +25,20 @@ const VERSION = JSON.parse(
   fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
 ).version;
 
-const USAGE = `pi-agent-studio — manage pi-agent-studio stacks (backend · web)
+const USAGE = `pi-agent-studio — manage the local pi-agent-studio stack (backend · web)
 
-usage: pi-agent-studio [-i <instance>] <command> [options]
+usage: pi-agent-studio <command> [options]
+
+one container, one deployment: commands target the local stack implicitly —
+no instance selection. The code root is the configured app dir
+(PI_STUDIO_APP_DIR env > settings appDir); volatile state lives at the XDG
+homes (PAEP-0010).
 
 commands:
   up [service]              start the stack (backend → web), health-gated;
-                            adopts already-running services
+                            adopts an already-running service via pidfile +
+                            health probe; refuses (exit 4) when a fixed port
+                            is held by a foreign process
   down [service]            stop the stack; 'down backend' also stops web —
                             the stack is the resource unit (restart backend
                             does not cascade); backend stops gracefully
@@ -44,18 +50,18 @@ commands:
                             backend code changed since start
   kill <service> [--force]  hard stop (SIGTERM → short grace → SIGKILL);
                             guarded while agents are live
-  status                    stack overview for all instances (or -i <id>)
+  status [service]          stack overview table; --json for machine output
   logs [service] [-f] [-n N]  tail managed service logs
-  agents                    live agents on this instance's backend
+  agents                    live agents on the backend
   abort <agent-id>          abort one agent
-  tui [args…]               run the bundled pi TUI against this root's agent
-                            profile (<root>/config/agent); everything after
-                            'tui' is passed through to the pi CLI unchanged
+  tui [args…]               run the bundled pi TUI against the config home's
+                            agent profile; everything after 'tui' is passed
+                            through to the pi CLI unchanged
   subagents ls [--session <id>]
                             list sub-agent runs (and their saved results)
   subagents gc [--session <id>] [--before <30m|2h|1d|iso-ts>] [--all] [--dry-run]
                             delete sub-agent transcripts+results from disk
-  jobs list                 scheduled jobs on this instance's backend
+  jobs list                 scheduled jobs on the backend
   jobs add <name> …         add a job (--at <time> | --cron <expr> | --nonpeak
                             with --model — daily, scheduler-picked in
                             off-peak hours; --message,
@@ -79,28 +85,14 @@ commands:
                             delete window(s)
   peak-hours enable|disable <id>
                             toggle a window
-  doctor [--fix]            diagnostics; --fix clears stale pidfiles + orphans,
+  doctor [--fix]            diagnostics; --fix clears stale pidfiles and
                             installs the git guard hooks when missing
   guard [install|status]    install/inspect core.hooksPath on all three repos
                             (workspace-level hooks dir; pre-commit: main-branch
                             rule + biome gate; pre-push: typecheck)
-  clean [--snapshots] [--pidfiles] [--instances]
-  open                      open this instance's web URL
-  init                      register the pair root in cwd as an instance
-  worktree add <id> [--from <ref>] [--new]   git worktree pair + init
-  worktree rm <id> [--purge]                down + remove worktree pair + instance
-  worktree add-task <parent> <task> [--from <ref>]
-                                            task worktree for a write sub-agent: branch
-                                            <parent>-task-<task> off the parent dev branch under
-                                            .branch/<parent>/tasks/<task>/ (no instance;
-                                            flat ref name - git forbids nesting a branch
-                                            under an existing leaf name);
-                                            StudioFramework sibling symlinked
-  worktree rm-task <parent> <task> [--branch] [--force]
-                                            remove the task worktree (refuses uncommitted
-                                            tracked changes without --force; branch ref kept
-                                            unless --branch)
-  instance ls | show <id> | set <id> k=v | rm <id>
+  clean [--snapshots] [--pidfiles]
+                            remove heap snapshots / dead-service pidfiles
+  open [--path /]           open the deployment's web URL
   migrate-from-pi [--source <dir>] [--dry-run] [--yes]
                             one-time copy migration of an old pi agent dir
                             (default ~/.pi/agent) into the XDG layout homes:
@@ -121,24 +113,20 @@ commands:
                             into the XDG homes: config/ → the config home,
                             states/ split by layer (sessions, journal, forum,
                             stores → data; audit, logs, pids → state),
-                            cache/ → the cache home, instance registry →
-                            config/instances; copy-only: entries already
-                            present at the target are skipped (the journal is
-                            never overwritten), nothing under the source is
-                            touched, a .migrated-xdg marker lands in the
-                            legacy root, and the run is audited; --dry-run
-                            prints the manifest and exits 0; without --yes
-                            the manifest is printed and exit 1 asks for
-                            explicit consent
+                            cache/ → the cache home; copy-only: entries
+                            already present at the target are skipped (the
+                            journal is never overwritten), nothing under the
+                            source is touched, a .migrated-xdg marker lands in
+                            the legacy root, and the run is audited; --dry-run
+                            prints the manifest and exits 0; without --yes the
+                            manifest is printed and exit 1 asks for explicit
+                            consent
 
 options:
-  -i, --instance <id>       select instance (default: detected from cwd, else main)
-  --port web=17004          ephemeral port override (web|backend)
-  PI_STUDIO_STRICT=1        env flag: up/down/restart/kill refuse to run on
-                            defaults — an explicit -i <id> is required
-                            (agent/dev-mode guard against touching main
-                            by accident)
-  --port web=17004          ephemeral port override (web|backend)
+  --port web=17004          port override for this invocation (web|backend);
+                            ports resolve args > env > settings.json > defaults
+                            (web 17000, backend loopback 7494 — no picking,
+                            no ranges)
   --sessions <dir>          sessions dir override
   --host <host>             web bind host override
   --allow-host <name>       extra vite allowedHosts entry for web (repeatable or
@@ -149,10 +137,9 @@ options:
   --yes                     skip guard prompts (backend restart/kill)
 
 config precedence: CLI args > environment (PI_STUDIO_*, XDG_*_HOME,
-PI_STUDIO_APP_DIR) > instance config (the XDG config home's instances/) >
-built-in defaults. Services are wired via argv, never via injected env: their
-environ stays exactly as the caller set it, and each service resolves argv >
-env > defaults`;
+PI_STUDIO_APP_DIR) > settings.json (the config home) > built-in defaults.
+Services are wired via argv, never via injected env: their environ stays
+exactly as the caller set it, and each service resolves argv > env > defaults`;
 
 function parseRest(rest, valueFlags = []) {
   const positional = [];
@@ -216,31 +203,8 @@ function extractAllowHosts(args) {
   return normalizeAllowHosts(collected);
 }
 
-const STRICT = /^(1|true|yes)$/.test(String(process.env.PI_STUDIO_STRICT ?? '').toLowerCase());
-
-function strictRefuse(command) {
-  throw new CliError(
-    `strict mode is on (PI_STUDIO_STRICT=1): '${command}' needs an explicit target — pass -i <instance>`,
-    2,
-  );
-}
-
-function resolveInstance(id) {
-  if (id) {
-    const inst = loadInstance(id) ?? (id === 'main' ? ensureMain() : null);
-    if (!inst) throw new CliError(`instance '${id}' not found — pi-agent-studio instance ls`, 2);
-    return inst;
-  }
-  const inst = instanceForCwd(process.cwd());
-  if (!inst) {
-    throw new CliError('no instance for this directory — pass -i <id> or run pi-agent-studio init', 2);
-  }
-  return inst;
-}
-
 async function main() {
   const argv = process.argv.slice(2);
-  let instanceId = null;
   let json = false;
   let quiet = false;
   const rest = [];
@@ -251,9 +215,13 @@ async function main() {
       passthrough.push(t);
       continue;
     }
-    if (t === '-i' || t === '--instance') instanceId = argv[++i];
-    else if (t.startsWith('--instance=')) instanceId = t.slice(11);
-    else if (t === '--json') json = true;
+    if (t === '-i' || t === '--instance' || t.startsWith('--instance=')) {
+      throw new CliError(
+        "'-i/--instance' is removed — one deployment per container; run commands bare (PAEP-0009)",
+        2,
+      );
+    }
+    if (t === '--json') json = true;
     else if (t === '-q' || t === '--quiet') quiet = true;
     else if (t === '-h' || t === '--help' || t === 'help') {
       process.stdout.write(`${USAGE}\n`);
@@ -277,27 +245,20 @@ async function main() {
   switch (command) {
     case 'up': {
       const allowHosts = extractAllowHosts(args);
-      const { positional, flags } = parseRest(args, ['port', 'sessions', 'host', 'lines']);
-      if (STRICT && !instanceId) strictRefuse('up');
-      const inst = resolveInstance(instanceId);
-      const opts = {
+      const { positional, flags } = parseRest(args, ['port', 'sessions', 'host']);
+      await cmdUp(out, {
         service: positional[0] ?? null,
         port: portSpec(flags.port),
         sessions: flags.sessions,
         host: flags.host,
         allowHosts,
-        yes: !!flags.yes,
-      };
-      await cmdUp(out, inst, opts);
+      });
       return 0;
     }
     case 'down': {
       const { positional, flags } = parseRest(args, []);
-      if (STRICT && !instanceId) strictRefuse('down');
-      const inst = resolveInstance(instanceId);
-      await cmdDown(out, inst, {
+      await cmdDown(out, {
         service: positional[0] ?? null,
-        withNest: !!flags['with-nest'],
         force: !!flags.force,
         yes: !!flags.yes,
       });
@@ -305,9 +266,7 @@ async function main() {
     }
     case '__finish-restart': {
       const { flags } = parseRest(args, ['old-pid', 'deadline-ms']);
-      if (STRICT && !instanceId) strictRefuse('__finish-restart');
-      const inst = resolveInstance(instanceId);
-      await cmdFinishRestart(inst, {
+      await cmdFinishRestart({
         oldPid: Number(flags['old-pid'] ?? 0) || 0,
         deadlineMs: Number(flags['deadline-ms'] ?? 0) || 0,
       });
@@ -317,8 +276,6 @@ async function main() {
     case 'kill': {
       const allowHosts = extractAllowHosts(args);
       const { positional, flags } = parseRest(args, ['port', 'sessions', 'host']);
-      if (STRICT && !instanceId) strictRefuse(command);
-      const inst = resolveInstance(instanceId);
       const service = positional[0];
       if (!service) throw new CliError(`${command} requires a service: backend | web`, 2);
       const opts = {
@@ -329,27 +286,18 @@ async function main() {
         host: flags.host,
         allowHosts,
       };
-      if (command === 'restart') await cmdRestart(out, inst, opts);
-      else await cmdKill(out, inst, opts);
+      if (command === 'restart') await cmdRestart(out, opts);
+      else await cmdKill(out, opts);
       return 0;
     }
     case 'status': {
-      let insts;
-      if (instanceId) {
-        insts = [resolveInstance(instanceId)];
-      } else {
-        ensureMain();
-        insts = listInstances()
-          .map((id) => loadInstance(id))
-          .filter(Boolean);
-      }
-      await cmdStatus(out, insts);
+      const { positional } = parseRest(args, []);
+      await cmdStatus(out, { service: positional[0] ?? null });
       return 0;
     }
     case 'logs': {
       const { positional, flags } = parseRest(args, ['lines', 'n']);
-      const inst = resolveInstance(instanceId);
-      await cmdLogs(out, inst, {
+      await cmdLogs(out, {
         service: positional[0] ?? null,
         follow: !!flags.f || !!flags.follow,
         lines: Number(flags.lines ?? flags.n ?? 40),
@@ -357,15 +305,13 @@ async function main() {
       return 0;
     }
     case 'agents': {
-      const inst = resolveInstance(instanceId);
-      await cmdAgents(out, inst);
+      await cmdAgents(out);
       return 0;
     }
     case 'abort': {
       const { positional } = parseRest(args, []);
-      const inst = resolveInstance(instanceId);
       if (!positional[0]) throw new CliError('abort requires an agent id', 2);
-      await cmdAbort(out, inst, positional[0]);
+      await cmdAbort(out, positional[0]);
       return 0;
     }
     case 'tui': {
@@ -373,18 +319,15 @@ async function main() {
       return process.exitCode;
     }
     case 'subagents': {
-      const inst = resolveInstance(instanceId);
-      await cmdSubagents(out, inst, args);
+      await cmdSubagents(out, args);
       return 0;
     }
     case 'jobs': {
-      const inst = resolveInstance(instanceId);
-      await cmdJobs(out, inst, args);
+      await cmdJobs(out, args);
       return 0;
     }
     case 'peak-hours': {
-      const inst = resolveInstance(instanceId);
-      await cmdPeakHours(out, inst, args);
+      await cmdPeakHours(out, args);
       return 0;
     }
     case 'guard': {
@@ -394,8 +337,7 @@ async function main() {
     }
     case 'doctor': {
       const { flags } = parseRest(args, []);
-      const inst = instanceId ? resolveInstance(instanceId) : null;
-      await manage.cmdDoctor(out, { instance: inst?.id ?? null, fix: !!flags.fix });
+      await manage.cmdDoctor(out, { fix: !!flags.fix });
       return process.exitCode ?? 0;
     }
     case 'clean': {
@@ -403,97 +345,13 @@ async function main() {
       await manage.cmdClean(out, {
         snapshots: !!flags.snapshots,
         pidfiles: !!flags.pidfiles,
-        instances: !!flags.instances,
       });
       return 0;
     }
     case 'open': {
-      const inst = resolveInstance(instanceId);
-      await manage.cmdOpen(out, inst);
+      const { flags } = parseRest(args, ['path']);
+      await manage.cmdOpen(out, { path: flags.path });
       return 0;
-    }
-    case 'init': {
-      const { flags } = parseRest(args, ['pair-root', 'port', 'host', 'sessions', 'id', 'cwd']);
-      await manage.cmdInit(out, {
-        pairRoot: flags['pair-root'],
-        id: flags.id,
-        port: portSpec(flags.port),
-        host: flags.host,
-        sessions: flags.sessions,
-        cwd: flags.cwd,
-        force: !!flags.force,
-        noInstall: !!flags['no-install'],
-      });
-      return 0;
-    }
-    case 'worktree': {
-      const { positional, flags } = parseRest(args, ['from', 'sf-from', 'port', 'host', 'sessions']);
-      const sub = positional[0];
-      if (sub === 'add') {
-        await manage.cmdWorktreeAdd(out, {
-          id: positional[1],
-          from: flags.from,
-          sfFrom: flags['sf-from'],
-          newBranch: !!flags.new,
-          port: portSpec(flags.port),
-          host: flags.host,
-          sessions: flags.sessions,
-          noInstall: !!flags['no-install'],
-        });
-        return 0;
-      }
-      if (sub === 'rm') {
-        await manage.cmdWorktreeRm(out, {
-          id: positional[1],
-          purge: !!flags.purge,
-          yes: !!flags.yes,
-          force: !!flags.force,
-        });
-        return 0;
-      }
-      if (sub === 'add-task') {
-        await manage.cmdWorktreeAddTask(out, {
-          parent: positional[1],
-          task: positional[2],
-          from: flags.from,
-        });
-        return 0;
-      }
-      if (sub === 'rm-task') {
-        await manage.cmdWorktreeRmTask(out, {
-          parent: positional[1],
-          task: positional[2],
-          force: !!flags.force,
-          branch: !!flags.branch,
-        });
-        return 0;
-      }
-      throw new CliError('usage: pi-agent-studio worktree add|rm|add-task|rm-task …', 2);
-    }
-    case 'instance': {
-      const { positional } = parseRest(args, []);
-      const sub = positional[0];
-      if (sub === 'ls') {
-        await manage.cmdInstanceLs(out);
-        return 0;
-      }
-      if (sub === 'show') {
-        if (!positional[1]) throw new CliError('usage: pi-agent-studio instance show <id>', 2);
-        await manage.cmdInstanceShow(out, positional[1]);
-        return 0;
-      }
-      if (sub === 'set') {
-        if (positional.length < 3)
-          throw new CliError('usage: pi-agent-studio instance set <id> key=value …', 2);
-        await manage.cmdInstanceSet(out, positional[1], positional.slice(2));
-        return 0;
-      }
-      if (sub === 'rm') {
-        if (!positional[1]) throw new CliError('usage: pi-agent-studio instance rm <id>', 2);
-        await manage.cmdInstanceRm(out, positional[1]);
-        return 0;
-      }
-      throw new CliError('usage: pi-agent-studio instance ls|show|set|rm', 2);
     }
     case 'migrate-from-pi': {
       const { flags } = parseRest(args, ['source']);
@@ -523,8 +381,12 @@ process.on('SIGINT', () => {
   process.exit(130);
 });
 
-main().catch((e) => {
-  const code = e instanceof CliError ? e.exitCode : 1;
-  process.stderr.write(`\u001b[31merror:\u001b[0m ${e.message}\n`);
-  process.exit(code);
-});
+main()
+  .then((code) => {
+    process.exitCode = code ?? 0;
+  })
+  .catch((e) => {
+    const code = e instanceof CliError ? e.exitCode : 1;
+    process.stderr.write(`\u001b[31merror:\u001b[0m ${e.message}\n`);
+    process.exit(code);
+  });

@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const { DatabaseSync } = require('node:sqlite');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
@@ -95,7 +96,7 @@ function spawnBackend(port) {
         ...process.env,
         PI_STUDIO_PORT: String(port),
         PI_STUDIO_HOST: '127.0.0.1',
-        PI_STUDIO_DIR: TMP,
+        ...xdgIsolationEnv(TMP),
         PI_STUDIO_DB_PATH: DB_PATH,
         PI_STUDIO_SPILL_PATH: SPILL_PATH,
         PI_STUDIO_DRAIN_MS: '1500',

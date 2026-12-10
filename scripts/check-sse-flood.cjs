@@ -5,6 +5,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { writeStubClient } = require('./lib/stub-backend.cjs');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const BACKEND_LOG = '/tmp/sse-flood-backend.log';
@@ -186,7 +187,7 @@ async function runBackend(stub, opts) {
         PI_STUDIO_PORT: String(port),
         PI_STUDIO_CLIENT_MODULE: stub.stubPath,
         STUB_CONTROL_FILE: stub.controlPath,
-        PI_STUDIO_DIR: opts.rootDir,
+        ...xdgIsolationEnv(opts.rootDir),
         PI_STUDIO_SSE_MAX_QUEUED: String(QUEUE_CAP_MB * 1024 * 1024),
         PI_STUDIO_HEARTBEAT_INTERVAL_MS: String(opts.hbIntervalMs),
         PI_STUDIO_HEARTBEAT_MISSED_LIMIT: String(opts.hbMissedLimit),

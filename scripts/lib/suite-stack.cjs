@@ -93,6 +93,16 @@ function suiteStudioRoot(stamp) {
   return path.join(os.tmpdir(), 'pi-studio-suite-root', `${safe}-${process.pid}`);
 }
 
+function xdgIsolationEnv(root) {
+  return {
+    XDG_CONFIG_HOME: path.join(root, 'config'),
+    XDG_DATA_HOME: path.join(root, 'data'),
+    XDG_STATE_HOME: path.join(root, 'state'),
+    XDG_CACHE_HOME: path.join(root, 'cache'),
+    PI_STUDIO_APP_DIR: path.join(root, 'app'),
+  };
+}
+
 function spawnStackProc(spawn, stamp, cmd, args, opts = {}) {
   if (process.env.STUDIO_BOX === 'cockpit') {
     console.error(
@@ -101,7 +111,7 @@ function spawnStackProc(spawn, stamp, cmd, args, opts = {}) {
   }
   return spawn(cmd, args, {
     ...opts,
-    env: { PI_STUDIO_DIR: suiteStudioRoot(stamp), ...opts.env, SF_SUITE_STACK_STAMP: stamp },
+    env: { ...xdgIsolationEnv(suiteStudioRoot(stamp)), ...opts.env, SF_SUITE_STACK_STAMP: stamp },
   });
 }
 
@@ -148,4 +158,5 @@ module.exports = {
   spawnStackProc,
   suiteStudioRoot,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 };

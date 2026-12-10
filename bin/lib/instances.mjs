@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findWorkspaceRoot } from '../../src/pi-nest/src/env-manager.mjs';
@@ -24,19 +23,16 @@ export function mainPairRoot() {
 }
 
 export function configDir() {
-  if (process.env.PI_STUDIO_DIR) return layoutPaths().configDir;
-  return path.join(mainPairRoot(), '.studio', 'config');
+  return layoutPaths().configDir;
 }
 
 export function stateRoot() {
-  if (process.env.PI_STUDIO_DIR) return layoutPaths().statesDir;
-  return path.join(mainPairRoot(), '.studio', 'state');
+  return layoutPaths().stateDir;
 }
 
 export function worktreesRoot() {
   const ws = findWorkspaceRoot(process.cwd());
   if (ws) return path.join(ws, '.branch');
-  if (process.env.PI_STUDIO_DIR) return path.join(layoutPaths().root, '.branch');
   return path.join(mainPairRoot(), '.branch');
 }
 
@@ -44,39 +40,8 @@ export function instancesDir() {
   return path.join(configDir(), 'instances');
 }
 
-let configMigrated = false;
-function maybeMigrateConfig() {
-  if (configMigrated) return;
-  configMigrated = true;
-  if (process.env.PI_STUDIO_DIR) return;
-  const legacy = path.join(os.homedir(), '.config', 'pi-agent-studio', 'instances');
-  const target = instancesDir();
-  try {
-    if (!fs.existsSync(legacy) || fs.existsSync(target)) return;
-    fs.mkdirSync(target, { recursive: true });
-    for (const f of fs.readdirSync(legacy)) {
-      if (f.endsWith('.json')) fs.cpSync(path.join(legacy, f), path.join(target, f));
-    }
-  } catch {}
-}
-
-let stateMigrated = false;
-function maybeMigrateState() {
-  if (stateMigrated) return;
-  stateMigrated = true;
-  if (process.env.PI_STUDIO_DIR) return;
-  const legacy = path.join(os.homedir(), '.local', 'state', 'pi-agent-studio');
-  const target = stateRoot();
-  try {
-    if (!fs.existsSync(legacy) || fs.existsSync(target)) return;
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.cpSync(legacy, target, { recursive: true });
-  } catch {}
-}
-
 export function instanceStateDir(id) {
   if (id === 'main') {
-    maybeMigrateState();
     return path.join(stateRoot(), 'instances', 'main');
   }
   const inst = loadInstance(id);
@@ -123,6 +88,27 @@ export function instanceStatesPath(instance) {
   return path.join(instance.pairRoot, '.studio', 'studio-session-states.json');
 }
 
+export function instanceDbPath(instance) {
+  return isMain(instance) ? layoutPaths().dbPath : path.join(instanceStateDir(instance.id), 'studio.db');
+}
+
+export function instanceSpillPath(instance) {
+  return isMain(instance)
+    ? layoutPaths().spillPath
+    : path.join(instanceStateDir(instance.id), 'backend-spill.json');
+}
+
+export function instanceServiceEnv(instance) {
+  if (isMain(instance)) return {};
+  const dir = instanceStateDir(instance.id);
+  return {
+    XDG_CONFIG_HOME: path.join(dir, 'config'),
+    XDG_DATA_HOME: path.join(dir, 'data'),
+    XDG_STATE_HOME: path.join(dir, 'state'),
+    XDG_CACHE_HOME: path.join(dir, 'cache'),
+  };
+}
+
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
 export function validId(id) {
@@ -130,7 +116,6 @@ export function validId(id) {
 }
 
 export function listInstances() {
-  maybeMigrateConfig();
   const dir = instancesDir();
   if (!fs.existsSync(dir)) return [];
   return fs
@@ -142,7 +127,6 @@ export function listInstances() {
 }
 
 export function loadInstance(id) {
-  maybeMigrateConfig();
   if (!validId(id)) return null;
   const file = path.join(instancesDir(), `${id}.json`);
   if (!fs.existsSync(file)) return null;

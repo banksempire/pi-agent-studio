@@ -11,6 +11,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -134,7 +135,7 @@ function deepEqual(a, b) {
           env: {
             ...process.env,
             PI_STUDIO_PORT: String(backendPort),
-            PI_STUDIO_DIR: RUN_ROOT,
+            ...xdgIsolationEnv(RUN_ROOT),
             PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
             PI_SDK_DIR: STUB_SDK,
             STUB_STATE_DIR: path.join(RUN_ROOT, 'stub-state'),

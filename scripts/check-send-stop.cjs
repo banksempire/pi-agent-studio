@@ -7,6 +7,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const { chromium } = createRequire(path.join(__dirname, '..', 'package.json'))('playwright');
 const { writeStubClient } = require('./lib/stub-backend.cjs');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const RUN_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'send-stop-'));
@@ -138,7 +139,7 @@ function writeSessionFile(name) {
             PI_STUDIO_CLIENT_MODULE: stub.stubPath,
             STUB_CONTROL_FILE: stub.controlPath,
             STUB_ABORT_LOG: ABORT_LOG,
-            PI_STUDIO_DIR: RUN_ROOT,
+            ...xdgIsolationEnv(RUN_ROOT),
           },
           stdio: [
             'ignore',

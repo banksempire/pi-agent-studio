@@ -5,6 +5,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { writeStubClient } = require('./lib/stub-backend.cjs');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const RUN_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'session-sync-'));
@@ -226,7 +227,7 @@ function spawnBackend(port, stub) {
         PI_STUDIO_PORT: String(port),
         PI_STUDIO_CLIENT_MODULE: stub.stubPath,
         STUB_CONTROL_FILE: stub.controlPath,
-        PI_STUDIO_DIR: RUN_ROOT,
+        ...xdgIsolationEnv(RUN_ROOT),
       },
       stdio: ['ignore', fs.openSync(GATEWAY_LOG, 'a'), fs.openSync(GATEWAY_LOG, 'a')],
     },

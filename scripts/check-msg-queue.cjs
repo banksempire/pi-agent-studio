@@ -11,6 +11,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const SUITE_STAMP = 'msg-queue-check-stack';
@@ -156,7 +157,7 @@ function baseEnv(port) {
     ...process.env,
     PI_STUDIO_PORT: String(port),
     PI_STUDIO_HOST: '127.0.0.1',
-    PI_STUDIO_DIR: RUN_ROOT,
+    ...xdgIsolationEnv(RUN_ROOT),
     PI_STUDIO_DB_PATH: DB_PATH,
     PI_STUDIO_QUEUE_HOLD_MS: String(HOLD_MS),
     PI_STUDIO_DRAIN_MS: '1500',

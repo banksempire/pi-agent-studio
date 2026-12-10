@@ -7,8 +7,11 @@ import { fileURLToPath } from 'node:url';
 import {
   appendAudit,
   BACKEND_WATCH_PATHS,
+  instanceDbPath,
   instanceRepoRoot,
+  instanceServiceEnv,
   instanceSessionsDir,
+  instanceSpillPath,
   instanceStateDir,
   instanceStatesPath,
   listInstances,
@@ -185,7 +188,7 @@ function argvFlag(argv, name) {
 
 function identityMatches(proc, instance) {
   const env = proc.environ ?? {};
-  const expectedDb = path.join(instanceStateDir(instance.id), 'studio.db');
+  const expectedDb = instanceDbPath(instance);
   const expectedCwd = instance.cwd ?? instance.pairRoot;
   for (const hint of [env.PI_STUDIO_DB_PATH, argvFlag(proc.argv, 'db')]) {
     if (hint && path.resolve(hint) !== path.resolve(expectedDb)) return false;
@@ -323,7 +326,7 @@ async function tryAdopt(out, instance, service) {
     if (service === 'web' && port !== instance.webPort) continue;
     if (service === 'backend') {
       const db = cand.environ?.PI_STUDIO_DB_PATH ?? argvFlag(cand.argv, 'db');
-      const expected = path.join(instanceStateDir(instance.id), 'studio.db');
+      const expected = instanceDbPath(instance);
       if (!db || path.resolve(db) !== path.resolve(expected)) continue;
     }
     writePidfile(pidfilePath(instance.id, service), {
@@ -379,16 +382,16 @@ async function ensureBackend(out, instance, { sessionsDir, used, ports, spawned,
     '--cwd',
     instance.cwd ?? instance.pairRoot,
     '--db',
-    path.join(instanceStateDir(instance.id), 'studio.db'),
+    instanceDbPath(instance),
     '--spill',
-    path.join(instanceStateDir(instance.id), 'backend-spill.json'),
+    instanceSpillPath(instance),
   ];
   if (statesPath) args.push('--states', statesPath);
   const pid = spawnDetached({
     cmd: 'node',
     args,
     cwd: repo,
-    env: { PI_STUDIO_DIR: instanceStateDir(instance.id) },
+    env: instanceServiceEnv(instance),
     logFile: logPath(instance.id, 'backend'),
     pidfile: pidfilePath(instance.id, 'backend'),
     record: { service: 'backend', instance: instance.id, port, sessionsDir },
@@ -485,7 +488,7 @@ async function ensureWeb(out, instance, { used, ports, spawned, opts }) {
       '--strictPort',
     ],
     cwd: repo,
-    env: { PI_STUDIO_DIR: instanceStateDir(instance.id) },
+    env: instanceServiceEnv(instance),
     logFile: logPath(instance.id, 'web'),
     pidfile: pidfilePath(instance.id, 'web'),
     record: { service: 'web', instance: instance.id, port, host, backendPort: ports.backend, allowHosts },

@@ -12,6 +12,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const SUITE_STAMP = 'image-attach-check-stack';
@@ -209,7 +210,7 @@ function parseDataUrl(src) {
             STUB_CONTROL_FILE: stub.controlPath,
             STUB_PROMPT_LOG: PROMPT_LOG,
             STUB_MODELS_JSON: JSON.stringify(STUB_MODELS),
-            PI_STUDIO_DIR: RUN_ROOT,
+            ...xdgIsolationEnv(RUN_ROOT),
             PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
             PI_STUDIO_SPILL_PATH: path.join(RUN_ROOT, 'backend-spill.json'),
           },

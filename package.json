@@ -23,6 +23,7 @@
     "check:image-blank": "node scripts/check-image-blank.cjs",
     "check:isolation": "node scripts/check-isolation.cjs",
     "check:jobeditor": "node scripts/check-job-editor.cjs",
+    "check:layout": "node scripts/check-layout.cjs",
     "check:migrate": "node scripts/check-migrate.cjs",
     "check:mobile": "node scripts/check-mobile-open.cjs",
     "check:model-tiers": "node scripts/check-model-tiers.cjs",

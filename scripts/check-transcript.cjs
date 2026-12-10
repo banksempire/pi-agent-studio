@@ -11,6 +11,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -329,7 +330,7 @@ async function unitAssertions(report) {
             PI_STUDIO_PORT: String(backendPort),
             PI_STUDIO_CLIENT_MODULE: stub.stubPath,
             STUB_CONTROL_FILE: stub.controlPath,
-            PI_STUDIO_DIR: RUN_ROOT,
+            ...xdgIsolationEnv(RUN_ROOT),
           },
           stdio: [
             'ignore',

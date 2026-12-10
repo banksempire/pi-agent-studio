@@ -235,8 +235,9 @@ async function main() {
       probe(path.join(fakeWs, 'pi-agent-studio')) === path.join(fakeWs, '.branch'),
   );
   report(
-    'cli: packaged fallback stays the state root under PI_STUDIO_DIR',
-    probe(os.tmpdir(), { PI_STUDIO_DIR: alienRoot }) === path.join(alienRoot, '.branch'),
+    'cli: packaged fallback stays the pair root outside any workspace (no XDG coupling — the branch root is workspace-derived)',
+    probe(os.tmpdir(), { XDG_CONFIG_HOME: path.join(alienRoot, 'config') }) ===
+      path.join(path.dirname(PRODUCT_ROOT), '.branch'),
   );
 
   console.log(fail === 0 ? `check:envtools PASSED (${pass} ✓)` : `check:envtools FAILED (${fail} ✗)`);

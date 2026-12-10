@@ -4,10 +4,23 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { pathToFileURL } = require('node:url');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const STORE_SRC = path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'forum-store.mjs');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'forum-check-'));
+const XDG_KEYS = [
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_STATE_HOME',
+  'XDG_CACHE_HOME',
+  'PI_STUDIO_APP_DIR',
+];
+
+const setXdgRoot = (root) => Object.assign(process.env, xdgIsolationEnv(root));
+const unsetXdgRoot = () => {
+  for (const key of XDG_KEYS) delete process.env[key];
+};
 
 let failed = false;
 const report = (name, ok, extra = '') => {
@@ -57,9 +70,9 @@ async function loadModule() {
 async function importTests() {
   console.log('import side effects');
   const probeRoot = path.join(TMP, 'import-probe-root');
-  process.env.PI_STUDIO_DIR = probeRoot;
+  setXdgRoot(probeRoot);
   await loadModule();
-  delete process.env.PI_STUDIO_DIR;
+  unsetXdgRoot();
   report('import creates nothing on disk', !fs.existsSync(probeRoot));
   const source = fs.readFileSync(STORE_SRC, 'utf8');
   report('no process.argv coupling', !source.includes('process.argv'));
@@ -93,19 +106,19 @@ async function resolutionTests() {
     pathToFileURL(path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'layout.mjs')).href
   );
   const probeRoot = path.join(TMP, 'layout-root');
-  process.env.PI_STUDIO_DIR = probeRoot;
+  setXdgRoot(probeRoot);
   const fromRoot = resolveForumDir();
-  delete process.env.PI_STUDIO_DIR;
+  unsetXdgRoot();
   const homeDir = resolveForumDir();
   report(
-    'PI_STUDIO_DIR pins the forum into <root>/states/forum (the layout forum path)',
-    fromRoot === path.join(probeRoot, 'states', 'forum'),
+    'the four XDG homes pin the forum into <data-home>/pi-agent-studio/forum (the layout forum path)',
+    fromRoot === path.join(probeRoot, 'data', 'pi-agent-studio', 'forum'),
     fromRoot,
   );
   report(
-    'unset root resolves to the home layout forum dir (forum defaults into the state root, never disabled)',
+    'unset homes resolve to the default data layout forum dir (forum defaults into the XDG data home, never disabled)',
     homeDir === layoutPaths().forumDir &&
-      homeDir === path.join(os.homedir(), '.pi-agent-studio', 'states', 'forum'),
+      homeDir === path.join(os.homedir(), '.local', 'share', 'pi-agent-studio', 'forum'),
     homeDir,
   );
 }

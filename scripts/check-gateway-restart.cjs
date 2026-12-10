@@ -5,6 +5,7 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const RUN_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-restart-check-'));
@@ -238,7 +239,7 @@ const spawnBackend = (port, stubPath) =>
         ...process.env,
         PI_STUDIO_PORT: String(port),
         PI_STUDIO_CLIENT_MODULE: stubPath,
-        PI_STUDIO_DIR: RUN_ROOT,
+        ...xdgIsolationEnv(RUN_ROOT),
       },
       stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
       detached: true,

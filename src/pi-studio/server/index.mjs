@@ -39,11 +39,10 @@ const NEW_CHAT_CWD = serviceArgs.cwd ?? os.homedir();
 if (serviceArgs.cwd) setEnvWorkspaceRoot(serviceArgs.cwd);
 const SESSIONS_ROOT = serviceArgs.sessions ?? layoutPaths().sessionsDir;
 const DRAIN_MS = Number(process.env.PI_STUDIO_DRAIN_MS ?? 45_000);
-const STATE_DIR = layoutPaths().statesDir;
 const SPILL_PATH = flagOrEnv('spill', 'PI_STUDIO_SPILL_PATH', null);
 const DB_PATH =
   flagOrEnv('db', 'PI_STUDIO_DB_PATH', null) ??
-  path.join(SPILL_PATH ? path.dirname(SPILL_PATH) : STATE_DIR, 'studio.db');
+  (SPILL_PATH ? path.join(path.dirname(SPILL_PATH), 'studio.db') : layoutPaths().dbPath);
 const STATES_PATH = serviceArgs.states ?? layoutPaths().sessionStatesPath;
 const PEAK_HOURS_PATH = path.join(path.dirname(DB_PATH), 'peak-hours.json');
 const WORKSPACES_PATH = path.join(path.dirname(DB_PATH), 'workspaces.json');

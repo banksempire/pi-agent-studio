@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const ISOLATED_ROOT = '/tmp/aux-check-sessions';
@@ -152,7 +153,7 @@ async function waitHttp(url, label) {
       ],
       {
         PI_STUDIO_PORT: String(backend),
-        PI_STUDIO_DIR: ISOLATED_ROOT,
+        ...xdgIsolationEnv(ISOLATED_ROOT),
         PI_STUDIO_DB_PATH: path.join(ISOLATED_ROOT, 'studio.db'),
       },
       BACKEND_LOG,

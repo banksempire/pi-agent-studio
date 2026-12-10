@@ -8,6 +8,7 @@ const {
   assertMemoryHeadroom,
   installStackCleanup,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -52,7 +53,7 @@ function studioSync(args, env) {
     cwd: PRODUCT_ROOT,
     env: {
       ...process.env,
-      PI_STUDIO_DIR: BASE,
+      ...xdgIsolationEnv(BASE),
       ...env,
     },
   });
@@ -63,7 +64,7 @@ function studioAsync(args, env) {
     cwd: PRODUCT_ROOT,
     env: {
       ...process.env,
-      PI_STUDIO_DIR: BASE,
+      ...xdgIsolationEnv(BASE),
       ...env,
     },
     stdio: ['ignore', 'ignore', 'pipe'],

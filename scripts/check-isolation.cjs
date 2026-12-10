@@ -11,6 +11,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -31,6 +32,12 @@ const SCRUB_LINE = '[pi-nest] scrubbed';
 const REAL_HOME = os.homedir();
 const REAL_PI_DIR = path.join(REAL_HOME, '.pi');
 const REAL_STUDIO_DIR = path.join(REAL_HOME, '.pi-agent-studio');
+const REAL_XDG_DIRS = [
+  path.join(REAL_HOME, '.config', 'pi-agent-studio'),
+  path.join(REAL_HOME, '.local', 'share', 'pi-agent-studio'),
+  path.join(REAL_HOME, '.local', 'state', 'pi-agent-studio'),
+  path.join(REAL_HOME, '.cache', 'pi-agent-studio'),
+];
 const RUN_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'isolation-check-'));
 const ROOT_A = path.join(RUN_ROOT, 'root-a');
 const ROOT_B = path.join(RUN_ROOT, 'root-b');
@@ -53,10 +60,14 @@ const CANARY_EXCLUDED_FILES = new Set([
   path.join(REAL_STUDIO_DIR, 'config', 'agent', 'models-store.json'),
   path.join(REAL_STUDIO_DIR, 'states', 'studio-session-states.json'),
   path.join(REAL_PI_DIR, 'agent', 'models-store.json'),
+  path.join(REAL_HOME, '.config', 'pi-agent-studio', 'agent', 'auth.json'),
+  path.join(REAL_HOME, '.config', 'pi-agent-studio', 'agent', 'models-store.json'),
+  path.join(REAL_HOME, '.local', 'share', 'pi-agent-studio', 'studio-session-states.json'),
 ]);
 const CANARY_SESSION_TREES = new Set([
   path.join(REAL_PI_DIR, 'agent', 'sessions'),
   path.join(REAL_STUDIO_DIR, 'states', 'sessions'),
+  path.join(REAL_HOME, '.local', 'share', 'pi-agent-studio', 'sessions'),
 ]);
 
 for (const key of Object.keys(process.env)) {
@@ -66,7 +77,11 @@ for (const key of Object.keys(process.env)) {
     key.startsWith('STUB_') ||
     key === 'PI_SDK_DIR' ||
     key === 'PI_REAL_SDK_DIR' ||
-    key === 'NEW_CHAT_CWD'
+    key === 'NEW_CHAT_CWD' ||
+    key === 'XDG_CONFIG_HOME' ||
+    key === 'XDG_DATA_HOME' ||
+    key === 'XDG_STATE_HOME' ||
+    key === 'XDG_CACHE_HOME'
   ) {
     delete process.env[key];
   }
@@ -114,7 +129,7 @@ function canarySnapshot() {
       }
     }
   };
-  for (const root of [REAL_PI_DIR, REAL_STUDIO_DIR]) {
+  for (const root of [REAL_PI_DIR, REAL_STUDIO_DIR, ...REAL_XDG_DIRS]) {
     if (fs.existsSync(root)) walk(root, root);
   }
   return files;
@@ -186,7 +201,7 @@ function bootStack(port, studioDir, home, stubState, logPath) {
     cwd: PRODUCT_ROOT,
     env: {
       ...process.env,
-      PI_STUDIO_DIR: studioDir,
+      ...xdgIsolationEnv(studioDir),
       PI_SDK_DIR: STUB_SDK,
       STUB_STATE_DIR: stubState,
       HOME: home,
@@ -213,10 +228,10 @@ function writeProbes() {
     path.join(RUN_ROOT, 'bridge-probe.mjs'),
     [
       "import fs from 'node:fs';",
-      `const root = process.env.PI_STUDIO_DIR;`,
-      'const before = fs.existsSync(root) ? fs.readdirSync(root) : null;',
+      'const configHome = process.env.XDG_CONFIG_HOME;',
+      'const before = fs.existsSync(configHome) ? fs.readdirSync(configHome) : null;',
       `const mod = await import(${JSON.stringify(SDK_BRIDGE)});`,
-      'const after = fs.existsSync(root) ? fs.readdirSync(root) : null;',
+      'const after = fs.existsSync(configHome) ? fs.readdirSync(configHome) : null;',
       'console.log(JSON.stringify({',
       '  sdkDir: mod.sdkDir,',
       "  agentDir: typeof mod.sdk?.getAgentDir === 'function' ? mod.sdk.getAgentDir() : null,",
@@ -256,8 +271,8 @@ function writeProbes() {
   fs.writeFileSync(
     path.join(RUN_ROOT, 'layout-probe.mjs'),
     [
-      `import { rootDir, layoutPaths } from ${JSON.stringify(LAYOUT)};`,
-      'console.log(JSON.stringify({ root: rootDir(), ...layoutPaths() }));',
+      `import { layoutPaths } from ${JSON.stringify(LAYOUT)};`,
+      'console.log(JSON.stringify({ ...layoutPaths() }));',
       '',
     ].join('\n'),
   );
@@ -402,14 +417,16 @@ async function main() {
   buildFixtures();
   const canaryBefore = canarySnapshot();
   console.log(
-    'check:isolation — PI_STUDIO_DIR isolation, layout law, boot ordering, provider env-key scrub law + dist drift, resolution order, TUI contract, deep-import loudness, product skills, child-loader contract, gap-warning stub gate, inverse-direction fixture',
+    'check:isolation — XDG home isolation, layout law, boot ordering, provider env-key scrub law + dist drift, resolution order, TUI contract, deep-import loudness, product skills, child-loader contract, gap-warning stub gate, inverse-direction fixture',
   );
   console.log(
-    'canary scope: every file under real ~/.pi and ~/.pi-agent-studio must stay byte-identical, EXCLUDING exactly the two live transcript',
-    'trees (~/.pi/agent/sessions and ~/.pi-agent-studio/states/sessions — live agent sessions append parent + _subagents transcripts',
-    'concurrently; any other sessions-named path stays in scope and a leak there fails) and the live main',
-    "instance's churn files (config/agent/auth.json + models-store.json token/store refreshes, states/studio-session-states.json web",
-    'UI writes, legacy agent/models-store.json refreshes) — those files are written by unrelated concurrent processes on this machine',
+    'canary scope: every file under real ~/.pi, ~/.pi-agent-studio and the four real XDG pi-agent-studio homes must stay byte-identical,',
+    'EXCLUDING exactly the three live transcript trees (~/.pi/agent/sessions, ~/.pi-agent-studio/states/sessions and',
+    '~/.local/share/pi-agent-studio/sessions — live agent sessions append parent + _subagents transcripts concurrently; any other',
+    "sessions-named path stays in scope and a leak there fails) and the live main instance's churn files (config/agent/auth.json +",
+    'models-store.json token/store refreshes in the legacy and XDG config homes, studio-session-states.json web UI writes in the',
+    'legacy and XDG data homes, legacy agent/models-store.json refreshes) — those files are written by unrelated concurrent processes',
+    'on this machine',
   );
 
   const { PROVIDER_ENV_KEYS } = await import(pathToFileURL(PROVIDER_ENV_KEYS_MODULE).href);
@@ -427,7 +444,7 @@ async function main() {
   );
 
   const scrub = runProbe('scrub-probe.mjs', {
-    PI_STUDIO_DIR: path.join(RUN_ROOT, 'root-scrub'),
+    ...xdgIsolationEnv(path.join(RUN_ROOT, 'root-scrub')),
     ANTHROPIC_API_KEY: 'k-scrubbed-test',
     AWS_ACCESS_KEY_ID: 'AKIA-scrubbed-test',
     AWS_PROFILE: 'scrubbed-profile',
@@ -460,10 +477,12 @@ async function main() {
     scrubLines[0] ?? '(no scrub line)',
   );
 
-  const cleanBoot = runProbe('bridge-probe.mjs', { PI_STUDIO_DIR: path.join(RUN_ROOT, 'r-clean-scrub') });
+  const cleanBoot = runProbe('bridge-probe.mjs', {
+    ...xdgIsolationEnv(path.join(RUN_ROOT, 'r-clean-scrub')),
+  });
   const cleanScrubLines = (cleanBoot.stderr ?? '').split('\n').filter((l) => l.includes(SCRUB_LINE));
   report(
-    'scrub law silence: a clean-env boot (the probe child env carries only HOME + PI_STUDIO_DIR — zero provider keys) prints NO scrub line',
+    'scrub law silence: a clean-env boot (the probe child env carries only HOME + the XDG isolation vars — zero provider keys) prints NO scrub line',
     cleanBoot.status === 0 && cleanScrubLines.length === 0,
     `lines=${cleanScrubLines.length} stderrBytes=${(cleanBoot.stderr ?? '').length}`,
   );
@@ -482,7 +501,7 @@ async function main() {
   );
 
   const stubHit = runProbe('bridge-probe.mjs', {
-    PI_STUDIO_DIR: path.join(RUN_ROOT, 'r-stub'),
+    ...xdgIsolationEnv(path.join(RUN_ROOT, 'r-stub')),
     PI_SDK_DIR: STUB_SDK,
   });
   report(
@@ -491,7 +510,7 @@ async function main() {
     `sdkDir=${stubHit.json?.sdkDir}`,
   );
 
-  const depHit = runProbe('bridge-probe.mjs', { PI_STUDIO_DIR: path.join(RUN_ROOT, 'r-dep') });
+  const depHit = runProbe('bridge-probe.mjs', { ...xdgIsolationEnv(path.join(RUN_ROOT, 'r-dep')) });
   report(
     'resolution: no env → sdkDir is this checkout\u2019s pinned dep node_modules/@earendil-works/pi-coding-agent',
     depHit.json?.sdkDir === DEP_SDK,
@@ -499,7 +518,7 @@ async function main() {
   );
 
   const fakeHit = runProbe('bridge-probe.mjs', {
-    PI_STUDIO_DIR: path.join(RUN_ROOT, 'r-fake'),
+    ...xdgIsolationEnv(path.join(RUN_ROOT, 'r-fake')),
     PI_REAL_SDK_DIR: FAKE_SDK,
   });
   report(
@@ -508,15 +527,15 @@ async function main() {
     `sdkDir=${fakeHit.json?.sdkDir}`,
   );
 
-  const order = runProbe('bridge-probe.mjs', { PI_STUDIO_DIR: FRESH_ROOT });
+  const order = runProbe('bridge-probe.mjs', { ...xdgIsolationEnv(FRESH_ROOT) });
   report(
-    'boot ordering: after importing sdk-bridge, sdk.getAgentDir() === <PI_STUDIO_DIR>/config/agent',
-    order.json?.agentDir === path.join(FRESH_ROOT, 'config', 'agent'),
+    'boot ordering: after importing sdk-bridge, sdk.getAgentDir() === <config-home>/pi-agent-studio/agent',
+    order.json?.agentDir === path.join(FRESH_ROOT, 'config', 'pi-agent-studio', 'agent'),
     `agentDir=${order.json?.agentDir}`,
   );
   report(
-    'boot ordering: profile env set before any SDK consumer runs (PI_CODING_AGENT_SESSION_DIR === <PI_STUDIO_DIR>/states/sessions)',
-    order.json?.sessionEnv === path.join(FRESH_ROOT, 'states', 'sessions'),
+    'boot ordering: profile env set before any SDK consumer runs (PI_CODING_AGENT_SESSION_DIR === <data-home>/pi-agent-studio/sessions)',
+    order.json?.sessionEnv === path.join(FRESH_ROOT, 'data', 'pi-agent-studio', 'sessions'),
     `sessionEnv=${order.json?.sessionEnv}`,
   );
   report(
@@ -526,17 +545,17 @@ async function main() {
   );
 
   const poisoned = runProbe('bridge-probe.mjs', {
-    PI_STUDIO_DIR: path.join(RUN_ROOT, 'r-poison'),
+    ...xdgIsolationEnv(path.join(RUN_ROOT, 'r-poison')),
     PI_CODING_AGENT_DIR: path.join(RUN_ROOT, 'poisoned-sentinel'),
   });
   report(
-    'boot ordering: a poisoned ambient PI_CODING_AGENT_DIR is overwritten by setProfileEnv from PI_STUDIO_DIR',
-    poisoned.json?.agentDir === path.join(RUN_ROOT, 'r-poison', 'config', 'agent'),
+    'boot ordering: a poisoned ambient PI_CODING_AGENT_DIR is overwritten by setProfileEnv from the XDG map',
+    poisoned.json?.agentDir === path.join(RUN_ROOT, 'r-poison', 'config', 'pi-agent-studio', 'agent'),
     `agentDir=${poisoned.json?.agentDir}`,
   );
 
   const loud = runProbe('bridge-probe.mjs', {
-    PI_STUDIO_DIR: path.join(RUN_ROOT, 'r-loud'),
+    ...xdgIsolationEnv(path.join(RUN_ROOT, 'r-loud')),
     PI_SDK_DIR: STUB_SDK,
     PI_REAL_SDK_DIR: FAKE_SDK,
   });
@@ -553,7 +572,7 @@ async function main() {
     loudLines[0] ?? '',
   );
 
-  const quiet = runProbe('bridge-probe.mjs', { PI_STUDIO_DIR: path.join(RUN_ROOT, 'r-quiet') });
+  const quiet = runProbe('bridge-probe.mjs', { ...xdgIsolationEnv(path.join(RUN_ROOT, 'r-quiet')) });
   report(
     'deep import: real dep intact → no SDK internal module missing line',
     !(quiet.stderr ?? '').includes('SDK internal module missing'),
@@ -561,7 +580,7 @@ async function main() {
   );
 
   const skills = runProbe('skills-probe.mjs', {
-    PI_STUDIO_DIR: path.join(RUN_ROOT, 'root-skills'),
+    ...xdgIsolationEnv(path.join(RUN_ROOT, 'root-skills')),
     PROJ_CWD: PROJECT_CWD,
   });
   const productHits = ['debug', 'pi-studio-services', 'forum'].every(
@@ -587,7 +606,7 @@ async function main() {
   );
 
   const childLoader = runProbe('child-loader-probe.mjs', {
-    PI_STUDIO_DIR: path.join(RUN_ROOT, 'root-child-loader'),
+    ...xdgIsolationEnv(path.join(RUN_ROOT, 'root-child-loader')),
     CHILD_CWD,
   });
   const cl = childLoader.json ?? {};
@@ -623,7 +642,7 @@ async function main() {
   );
 
   const gapStub = runProbe('gap-probe.mjs', {
-    PI_STUDIO_DIR: path.join(RUN_ROOT, 'root-gap-stub'),
+    ...xdgIsolationEnv(path.join(RUN_ROOT, 'root-gap-stub')),
     PI_SDK_DIR: STUB_SDK,
     GAP_CWD: PROJECT_CWD,
   });
@@ -637,7 +656,7 @@ async function main() {
   );
 
   const gapReal = runProbe('gap-probe.mjs', {
-    PI_STUDIO_DIR: path.join(RUN_ROOT, 'root-gap-real'),
+    ...xdgIsolationEnv(path.join(RUN_ROOT, 'root-gap-real')),
     PI_REAL_SDK_DIR: FAKE_SDK,
     GAP_CWD: PROJECT_CWD,
   });
@@ -652,33 +671,40 @@ async function main() {
     `gapLines=${gapRealLines.length} first=${gapRealLines[0] ?? ''}`,
   );
 
-  const layoutProbe = runProbe('layout-probe.mjs', { PI_STUDIO_DIR: ROOT_A });
+  const layoutProbe = runProbe('layout-probe.mjs', { ...xdgIsolationEnv(ROOT_A) });
   report(
-    'layout: bare layout.mjs probe derives the default journal at <PI_STUDIO_DIR>/states/studio.db (suite passes no per-suite db path, so the booted stack below uses this default derivation)',
-    layoutProbe.json?.root === ROOT_A &&
-      layoutProbe.json?.dbPath === path.join(ROOT_A, 'states', 'studio.db') &&
-      layoutProbe.json?.agentDir === path.join(ROOT_A, 'config', 'agent') &&
-      layoutProbe.json?.sessionsDir === path.join(ROOT_A, 'states', 'sessions'),
+    'layout: bare layout.mjs probe derives the four-home map — journal at <data-home>/pi-agent-studio/studio.db, profile at <config-home>/pi-agent-studio/agent, sessions under the data home, audit under the state home (the booted stack below uses this default derivation — the suite passes no per-suite db path)',
+    layoutProbe.json?.configDir === path.join(ROOT_A, 'config', 'pi-agent-studio') &&
+      layoutProbe.json?.dbPath === path.join(ROOT_A, 'data', 'pi-agent-studio', 'studio.db') &&
+      layoutProbe.json?.agentDir === path.join(ROOT_A, 'config', 'pi-agent-studio', 'agent') &&
+      layoutProbe.json?.sessionsDir === path.join(ROOT_A, 'data', 'pi-agent-studio', 'sessions') &&
+      layoutProbe.json?.stateDir === path.join(ROOT_A, 'state', 'pi-agent-studio') &&
+      layoutProbe.json?.auditLogPath === path.join(ROOT_A, 'state', 'pi-agent-studio', 'audit.log') &&
+      layoutProbe.json?.cacheDir === path.join(ROOT_A, 'cache', 'pi-agent-studio'),
     `dbPath=${layoutProbe.json?.dbPath}`,
   );
 
   const tui = await import(TUI_SPAWN);
-  const tuiBuilt = tui.buildTuiCommand({ sdkDir: '/sdk', root: '/root' });
+  const tuiBuilt = tui.buildTuiCommand({
+    sdkDir: '/sdk',
+    agentDir: path.join('/root', 'agent'),
+    sessionsDir: path.join('/root', 'sessions'),
+  });
   report(
-    'tui command spawns node on the SDK bundle with --agent-dir at the layout profile',
+    'tui command spawns node on the SDK bundle with --agent-dir at the given profile dir',
     tuiBuilt.command === process.execPath &&
       JSON.stringify(tuiBuilt.args) ===
         JSON.stringify([
           path.join('/sdk', 'dist', 'bundle', 'cli.js'),
           '--agent-dir',
-          path.join('/root', 'config', 'agent'),
+          path.join('/root', 'agent'),
         ]),
     JSON.stringify({ command: tuiBuilt.command, args: tuiBuilt.args }),
   );
   report(
-    'tui command env carries the layout profile dirs',
-    tuiBuilt.env.PI_CODING_AGENT_DIR === path.join('/root', 'config', 'agent') &&
-      tuiBuilt.env.PI_CODING_AGENT_SESSION_DIR === path.join('/root', 'states', 'sessions'),
+    'tui command env carries the profile dirs verbatim',
+    tuiBuilt.env.PI_CODING_AGENT_DIR === path.join('/root', 'agent') &&
+      tuiBuilt.env.PI_CODING_AGENT_SESSION_DIR === path.join('/root', 'sessions'),
     JSON.stringify({
       agentDir: tuiBuilt.env.PI_CODING_AGENT_DIR,
       sessionDir: tuiBuilt.env.PI_CODING_AGENT_SESSION_DIR,
@@ -693,28 +719,29 @@ async function main() {
     const health = await waitHealth(portA, 'stack A');
     booted = true;
     report(
-      'stack A: stub stack boots with PI_STUDIO_DIR at the temp root (/api/health ok)',
+      'stack A: stub stack boots with the four XDG homes at the temp root (/api/health ok)',
       health?.ok === true,
       '',
     );
 
     const dirs = {
-      agent: path.join(ROOT_A, 'config', 'agent'),
-      instances: path.join(ROOT_A, 'config', 'instances'),
-      sessions: path.join(ROOT_A, 'states', 'sessions'),
-      forum: path.join(ROOT_A, 'states', 'forum'),
-      cache: path.join(ROOT_A, 'cache'),
+      agent: path.join(ROOT_A, 'config', 'pi-agent-studio', 'agent'),
+      instances: path.join(ROOT_A, 'config', 'pi-agent-studio', 'instances'),
+      sessions: path.join(ROOT_A, 'data', 'pi-agent-studio', 'sessions'),
+      forum: path.join(ROOT_A, 'data', 'pi-agent-studio', 'forum'),
+      state: path.join(ROOT_A, 'state', 'pi-agent-studio'),
+      cache: path.join(ROOT_A, 'cache', 'pi-agent-studio'),
     };
     report(
-      'layout: the temp root contains config/agent, config/instances, states/sessions, states/forum, cache',
+      'layout: ensureLayout creates config/agent, config/instances, data/sessions, data/forum, state home, cache home under the temp roots',
       Object.values(dirs).every((d) => fs.existsSync(d) && fs.statSync(d).isDirectory()),
       JSON.stringify(Object.fromEntries(Object.entries(dirs).map(([k, d]) => [k, fs.existsSync(d)]))),
     );
 
-    const dbPath = path.join(ROOT_A, 'states', 'studio.db');
+    const dbPath = path.join(ROOT_A, 'data', 'pi-agent-studio', 'studio.db');
     const dbHeader = fs.existsSync(dbPath) ? fs.readFileSync(dbPath).subarray(0, 16).toString('latin1') : '';
     report(
-      'layout: the journal is at states/studio.db by default derivation (no per-suite db path passed) and is a SQLite file',
+      'layout: the journal is at data/pi-agent-studio/studio.db by default derivation (no per-suite db path passed) and is a SQLite file',
       dbHeader.startsWith('SQLite format 3'),
       `dbPath=${dbPath} header=${JSON.stringify(dbHeader)}`,
     );
@@ -728,10 +755,10 @@ async function main() {
 
     const chat = await requestJson(portA, 'POST', '/api/new-chat', { cwd: PROJECT_CWD });
     report(
-      'stack A: POST /api/new-chat derives the session path under <PI_STUDIO_DIR>/states/sessions',
+      'stack A: POST /api/new-chat derives the session path under <data-home>/pi-agent-studio/sessions',
       chat.status === 200 &&
         typeof chat.json?.file === 'string' &&
-        chat.json.file.startsWith(path.join(ROOT_A, 'states', 'sessions')),
+        chat.json.file.startsWith(path.join(ROOT_A, 'data', 'pi-agent-studio', 'sessions')),
       `status=${chat.status} file=${chat.json?.file}`,
     );
 
@@ -747,7 +774,7 @@ async function main() {
     const canaryAfterBoot = canarySnapshot();
     const bootDiffs = canaryDiff(canaryBefore, canaryAfterBoot);
     report(
-      `canary: real ~/.pi + ~/.pi-agent-studio byte-identical across the stub-stack boot (${canaryBefore.size} files hashed, excluding the two live transcript trees and the live main instance's churn files listed in the header)`,
+      `canary: real ~/.pi + ~/.pi-agent-studio + the XDG homes byte-identical across the stub-stack boot (${canaryBefore.size} files hashed, excluding the live transcript trees and the live main instance's churn files listed in the header)`,
       bootDiffs.length === 0,
       bootDiffs.slice(0, 5).join('; ') || `${canaryBefore.size} files stable`,
     );
@@ -783,10 +810,10 @@ async function main() {
       `status=${setDefault.status} error=${setDefault.json?.error ?? ''}`,
     );
 
-    const writtenSettings = path.join(ROOT_B, 'config', 'agent', 'settings.json');
+    const writtenSettings = path.join(ROOT_B, 'config', 'pi-agent-studio', 'agent', 'settings.json');
     const written = fs.existsSync(writtenSettings) ? fs.readFileSync(writtenSettings, 'utf8') : null;
     report(
-      'inverse direction: the profile settings write lands under the layout root config/agent/settings.json with the probe model and never the fixture marker',
+      'inverse direction: the profile settings write lands under the XDG config home agent/settings.json with the probe model and never the fixture marker',
       written?.includes(PROBE_MODEL) === true &&
         !written?.includes(FIXTURE_MARKER_LEVEL) &&
         !written?.includes(FIXTURE_MARKER_MODEL),
@@ -807,7 +834,7 @@ async function main() {
   const canaryEnd = canarySnapshot();
   const endDiffs = canaryDiff(canaryBefore, canaryEnd);
   report(
-    `canary: real ~/.pi + ~/.pi-agent-studio byte-identical across the whole suite run (probes, both stack boots, fixture boot included)`,
+    `canary: real ~/.pi + ~/.pi-agent-studio + the XDG homes byte-identical across the whole suite run (probes, both stack boots, fixture boot included)`,
     endDiffs.length === 0,
     endDiffs.slice(0, 5).join('; ') || `${canaryBefore.size} files stable`,
   );

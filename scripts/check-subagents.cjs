@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { pathToFileURL } = require('node:url');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
@@ -19,7 +20,7 @@ const STUB_STATE_DIR = path.join(TMP, 'stub-state');
 const DB_PATH = path.join(TMP, 'studio.db');
 
 process.env.PI_SDK_DIR = STUB_SDK;
-process.env.PI_STUDIO_DIR = TMP;
+Object.assign(process.env, xdgIsolationEnv(TMP));
 process.env.STUB_STATE_DIR = STUB_STATE_DIR;
 
 let failed = false;
@@ -3821,7 +3822,7 @@ async function httpTests() {
       ...process.env,
       PI_STUDIO_PORT: String(port),
       PI_STUDIO_HOST: '127.0.0.1',
-      PI_STUDIO_DIR: TMP,
+      ...xdgIsolationEnv(TMP),
       PI_STUDIO_DB_PATH: DB_PATH,
       PI_SDK_DIR: STUB_SDK,
       STUB_STATE_DIR,

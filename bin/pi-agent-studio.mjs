@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { ensureMain, instanceForCwd, listInstances, loadInstance } from './lib/instances.mjs';
 import { cmdJobs } from './lib/jobs.mjs';
 import * as manage from './lib/manage.mjs';
-import { cmdMigrate } from './lib/migrate.mjs';
+import { cmdMigrate, cmdMigrateLayout } from './lib/migrate.mjs';
 import { cmdPeakHours } from './lib/peak-hours.mjs';
 import {
   CliError,
@@ -103,17 +103,33 @@ commands:
   instance ls | show <id> | set <id> k=v | rm <id>
   migrate-from-pi [--source <dir>] [--dry-run] [--yes]
                             one-time copy migration of an old pi agent dir
-                            (default ~/.pi/agent) into the studio root
-                            (PI_STUDIO_DIR): profile files/dirs → config/agent/,
-                            sessions/ → states/sessions/, journal + session
-                            states → states/, forum store → states/forum/ when
-                            it lives under the source; copy-only: entries
-                            already present at the target are skipped (the
-                            journal is never overwritten) and nothing under
-                            the source is touched; env-injected keys are not
-                            migrated; --dry-run prints the manifest and exits
-                            0; without --yes the manifest is printed and exit
-                            1 asks for explicit consent
+                            (default ~/.pi/agent) into the XDG layout homes:
+                            profile files/dirs → config/agent/, sessions/ →
+                            data/sessions/, journal + session states → data/,
+                            forum store → data/forum/ when it lives under the
+                            source; copy-only: entries already present at the
+                            target are skipped (the journal is never
+                            overwritten) and nothing under the source is
+                            touched; env-injected keys are not migrated;
+                            --dry-run prints the manifest and exits 0;
+                            without --yes the manifest is printed and exit 1
+                            asks for explicit consent
+  migrate-layout [--source <dir>] [--dry-run] [--yes]
+                            one-time copy migration of a legacy PAS root
+                            (default ~/.pi-agent-studio; --source also accepts
+                            a dev .studio/state root or a .studio pair root)
+                            into the XDG homes: config/ → the config home,
+                            states/ split by layer (sessions, journal, forum,
+                            stores → data; audit, logs, pids → state),
+                            cache/ → the cache home, instance registry →
+                            config/instances; copy-only: entries already
+                            present at the target are skipped (the journal is
+                            never overwritten), nothing under the source is
+                            touched, a .migrated-xdg marker lands in the
+                            legacy root, and the run is audited; --dry-run
+                            prints the manifest and exits 0; without --yes
+                            the manifest is printed and exit 1 asks for
+                            explicit consent
 
 options:
   -i, --instance <id>       select instance (default: detected from cwd, else main)
@@ -132,10 +148,11 @@ options:
   -q, --quiet               suppress human output
   --yes                     skip guard prompts (backend restart/kill)
 
-config precedence: CLI args > environment (PI_STUDIO_*) > instance
-config (<pair-root>/.studio/config/instances/) > built-in defaults. Services
-are wired via argv, never via injected env: their environ stays exactly as
-the caller set it, and each service resolves argv > env > defaults`;
+config precedence: CLI args > environment (PI_STUDIO_*, XDG_*_HOME,
+PI_STUDIO_APP_DIR) > instance config (the XDG config home's instances/) >
+built-in defaults. Services are wired via argv, never via injected env: their
+environ stays exactly as the caller set it, and each service resolves argv >
+env > defaults`;
 
 function parseRest(rest, valueFlags = []) {
   const positional = [];
@@ -481,6 +498,15 @@ async function main() {
     case 'migrate-from-pi': {
       const { flags } = parseRest(args, ['source']);
       await cmdMigrate(out, {
+        source: flags.source ?? null,
+        dryRun: !!flags['dry-run'],
+        yes: !!flags.yes,
+      });
+      return process.exitCode ?? 0;
+    }
+    case 'migrate-layout': {
+      const { flags } = parseRest(args, ['source']);
+      await cmdMigrateLayout(out, {
         source: flags.source ?? null,
         dryRun: !!flags['dry-run'],
         yes: !!flags.yes,

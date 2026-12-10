@@ -12,6 +12,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const SUITE_STAMP = 'reload-check-stack';
@@ -154,7 +155,7 @@ function readSlashCalls() {
             PI_STUDIO_CLIENT_MODULE: stub.stubPath,
             STUB_CONTROL_FILE: stub.controlPath,
             STUB_SLASH_LOG: SLASH_LOG,
-            PI_STUDIO_DIR: RUN_ROOT,
+            ...xdgIsolationEnv(RUN_ROOT),
             PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
             PI_STUDIO_SPILL_PATH: path.join(RUN_ROOT, 'backend-spill.json'),
           },

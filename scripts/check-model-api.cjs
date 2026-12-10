@@ -12,6 +12,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -176,7 +177,7 @@ const ALL_STUB_MODELS = [
             PI_STUDIO_PORT: String(backendPort),
             PI_STUDIO_CLIENT_MODULE: stub.stubPath,
             STUB_CONTROL_FILE: stub.controlPath,
-            PI_STUDIO_DIR: RUN_ROOT,
+            ...xdgIsolationEnv(RUN_ROOT),
           },
           stdio: [
             'ignore',
@@ -1403,7 +1404,7 @@ const ALL_STUB_MODELS = [
     const sdkSessions = path.join(RUN_ROOT, 'sdk-sessions');
     const sdkStates = path.join(RUN_ROOT, 'sdk-states.json');
     const agentHome = path.join(RUN_ROOT, 'agent-home');
-    const agentProfile = path.join(agentHome, 'config', 'agent');
+    const agentProfile = path.join(agentHome, 'config', 'pi-agent-studio', 'agent');
     fs.mkdirSync(sdkSessions, { recursive: true });
     fs.mkdirSync(agentProfile, { recursive: true });
     const settingsFile = path.join(agentProfile, 'settings.json');
@@ -1421,7 +1422,7 @@ const ALL_STUB_MODELS = [
           PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'sdk-studio.db'),
           PI_STUDIO_SPILL_PATH: path.join(RUN_ROOT, 'sdk-spill.json'),
           PI_SDK_DIR: path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk'),
-          PI_STUDIO_DIR: agentHome,
+          ...xdgIsolationEnv(agentHome),
           STUB_STATE_DIR: path.join(RUN_ROOT, 'sdk-stub-state'),
         },
         stdio: [

@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const CLI = path.join(PRODUCT_ROOT, 'bin', 'pi-agent-studio.mjs');
@@ -84,11 +85,11 @@ function buildFixture(dir) {
   );
 }
 
-function runCli(args, piStudioDir) {
+function runCli(args, homesRoot) {
   const res = spawnSync(process.execPath, [CLI, 'migrate-from-pi', ...args], {
     encoding: 'utf8',
     cwd: RUN_ROOT,
-    env: { ...process.env, PI_STUDIO_DIR: piStudioDir, NO_COLOR: '1' },
+    env: { ...process.env, ...xdgIsolationEnv(homesRoot), NO_COLOR: '1' },
   });
   return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
 }
@@ -139,9 +140,10 @@ async function main() {
       JSON.stringify(copiedCounts),
     );
 
-    const agent = path.join(ROOT_A, 'config', 'agent');
-    const states = path.join(ROOT_A, 'states');
-    const sessions = path.join(states, 'sessions');
+    const configHome = path.join(ROOT_A, 'config', 'pi-agent-studio');
+    const dataHome = path.join(ROOT_A, 'data', 'pi-agent-studio');
+    const agent = path.join(configHome, 'agent');
+    const sessions = path.join(dataHome, 'sessions');
     report(
       'profile files land at config/agent byte-identical (settings/models/trust + empty auth {})',
       sameFile(path.join(FIXTURE_A, 'settings.json'), path.join(agent, 'settings.json')) &&
@@ -156,7 +158,7 @@ async function main() {
       '',
     );
     report(
-      'sessions tree lands at states/sessions incl. preserved _subagents/ subtree',
+      'sessions tree lands at data/sessions incl. preserved _subagents/ subtree',
       sameFile(path.join(FIXTURE_A, 'sessions', 'session-a.jsonl'), path.join(sessions, 'session-a.jsonl')) &&
         sameFile(
           path.join(FIXTURE_A, 'sessions', 'session-b.jsonl'),
@@ -169,32 +171,33 @@ async function main() {
       '',
     );
     report(
-      'journal lands at states/studio.db byte-identical',
-      sameFile(path.join(FIXTURE_A, 'studio.db'), path.join(states, 'studio.db')),
+      'journal lands at data/studio.db byte-identical',
+      sameFile(path.join(FIXTURE_A, 'studio.db'), path.join(dataHome, 'studio.db')),
       '',
     );
     report(
-      'session states land at states/studio-session-states.json',
+      'session states land at data/studio-session-states.json',
       sameFile(
         path.join(FIXTURE_A, 'studio-session-states.json'),
-        path.join(states, 'studio-session-states.json'),
+        path.join(dataHome, 'studio-session-states.json'),
       ),
       '',
     );
     report(
-      'forum store lands at states/forum/',
+      'forum store lands at data/forum/',
       sameFile(
         path.join(FIXTURE_A, 'forum', 'topics', 'demo.jsonl'),
-        path.join(states, 'forum', 'topics', 'demo.jsonl'),
+        path.join(dataHome, 'forum', 'topics', 'demo.jsonl'),
       ),
       '',
     );
     report(
-      'no stray writes outside the layout map (migrate creates only config/ + states/)',
-      sortedNames(ROOT_A) === 'config,states' &&
+      'no stray writes outside the XDG homes (migrate creates only the config and data base dirs)',
+      sortedNames(ROOT_A) === 'config,data' &&
+        sortedNames(configHome) === 'agent' &&
         sortedNames(agent) === 'auth.json,models.json,prompts,settings.json,trust.json' &&
-        sortedNames(states) === 'forum,sessions,studio-session-states.json,studio.db',
-      `root=${sortedNames(ROOT_A)} agent=${sortedNames(agent)} states=${sortedNames(states)}`,
+        sortedNames(dataHome) === 'forum,sessions,studio-session-states.json,studio.db',
+      `root=${sortedNames(ROOT_A)} agent=${sortedNames(agent)} data=${sortedNames(dataHome)}`,
     );
     report('source tree byte-identical after execute run', hashDir(FIXTURE_A) === fixtureHashA, '');
 

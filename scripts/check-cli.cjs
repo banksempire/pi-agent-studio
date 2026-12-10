@@ -4,6 +4,7 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const SF_ROOT = path.join(path.dirname(PRODUCT_ROOT), 'StudioFramework');
@@ -16,11 +17,18 @@ const workspaceHooksDir = () => {
 const RUN_ID = `studio-cli-check-${process.pid}-${Date.now()}`;
 const TMPROOT = path.join(os.tmpdir(), 'studio-cli-check');
 const BASE = path.join(TMPROOT, RUN_ID);
-const CFG = path.join(BASE, 'config');
+const CFG = path.join(BASE, 'config', 'pi-agent-studio');
 const WT = path.join(BASE, '.branch');
 const PAIR = path.join(WT, 'check');
 const ID = 'check';
 const RESERVED = [17000, 7494];
+const XDG_KEYS = [
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_STATE_HOME',
+  'XDG_CACHE_HOME',
+  'PI_STUDIO_APP_DIR',
+];
 
 for (const key of Object.keys(process.env)) {
   if (key.startsWith('PI_STUDIO_') || key === 'PI_API_PROXY') delete process.env[key];
@@ -61,7 +69,7 @@ function studio(args, { env = {}, expect = null, label = '', cwd = null } = {}) 
     encoding: 'utf8',
     env: {
       ...process.env,
-      PI_STUDIO_DIR: BASE,
+      ...xdgIsolationEnv(BASE),
       ...env,
     },
   });
@@ -194,7 +202,6 @@ async function main() {
   const g5 = run('git', ['commit', '-qm', 'probe'], branchRepo);
   report('commits inside .branch/* allowed', g5.status === 0, g5.stderr);
 
-  const mainPair = path.dirname(PRODUCT_ROOT);
   const envProbe = spawnSync(
     'node',
     [
@@ -208,17 +215,17 @@ async function main() {
       encoding: 'utf8',
       env: (() => {
         const e = { ...process.env };
-        delete e.PI_STUDIO_DIR;
+        for (const key of XDG_KEYS) delete e[key];
         return e;
       })(),
     },
   );
   const [defConfig, defState] = (envProbe.stdout ?? '').split('\n');
   report(
-    'default registry/state live under <workdir>/.studio (restart-persistent)',
+    'default registry/state derive from the XDG homes (HOME defaults, restart-persistent)',
     envProbe.status === 0 &&
-      defConfig === path.join(mainPair, '.studio', 'config') &&
-      defState === path.join(mainPair, '.studio', 'state'),
+      defConfig === path.join(os.homedir(), '.config', 'pi-agent-studio') &&
+      defState === path.join(os.homedir(), '.local', 'state', 'pi-agent-studio'),
     `${defConfig ?? envProbe.stderr?.split('\n')[0] ?? 'no output'}`,
   );
 
@@ -326,9 +333,20 @@ async function main() {
     );
     const injectedRoot = procEnviron(backendRec?.pid).find((v) => v.startsWith('PI_STUDIO_DIR='));
     report(
-      'backend gets the instance PAS root as PI_STUDIO_DIR (instance root > ambient > home)',
-      injectedRoot === `PI_STUDIO_DIR=${path.join(PAIR, '.studio', 'state')}`,
-      injectedRoot ?? 'missing',
+      'backend environ carries no PI_STUDIO_DIR (the variable is retired)',
+      injectedRoot === undefined,
+      injectedRoot ?? 'absent',
+    );
+    const injectedXdg = procEnviron(backendRec?.pid).filter((v) =>
+      /^XDG_(CONFIG|DATA|STATE|CACHE)_HOME=/.test(v),
+    );
+    report(
+      'non-main backend gets its four XDG homes injected under the instance state root',
+      backendRec?.pid > 0 &&
+        injectedXdg.length === 4 &&
+        injectedXdg.includes(`XDG_CONFIG_HOME=${path.join(PAIR, '.studio', 'state', 'config')}`) &&
+        injectedXdg.includes(`XDG_DATA_HOME=${path.join(PAIR, '.studio', 'state', 'data')}`),
+      injectedXdg.join(' ') || 'missing',
     );
     const webInjected = procEnviron(webRec?.pid).filter((v) => /^PI_API_PROXY=/.test(v));
     report(
@@ -663,6 +681,7 @@ async function main() {
     for (const k of Object.keys(cleanEnv)) {
       if (k.startsWith('PI_STUDIO_') || k === 'PI_API_PROXY') delete cleanEnv[k];
     }
+    Object.assign(cleanEnv, xdgIsolationEnv(BASE));
     const branchCliRun = (args) =>
       spawnSync('node', [path.join(branchCli, 'bin', 'pi-agent-studio.mjs'), ...args], {
         cwd: BASE,
@@ -966,9 +985,12 @@ async function main() {
     const taskRoot = path.join(PAIR, 'tasks', taskName);
     const taskRepo = path.join(taskRoot, 'pi-agent-studio');
     const parentTip = sh('git', ['rev-parse', 'HEAD'], { cwd: PRODUCT_ROOT });
+    fs.mkdirSync(path.join(BASE, 'pi-agent-studio'), { recursive: true });
+    fs.mkdirSync(path.join(BASE, 'StudioFramework'), { recursive: true });
     const addTaskRes = studio(['worktree', 'add-task', ID, taskName, '--from', 'HEAD'], {
       expect: 0,
       label: 'worktree add-task',
+      cwd: BASE,
     });
     report(
       'worktree add-task creates the task worktree (branch + node_modules, no instance)',
@@ -999,6 +1021,7 @@ async function main() {
     const rmDirty = studio(['worktree', 'rm-task', ID, taskName], {
       expect: 2,
       label: 'rm-task refuses dirty',
+      cwd: BASE,
     });
     report(
       'rm-task refuses uncommitted tracked changes without --force',
@@ -1008,6 +1031,7 @@ async function main() {
     const rmTaskRes = studio(['worktree', 'rm-task', ID, taskName, '--force', '--branch'], {
       expect: 0,
       label: 'rm-task --force --branch',
+      cwd: BASE,
     });
     report(
       'rm-task --force removes the task worktree',
@@ -1069,38 +1093,47 @@ async function main() {
     report('runSettled error is settled', jobs.runSettled({ status: 'error', error: 'x' }) === true);
 
     const tuiSpawn = await import(path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'tui-spawn.mjs'));
-    const tuiBuilt = tuiSpawn.buildTuiCommand({ sdkDir: '/sdk', root: '/root' });
+    const tuiBuilt = tuiSpawn.buildTuiCommand({
+      sdkDir: '/sdk',
+      agentDir: path.join('/root', 'agent'),
+      sessionsDir: path.join('/root', 'sessions'),
+    });
     report(
-      'tui command spawns node on the SDK bundle with --agent-dir at the layout profile',
+      'tui command spawns node on the SDK bundle with --agent-dir at the given profile dir',
       tuiBuilt.command === process.execPath &&
         JSON.stringify(tuiBuilt.args) ===
           JSON.stringify([
             path.join('/sdk', 'dist', 'bundle', 'cli.js'),
             '--agent-dir',
-            path.join('/root', 'config', 'agent'),
+            path.join('/root', 'agent'),
           ]),
       JSON.stringify(tuiBuilt.args),
     );
     report(
-      'tui command env carries the layout profile dirs',
-      tuiBuilt.env.PI_CODING_AGENT_DIR === path.join('/root', 'config', 'agent') &&
-        tuiBuilt.env.PI_CODING_AGENT_SESSION_DIR === path.join('/root', 'states', 'sessions'),
+      'tui command env carries the profile dirs verbatim',
+      tuiBuilt.env.PI_CODING_AGENT_DIR === path.join('/root', 'agent') &&
+        tuiBuilt.env.PI_CODING_AGENT_SESSION_DIR === path.join('/root', 'sessions'),
     );
     const tuiEnvCanary = 'ANTHROPIC_API_KEY';
     const tuiEnvCanaryPrev = process.env[tuiEnvCanary];
     process.env[tuiEnvCanary] = 'k-tui-env-canary';
-    const tuiBuiltScrub = tuiSpawn.buildTuiCommand({ sdkDir: '/sdk', root: '/root' });
+    const tuiBuiltScrub = tuiSpawn.buildTuiCommand({
+      sdkDir: '/sdk',
+      agentDir: path.join('/root', 'agent'),
+      sessionsDir: path.join('/root', 'sessions'),
+    });
     if (tuiEnvCanaryPrev === undefined) delete process.env[tuiEnvCanary];
     else process.env[tuiEnvCanary] = tuiEnvCanaryPrev;
     report(
       'tui command env strips provider env keys (ANTHROPIC_API_KEY planted in process.env around the call is absent from the env handed to the engine)',
       tuiBuiltScrub.env[tuiEnvCanary] === undefined &&
-        tuiBuiltScrub.env.PI_CODING_AGENT_DIR === path.join('/root', 'config', 'agent'),
+        tuiBuiltScrub.env.PI_CODING_AGENT_DIR === path.join('/root', 'agent'),
       `canary=${JSON.stringify(tuiBuiltScrub.env[tuiEnvCanary] ?? null)}`,
     );
     const tuiBuiltPass = tuiSpawn.buildTuiCommand({
       sdkDir: '/sdk',
-      root: '/root',
+      agentDir: path.join('/root', 'agent'),
+      sessionsDir: path.join('/root', 'sessions'),
       args: ['--version', '--profile', 'x'],
     });
     report(
@@ -1110,18 +1143,20 @@ async function main() {
     );
 
     const tuiLib = await import(path.join(PRODUCT_ROOT, 'bin', 'lib', 'tui.mjs'));
-    const hadStudioDir = 'PI_STUDIO_DIR' in process.env;
-    const prevStudioDir = process.env.PI_STUDIO_DIR;
+    const prevXdg = Object.fromEntries(XDG_KEYS.map((k) => [k, process.env[k]]));
     let tuiDefault = null;
     try {
-      delete process.env.PI_STUDIO_DIR;
+      for (const key of XDG_KEYS) delete process.env[key];
       tuiDefault = await tuiLib.tuiCommand([], { sdkDir: '/sdk' });
     } finally {
-      if (hadStudioDir) process.env.PI_STUDIO_DIR = prevStudioDir;
+      for (const [key, value] of Object.entries(prevXdg)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
     report(
-      'tui resolves the default root ~/.pi-agent-studio without PI_STUDIO_DIR',
-      tuiDefault.args[2] === path.join(os.homedir(), '.pi-agent-studio', 'config', 'agent'),
+      'tui resolves the default profile from the XDG config home when no home vars are set',
+      tuiDefault.args[2] === path.join(os.homedir(), '.config', 'pi-agent-studio', 'agent'),
       tuiDefault.args[2],
     );
 
@@ -1137,7 +1172,7 @@ async function main() {
       timeout: 30000,
       env: {
         ...process.env,
-        PI_STUDIO_DIR: tuiRoot,
+        ...xdgIsolationEnv(tuiRoot),
         PI_SDK_DIR: stubSdk,
         STUB_TUI_ARGV_FILE: tuiArgvFile,
         STUB_TUI_STDOUT: 'tui-stub-live',
@@ -1159,18 +1194,18 @@ async function main() {
       tuiArgv = JSON.parse(fs.readFileSync(tuiArgvFile, 'utf8'));
     } catch {}
     report(
-      'tui spawn pins the PI_SDK_DIR bundle + --agent-dir to the layout profile dir',
+      'tui spawn pins the PI_SDK_DIR bundle + --agent-dir to the XDG-derived profile dir',
       !!tuiArgv &&
         tuiArgv.script === path.join(stubSdk, 'dist', 'bundle', 'cli.js') &&
         tuiArgv.argv[0] === '--agent-dir' &&
-        tuiArgv.argv[1] === path.join(tuiRoot, 'config', 'agent') &&
+        tuiArgv.argv[1] === path.join(tuiRoot, 'config', 'pi-agent-studio', 'agent') &&
         tuiArgv.argv[2] === '--version',
       JSON.stringify({ script: tuiArgv?.script, argv: tuiArgv?.argv ?? null }),
     );
     report(
       'tui spawn carries the profile env vars to the child',
-      tuiArgv?.agentDir === path.join(tuiRoot, 'config', 'agent') &&
-        tuiArgv?.sessionDir === path.join(tuiRoot, 'states', 'sessions'),
+      tuiArgv?.agentDir === path.join(tuiRoot, 'config', 'pi-agent-studio', 'agent') &&
+        tuiArgv?.sessionDir === path.join(tuiRoot, 'data', 'pi-agent-studio', 'sessions'),
       JSON.stringify({ agentDir: tuiArgv?.agentDir, sessionDir: tuiArgv?.sessionDir }),
     );
 

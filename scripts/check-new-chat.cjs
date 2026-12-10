@@ -11,6 +11,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -132,7 +133,7 @@ async function waitIdle(port, file) {
             ...process.env,
             PI_STUDIO_PORT: String(backendPort),
             PI_STUDIO_HOST: '127.0.0.1',
-            PI_STUDIO_DIR: RUN_ROOT,
+            ...xdgIsolationEnv(RUN_ROOT),
             PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
             PI_STUDIO_SPILL_PATH: path.join(RUN_ROOT, 'spill.json'),
             PI_STUDIO_DRAIN_MS: '3000',

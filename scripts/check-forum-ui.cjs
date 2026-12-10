@@ -13,6 +13,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -20,7 +21,7 @@ const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
 const RUN_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'forum-ui-check-'));
 const SESSIONS_ROOT = path.join(RUN_ROOT, 'sessions');
 const STUB_STATE_DIR = path.join(RUN_ROOT, 'stub-state');
-const FORUM_DIR = path.join(RUN_ROOT, 'states', 'forum');
+const FORUM_DIR = path.join(RUN_ROOT, 'data', 'pi-agent-studio', 'forum');
 const BACKEND_LOG = '/tmp/forum-ui-check-backend.log';
 const VITE_LOG = '/tmp/forum-ui-check-vite.log';
 const STAMP = 'check-forum-ui:stack';
@@ -250,7 +251,7 @@ async function seedForum() {
     const backendEnv = { ...process.env };
     backendEnv.PI_STUDIO_PORT = String(backendPort);
     backendEnv.PI_STUDIO_HOST = '127.0.0.1';
-    backendEnv.PI_STUDIO_DIR = RUN_ROOT;
+    Object.assign(backendEnv, xdgIsolationEnv(RUN_ROOT));
     backendEnv.PI_STUDIO_DB_PATH = path.join(RUN_ROOT, 'studio.db');
     backendEnv.PI_STUDIO_SPILL_PATH = path.join(RUN_ROOT, 'spill.json');
     backendEnv.PI_STUDIO_DRAIN_MS = '3000';
@@ -1111,7 +1112,7 @@ async function seedForum() {
     const degradedEnv = { ...process.env };
     degradedEnv.PI_STUDIO_PORT = String(degradedPort);
     degradedEnv.PI_STUDIO_HOST = '127.0.0.1';
-    degradedEnv.PI_STUDIO_DIR = path.join(RUN_ROOT, 'degraded-root');
+    Object.assign(degradedEnv, xdgIsolationEnv(path.join(RUN_ROOT, 'degraded-root')));
     degradedEnv.PI_STUDIO_CLIENT_MODULE = degradedStub.stubPath;
     degradedEnv.STUB_CONTROL_FILE = degradedStub.controlPath;
     degradedEnv.PI_SDK_DIR = STUB_SDK;

@@ -2,6 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { layoutOverridden } from '../../src/pi-nest/src/layout.mjs';
 import { copyModulesFrom } from './copy-modules.mjs';
 import {
   appendAudit,
@@ -629,7 +630,7 @@ export async function cmdDoctor(out, opts = {}) {
         }
       }
     }
-    const isolatedRegistry = !!process.env.PI_STUDIO_DIR;
+    const isolatedRegistry = layoutOverridden();
     for (const u of unattributed) {
       if (isolatedRegistry) {
         out.line(

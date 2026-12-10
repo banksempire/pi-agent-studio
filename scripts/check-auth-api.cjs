@@ -9,6 +9,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -132,12 +133,12 @@ function deepEqual(a, b) {
 }
 
 function authJsonOf(studioDir) {
-  const p = path.join(studioDir, 'config', 'agent', 'auth.json');
+  const p = path.join(studioDir, 'config', 'pi-agent-studio', 'agent', 'auth.json');
   return fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : null;
 }
 
 function authJsonMode(studioDir) {
-  return fs.statSync(path.join(studioDir, 'config', 'agent', 'auth.json')).mode & 0o777;
+  return fs.statSync(path.join(studioDir, 'config', 'pi-agent-studio', 'agent', 'auth.json')).mode & 0o777;
 }
 
 function walkFiles(dir) {
@@ -165,7 +166,7 @@ function bootBackend({ port, studioDir, home, logPath, extraEnv = {} }) {
   env.TMPDIR = env.TMPDIR ?? os.tmpdir();
   return spawnStackProc(spawn, STACK_STAMP, 'node', [SERVER, '--port', String(port)], {
     cwd: PRODUCT_ROOT,
-    env: { ...env, PI_STUDIO_DIR: studioDir, ...extraEnv },
+    env: { ...env, ...xdgIsolationEnv(studioDir), ...extraEnv },
     stdio: ['ignore', logFd, logFd],
   });
 }
@@ -233,7 +234,7 @@ async function realPhase(procs) {
   try {
     await waitHealth(port, 'real-dep backend');
     report(
-      'real-dep boot: server up on a free port (pinned SDK, PI_SDK_DIR unset, unique temp PI_STUDIO_DIR, explicit allowlist env — PATH/HOME/TMPDIR/PI_STUDIO_PORT/HOST plus only the planted fake env key, so ambient AWS/federation vars cannot reach the process)',
+      'real-dep boot: server up on a free port (pinned SDK, PI_SDK_DIR unset, unique temp XDG homes, explicit allowlist env — PATH/HOME/TMPDIR/PI_STUDIO_PORT/HOST plus only the planted fake env key, so ambient AWS/federation vars cannot reach the process)',
       true,
       `port=${port} pid=${child.pid} root=${studioDir} allowlist=${BACKEND_ENV_ALLOWLIST.join(',')}`,
     );
@@ -640,7 +641,7 @@ async function stubPhase(procs) {
   try {
     await waitHealth(port, 'stub-SDK backend');
     report(
-      'stub-SDK boot: server up with PI_SDK_DIR=scripts/lib/stub-sdk and a unique temp PI_STUDIO_DIR',
+      'stub-SDK boot: server up with PI_SDK_DIR=scripts/lib/stub-sdk and a unique temp XDG homes',
       true,
       `port=${port} pid=${child.pid} root=${studioDir}`,
     );

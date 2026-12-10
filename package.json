@@ -13,6 +13,7 @@
     "check:cli": "node scripts/check-cli.cjs",
     "check:composer-height": "node scripts/check-composer-height.cjs",
     "check:crosswin": "node scripts/check-cross-window.cjs",
+    "check:daemon": "node scripts/check-daemon.cjs",
     "check:dockericons": "node scripts/check-docker-icons.cjs",
     "check:drafts": "node scripts/check-drafts.cjs",
     "check:envtools": "node scripts/check-env-tools.cjs",

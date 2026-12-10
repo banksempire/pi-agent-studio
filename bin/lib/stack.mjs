@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   appendAudit,
   BACKEND_WATCH_PATHS,
+  clearDaemonStatus,
   deployment,
   logPath,
   pidfilePath,
@@ -343,10 +344,14 @@ function clearPidfileIfDead(service) {
 
 export async function cmdUp(out, opts = {}) {
   const dep = deployment(opts);
-  return withLock(dep.stateDir, async () => upLocked(out, dep, opts));
+  return withLock(dep.stateDir, async () => {
+    const result = await upLocked(out, dep, opts);
+    clearDaemonStatus();
+    return result;
+  });
 }
 
-async function upLocked(out, dep, opts = {}) {
+export async function upLocked(out, dep, opts = {}) {
   if (opts.service && !SERVICE_NAMES.includes(opts.service)) {
     throw new CliError(`unknown service '${opts.service}' (backend | web)`, 2);
   }

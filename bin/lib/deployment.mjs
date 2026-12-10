@@ -82,6 +82,16 @@ export function auditPath() {
   return layoutPaths().auditLogPath;
 }
 
+export function daemonStatusPath() {
+  return path.join(layoutPaths().stateDir, 'daemon-status.json');
+}
+
+export function clearDaemonStatus() {
+  try {
+    fs.rmSync(daemonStatusPath());
+  } catch {}
+}
+
 export function appendAudit(meta) {
   try {
     fs.mkdirSync(path.dirname(auditPath()), { recursive: true });

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cmdDaemon } from './lib/daemon.mjs';
 import { cmdJobs } from './lib/jobs.mjs';
 import * as manage from './lib/manage.mjs';
 import { cmdMigrate, cmdMigrateLayout } from './lib/migrate.mjs';
@@ -57,6 +58,14 @@ commands:
   tui [args…]               run the bundled pi TUI against the config home's
                             agent profile; everything after 'tui' is passed
                             through to the pi CLI unchanged
+  daemon                    deployment supervisor (the compose entrypoint):
+                            bootstraps the stack (npm ci only when node_modules
+                            is missing) and keeps it alive — a down service with
+                            no CLI lock held is brought back at most 10
+                            consecutive retries 6s apart, then gave-up (a
+                            state-home daemon-status.json + audit entry; an
+                            explicit up or a daemon restart re-engages it);
+                            SIGTERM/SIGINT stops the stack gracefully, exit 0
   subagents ls [--session <id>]
                             list sub-agent runs (and their saved results)
   subagents gc [--session <id>] [--before <30m|2h|1d|iso-ts>] [--all] [--dry-run]
@@ -317,6 +326,10 @@ async function main() {
     case 'tui': {
       process.exitCode = await cmdTui(passthrough ?? []);
       return process.exitCode;
+    }
+    case 'daemon': {
+      await cmdDaemon(out);
+      return 0;
     }
     case 'subagents': {
       await cmdSubagents(out, args);

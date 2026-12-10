@@ -1,0 +1,45 @@
+services:
+  pas:
+    image: pas-v2-deploy:latest
+    build:
+      context: ../..
+      dockerfile: dockerfiles/pas/Dockerfile
+      additional_contexts:
+        sf: ../../../StudioFramework
+    container_name: pas-deploy
+    init: true
+    restart: unless-stopped
+    mem_limit: 8g
+    command:
+      - node
+      - bin/pi-agent-studio.mjs
+      - daemon
+    environment:
+      PI_STUDIO_APP_DIR: /app
+    volumes:
+      - pas-deploy-config:/home/linuxbrew/.config/pi-agent-studio
+      - pas-deploy-data:/home/linuxbrew/.local/share/pi-agent-studio
+      - pas-deploy-state:/home/linuxbrew/.local/state/pi-agent-studio
+      - pas-deploy-cache:/home/linuxbrew/.cache/pi-agent-studio
+    ports:
+      - "17000:17000"
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - -sf
+        - http://127.0.0.1:17000/api/health
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  pas-deploy-config:
+    name: pas-deploy-config
+  pas-deploy-data:
+    name: pas-deploy-data
+  pas-deploy-state:
+    name: pas-deploy-state
+  pas-deploy-cache:
+    name: pas-deploy-cache

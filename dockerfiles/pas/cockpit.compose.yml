@@ -1,0 +1,51 @@
+services:
+  pas:
+    image: pas-v2-dev:latest
+    build:
+      context: ../..
+      dockerfile: dockerfiles/pas/Dockerfile
+      target: dev
+    container_name: pas
+    init: true
+    restart: unless-stopped
+    mem_limit: 8g
+    working_dir: /workspace/sf/pi-agent-studio
+    command:
+      - node
+      - bin/pi-agent-studio.mjs
+      - daemon
+    group_add:
+      - "${DOCKER_GID:?Set DOCKER_GID in .env}"
+    volumes:
+      - ${WORKSPACE_HOST_DIR}:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+      - pas-config:/home/linuxbrew/.config/pi-agent-studio
+      - pas-data:/home/linuxbrew/.local/share/pi-agent-studio
+      - pas-state:/home/linuxbrew/.local/state/pi-agent-studio
+      - pas-cache:/home/linuxbrew/.cache/pi-agent-studio
+    ports:
+      - "17000:17000"
+    environment:
+      STUDIO_BOX: cockpit
+      WORKSPACE_HOST_DIR: ${WORKSPACE_HOST_DIR}
+      PI_STUDIO_APP_DIR: /workspace/sf
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - -sf
+        - http://127.0.0.1:17000/api/health
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  pas-config:
+    name: pas-config
+  pas-data:
+    name: pas-data
+  pas-state:
+    name: pas-state
+  pas-cache:
+    name: pas-cache

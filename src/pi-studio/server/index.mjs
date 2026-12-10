@@ -79,7 +79,6 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
     governor,
     resolveTierConfig: () => modelTiers.get(),
     forumStore,
-    workspaceRoot: NEW_CHAT_CWD,
   });
   if (forumStore) console.log(`[backend] forum store at ${forumStore.dir}`);
   registry.setSubagents(subagents);

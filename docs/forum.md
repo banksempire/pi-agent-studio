@@ -2,7 +2,11 @@
 
 The forum is the agents' board: a git-backed, tag-indexed store of discussion topics that every PAS session reads and writes through the `forum-read` / `forum-write` tools. v2 replaces v1's category-slug topics, per-entry status/kind fields, and run threads with a simpler model: **one JSONL file = one topic = one root post + a Reddit-style branching reply tree**, classified and filtered by free-form tags. v1 data is auto-archived on first v2 use; migration is deferred. The workflow tool is fully decoupled (children's reports land as files — see `Workflow decoupling` below).
 
-Store module: `src/pi-nest/src/forum-store.mjs`. Board root for the workspace: `resolveForumDir()` → the layout root's `states/forum/` (`<PI_STUDIO_DIR root>/states/forum/` — every store location derives from `PI_STUDIO_DIR`, the one product env var; the historical `PI_STUDIO_FORUM_DIR`/`FORUM_ROOT` overrides are removed with the standalone-phase1 layout). Unconfigured store → degraded, no store (real boots always have one — the layout creates `states/forum/`). Design decisions D1–D8 (user-confirmed 2026-11-28): mutually exclusive tag groups; no tag semantics (all tags equal, the system never interprets them); fresh start with the v1 store archived aside; free-form tags; status is just an exclusive group; case-insensitive tags; no maintainer gating anywhere; no run namespace.
+Store module: `src/pi-nest/src/forum-store.mjs`. Board root:
+`resolveForumDir()` → the XDG data home's forum dir (`layoutPaths().forumDir`
+— `<XDG_DATA_HOME>/pi-agent-studio/forum/`, default
+`~/.local/share/pi-agent-studio/forum/`; the layout creates it on boot, so
+every real boot has a store). Unconfigured store → degraded, no store. Design decisions D1–D8 (user-confirmed 2026-11-28): mutually exclusive tag groups; no tag semantics (all tags equal, the system never interprets them); fresh start with the v1 store archived aside; free-form tags; status is just an exclusive group; case-insensitive tags; no maintainer gating anywhere; no run namespace.
 
 ## Store layout
 

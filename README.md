@@ -28,26 +28,49 @@ APP: Chat
 
 ## Running
 
-Two processes, both served from `/workspace/sf`:
+One stack, run through the CLI (never by hand):
 
 ```bash
-npm run server   # backend (HTTP+SSE + agents in one process): → 127.0.0.1:7494
-npm run dev      # frontend: vite → 0.0.0.0:17000 (proxies /api → 7494)
+node bin/pi-agent-studio.mjs up      # backend (loopback, default 7494) + web (vite, settings webPort, default 17000)
 ```
 
-Open http://localhost:17000. Backend config resolves argv > env > default —
-the CLI wires services via argv (`--port`, `--sessions`, `--cwd`, `--db`, …) and injects
-one env var, `PI_STUDIO_DIR` (the instance's layout root). For manual/container
-starts, env works directly: `PI_STUDIO_DIR` (the one product env var — the
-state root, default `~/.pi-agent-studio/`; every state path derives from it),
-`PI_STUDIO_PORT` (7494), `PI_SDK_DIR` (test seam; default resolves the pinned dep
-`@earendil-works/pi-coding-agent` from this checkout's `node_modules` — no
-global pi install), `PI_STUDIO_DRAIN_MS` (grace period for in-flight prompts
-on SIGTERM, default 45000), `PI_STUDIO_SPILL_PATH` (override for where queued
-prompts are spilled across a graceful restart; default derives from the layout
-root). On SIGTERM the backend drains running prompts
-(aborting at the deadline), spills queued prompts to disk and exits 0; on
-boot a leftover spill file is consumed and the queued prompts resume.
+Open http://localhost:17000. Volatile state lives at the XDG homes
+(`$XDG_CONFIG_HOME/pi-agent-studio`: settings + the SDK agent profile;
+`$XDG_DATA_HOME/pi-agent-studio`: sessions, journal, forum store;
+`$XDG_STATE_HOME/pi-agent-studio`: logs, audit, pidfiles;
+`$XDG_CACHE_HOME/pi-agent-studio`: ephemera). The code base is the
+configured app dir — `PI_STUDIO_APP_DIR` env > settings `appDir` >
+`~/.pi-agent-studio/app` — holding this repo plus the StudioFramework
+sibling (the `@sf` alias); vite consumes the framework from source, so edits
+to either repo hot-reload in the same server.
+
+Services are wired via argv only (`--port`, `--sessions`, `--cwd`, `--db`,
+`--spill`, `--states`) — nothing is injected into their environ. Env
+remains the manual/container channel for the service-side knobs:
+`PI_STUDIO_PORT` / `PI_STUDIO_HOST` (backend bind), `PI_STUDIO_WEB_PORT` /
+`PI_STUDIO_WEB_HOST` (web bind), `PI_STUDIO_DRAIN_MS` (SIGTERM drain
+deadline, default 45000), `PI_STUDIO_SERVE_DIST` (force static serving on
+`=1` / off `=0`; default auto-detects a built `dist/`), `PI_SDK_DIR` (test
+seam — default resolves the pinned dep `@earendil-works/pi-coding-agent`
+from this checkout's `node_modules`; no global pi install). On SIGTERM the
+backend drains running prompts (aborting at the deadline), spills queued
+prompts to the journal and exits 0; on boot the journal restores them
+identically after graceful and SIGKILL restarts.
+
+Two serve modes — `PI_STUDIO_SERVE` env > settings `serve` > `source`:
+
+- **source** (default): the two-service stack above — vite serves the
+  frontend from source on the web port and proxies `/api` to the backend.
+- **dist**: backend-only — the backend binds `0.0.0.0` on the web port with
+  `PI_STUDIO_SERVE_DIST=1` and serves the built `dist/` (`npm run build`);
+  no vite service exists (`status/restart/down web` refuse naming the mode).
+  The deployment image bakes the pair and runs this mode
+  (`dockerfiles/pas/`).
+
+The deployment daemon — `pi-agent-studio daemon` — is the container
+entrypoint (compose contract in `dockerfiles/pas/`); agents restart services
+through the same CLI (`restart backend` keeps the drain covenant,
+`restart web` covers frontend changes).
 
 TUI lock lifecycle (polled every 3s): TUI running → its session is locked;
 TUI exits → lock released; a (new) TUI starts → lock re-engages on that

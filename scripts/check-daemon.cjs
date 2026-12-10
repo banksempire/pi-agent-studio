@@ -377,6 +377,7 @@ async function main() {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     daemon2.errText = '';
+    daemon2.stdout.on('data', (d) => (daemon2.errText += d));
     daemon2.stderr.on('data', (d) => (daemon2.errText += d));
     procs.push(daemon2);
     const bootstrap = await waitFor(() => {

@@ -17,14 +17,17 @@ root is `PI_STUDIO_APP_DIR`.
     the cockpit image and the family the `sf-dev-*` sandbox images build on;
   - `deploy` (default target): bakes the pair — `npm ci` per lockfile for
     StudioFramework and pi-agent-studio, sources copied, `npm run build` — with
-    `PI_STUDIO_APP_DIR=/app`, `EXPOSE 17000` and
+    `PI_STUDIO_APP_DIR=/app`, `PI_STUDIO_SERVE=dist` (the backend-only serve
+    mode: the backend serves the built `dist/` on the web port, no vite),
+    `EXPOSE 17000` and
     `CMD ["node", "bin/pi-agent-studio.mjs", "daemon"]`.
 - `cockpit.compose.yml` — the cockpit flavor: dev-stage image, the workspace
   bind mount (`PI_STUDIO_APP_DIR=/workspace/sf`), the docker socket +
   `DOCKER_GID` (the `env` tool's sandboxes), `STUDIO_BOX=cockpit`.
 - `deploy.compose.yml` — the deploy flavor: deploy-stage image built from the
   pair (build context = the pi-agent-studio checkout, `sf` additional context =
-  the sibling StudioFramework checkout), no workspace/socket mounts.
+  the sibling StudioFramework checkout), no workspace/socket mounts,
+  `PI_STUDIO_SERVE: dist` in the environment.
 
 ## Build
 
@@ -62,11 +65,16 @@ docker compose -f dockerfiles/pas/deploy.compose.yml up -d
 ```
 
 Both flavors share the contract: `init: true`, `restart: unless-stopped`,
-`mem_limit: 8g`, ports `17000:17000`, healthcheck
-`curl -sf http://127.0.0.1:17000/api/health` (60s start period) — it goes red
-when the stack leaves the web port unhealthy, including the daemon's gave-up
-state. The `daemon` subcommand ships with the pas-v2 CLI (PAEP-0009); the
-compose contract is frozen ahead of it.
+`mem_limit: 8g`, `stop_grace_period: 90s` (the daemon's graceful drain needs
+up to ~70s; docker's 10s default would degrade SIGTERM to SIGKILL), ports
+`17000:17000`, healthcheck `curl -sf http://127.0.0.1:17000/api/health`
+(60s start period) — it goes red when the stack leaves the web port
+unhealthy, including the daemon's gave-up state. Serve mode resolves
+`PI_STUDIO_SERVE` env > settings `serve` > `source`: the cockpit runs
+`source` (vite serves the mounted workspace), the deploy flavor runs `dist`
+(the backend serves the baked `dist/` on the web port; no vite service
+exists — `status/restart/down web` refuse naming the mode). The `daemon`
+subcommand is the compose entrypoint for both flavors (PAEP-0009).
 
 ## State volumes
 
@@ -112,8 +120,11 @@ on first use. Deploy volumes carry the `pas-deploy-` prefix.
    `auth.json` (API keys), sessions and the forum store along. Skip the step
    when starting from empty state.
 4. `docker compose -f dockerfiles/pas/cockpit.compose.yml up -d` — the
-   healthcheck turns green once the daemon has the stack up (first boot may
-   run `npm ci` when `node_modules` is missing, inside the 60s start period).
+   healthcheck turns green once the daemon has the stack up. First boot may
+   run `npm ci` when `node_modules` is missing; that takes minutes, so the
+   healthcheck goes red past the 60s start period and self-heals when the
+   daemon finishes — red-then-green on first boot is expected, not a
+   failure.
 5. Hot restarts from inside the container:
    `docker exec pas node bin/pi-agent-studio.mjs restart backend|web` — the
    drain-restart covenant, detached finisher included; the requesting agent

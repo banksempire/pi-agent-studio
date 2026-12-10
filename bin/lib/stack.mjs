@@ -5,15 +5,21 @@ import net from 'node:net';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { CliError } from './cli-error.mjs';
 import {
   appendAudit,
   BACKEND_WATCH_PATHS,
+  backendPortFor,
   clearDaemonStatus,
   deployment,
   logPath,
   pidfilePath,
   SERVICE_NAMES,
+  serviceNamesFor,
 } from './deployment.mjs';
+
+export { CliError };
+
 import {
   alive,
   clearPidfile,
@@ -31,11 +37,8 @@ const DRAIN_MS_DEFAULT = 45_000;
 const drainGrace = () => Number(process.env.PI_STUDIO_DRAIN_MS ?? DRAIN_MS_DEFAULT) + 20_000;
 const GRACE = { web: 5000, backend: drainGrace() };
 
-export class CliError extends Error {
-  constructor(message, exitCode = 1) {
-    super(message);
-    this.exitCode = exitCode;
-  }
+function noWebService() {
+  return "serve mode 'dist' has no web service — the backend serves the built dist on the web port (PI_STUDIO_SERVE env / settings serve)";
 }
 
 export async function pingBackend(port, timeoutMs = 2000) {
@@ -186,7 +189,7 @@ export function backendLivePid() {
 async function tryAdopt(out, dep, service) {
   const rec = readPidfile(pidfilePath(service));
   if (!rec?.pid || !alive(rec.pid)) return null;
-  const fallback = service === 'backend' ? dep.backendPort : dep.webPort;
+  const fallback = service === 'backend' ? backendPortFor(dep) : dep.webPort;
   const port = pidPort(rec, fallback);
   await waitUntil(async () => (await serviceHealth(service, port)).ok, 15000, service, rec.pid);
   out.event({
@@ -205,9 +208,14 @@ async function ensureBackend(out, dep, { ports, spawned }) {
     ports.backend = adopted.port;
     return;
   }
-  if (await portHeld(dep.backendPort, '127.0.0.1')) {
+  const dist = dep.serve === 'dist';
+  const bindPort = backendPortFor(dep);
+  const bindHost = dist ? '0.0.0.0' : '127.0.0.1';
+  if (await portHeld(bindPort, bindHost)) {
     throw new CliError(
-      `backend port ${dep.backendPort} is held by a foreign process — refusing to start (settings backendPort / PI_STUDIO_PORT / --port backend=<port>)`,
+      dist
+        ? `web port ${bindPort} is held by a foreign process — refusing to start (settings webPort / PI_STUDIO_WEB_PORT / --port web=<port>)`
+        : `backend port ${dep.backendPort} is held by a foreign process — refusing to start (settings backendPort / PI_STUDIO_PORT / --port backend=<port>)`,
       4,
     );
   }
@@ -215,9 +223,9 @@ async function ensureBackend(out, dep, { ports, spawned }) {
     '--heapsnapshot-near-heap-limit=2',
     'src/pi-studio/server/index.mjs',
     '--port',
-    String(dep.backendPort),
+    String(bindPort),
     '--host',
-    '127.0.0.1',
+    bindHost,
     '--sessions',
     dep.sessionsDir,
     '--db',
@@ -230,27 +238,27 @@ async function ensureBackend(out, dep, { ports, spawned }) {
     cmd: 'node',
     args,
     cwd: dep.repoRoot,
-    env: {},
+    env: dist ? { PI_STUDIO_SERVE_DIST: '1' } : {},
     logFile: logPath('backend'),
     pidfile: pidfilePath('backend'),
-    record: { service: 'backend', port: dep.backendPort, sessionsDir: dep.sessionsDir },
+    record: { service: 'backend', port: bindPort, serve: dep.serve, sessionsDir: dep.sessionsDir },
   });
   spawned.push(pid);
   out.event({
     event: 'starting',
     service: 'backend',
     pid,
-    port: dep.backendPort,
-    message: `${paint('cyan', 'backend')}  starting pid ${pid} :${dep.backendPort}`,
+    port: bindPort,
+    message: `${paint('cyan', 'backend')}  starting pid ${pid} :${bindPort}${dist ? ' (serves dist)' : ''}`,
   });
-  await waitUntil(async () => (await serviceHealth('backend', dep.backendPort)).ok, 15000, 'backend', pid);
-  ports.backend = dep.backendPort;
+  await waitUntil(async () => (await serviceHealth('backend', bindPort)).ok, 15000, 'backend', pid);
+  ports.backend = bindPort;
   out.event({
     event: 'up',
     service: 'backend',
     pid,
-    port: dep.backendPort,
-    message: `${paint('cyan', 'backend')}  ${okSym} /api/health ok :${dep.backendPort}`,
+    port: bindPort,
+    message: `${paint('cyan', 'backend')}  ${okSym} /api/health ok :${bindPort}`,
   });
 }
 
@@ -355,6 +363,9 @@ export async function upLocked(out, dep, opts = {}) {
   if (opts.service && !SERVICE_NAMES.includes(opts.service)) {
     throw new CliError(`unknown service '${opts.service}' (backend | web)`, 2);
   }
+  if (dep.serve === 'dist' && opts.service === 'web') {
+    throw new CliError(noWebService(), 2);
+  }
   const repo = dep.repoRoot;
   if (!fs.existsSync(path.join(repo, 'package.json'))) {
     throw new CliError(
@@ -380,7 +391,7 @@ export async function upLocked(out, dep, opts = {}) {
     if (!only || only === 'backend') {
       await ensureBackend(out, dep, { ports, spawned });
     }
-    if (!only || only === 'web') {
+    if (dep.serve !== 'dist' && (!only || only === 'web')) {
       await ensureWeb(out, dep, { ports, spawned, opts });
     }
   } catch (e) {
@@ -393,7 +404,7 @@ export async function upLocked(out, dep, opts = {}) {
       });
       await terminate(pid, 1500);
     }
-    for (const svc of SERVICE_NAMES) clearPidfileIfDead(svc);
+    for (const svc of serviceNamesFor(dep)) clearPidfileIfDead(svc);
     throw e;
   }
   out.event({ event: 'done', ports });
@@ -403,7 +414,7 @@ export async function guardBackend(out, { yes = false, action = 'restart' } = {}
   const live = backendLivePid();
   if (!live) return;
   const dep = deployment();
-  const port = pidPort(live, dep.backendPort);
+  const port = pidPort(live, backendPortFor(dep));
   const states = await listStatesSafe(port);
   const busy = (states ?? []).filter((s) => s.status === 'running' || s.queueDepth > 0);
   if (action === 'restart') {
@@ -479,13 +490,18 @@ export async function cmdDown(out, opts = {}) {
     throw new CliError(`unknown service '${opts.service}' (backend | web)`, 2);
   }
   const dep = deployment(opts);
-  return withLock(dep.stateDir, async () => downLocked(out, opts));
+  if (dep.serve === 'dist' && opts.service === 'web') {
+    throw new CliError(noWebService(), 2);
+  }
+  return withLock(dep.stateDir, async () => downLocked(out, dep, opts));
 }
 
-async function downLocked(out, opts = {}) {
+async function downLocked(out, dep, opts = {}) {
   const explicit = opts.service ?? null;
   let targets;
-  if (explicit === 'backend') {
+  if (dep.serve === 'dist') {
+    targets = ['backend'];
+  } else if (explicit === 'backend') {
     targets = opts.cascade === false ? ['backend'] : ['web', 'backend'];
   } else if (explicit) {
     targets = [explicit];
@@ -523,7 +539,7 @@ export async function cmdFinishRestart({ oldPid = 0, deadlineMs = 0 } = {}) {
     const live = backendLivePid();
     if (oldPid > 0 && live) return;
     if (live?.port != null) {
-      const port = pidPort(live, dep.backendPort);
+      const port = pidPort(live, backendPortFor(dep));
       const health = await serviceHealth('backend', port);
       if (health.ok && !health.json?.draining) return;
       if (health.json?.draining) {
@@ -557,18 +573,21 @@ export async function cmdRestart(out, opts = {}) {
   if (!SERVICE_NAMES.includes(service)) {
     throw new CliError(`unknown service '${service}' (backend | web)`, 2);
   }
+  const dep = deployment(opts);
+  if (dep.serve === 'dist' && service === 'web') {
+    throw new CliError(noWebService(), 2);
+  }
   if (service !== 'backend') {
     await cmdDown(out, { service, force: opts.force, cascade: false, yes: true });
     await cmdUp(out, opts);
     return;
   }
-  const dep = deployment(opts);
   GRACE.backend = drainGrace();
   await guardBackend(out, { yes: opts.yes, action: 'restart' });
   const oldPid = backendLivePid()?.pid ?? 0;
   spawnRestartFinisher(oldPid, GRACE.backend);
   await withLock(dep.stateDir, async () => {
-    await downLocked(out, { service, force: opts.force, cascade: false, yes: true });
+    await downLocked(out, dep, { service, force: opts.force, cascade: false, yes: true });
     await upLocked(out, dep, opts);
   });
 }
@@ -580,6 +599,9 @@ export async function cmdKill(out, opts = {}) {
     throw new CliError(`unknown service '${service}' (backend | web)`, 2);
   }
   const dep = deployment(opts);
+  if (dep.serve === 'dist' && service === 'web') {
+    throw new CliError(noWebService(), 2);
+  }
   return withLock(dep.stateDir, async () => {
     if (service === 'backend') {
       await guardBackend(out, { yes: opts.yes, action: 'kill' });
@@ -593,8 +615,11 @@ export async function cmdStatus(out, opts = {}) {
     throw new CliError(`unknown service '${opts.service}' (backend | web)`, 2);
   }
   const dep = deployment(opts);
+  if (dep.serve === 'dist' && opts.service === 'web') {
+    throw new CliError(noWebService(), 2);
+  }
   const services = {};
-  for (const service of SERVICE_NAMES) {
+  for (const service of serviceNamesFor(dep)) {
     if (opts.service && service !== opts.service) continue;
     const rec = readPidfile(pidfilePath(service));
     const pid = rec?.pid && alive(rec.pid) ? rec.pid : null;
@@ -627,17 +652,21 @@ export async function cmdStatus(out, opts = {}) {
     services[service] = { state, pid, port, detail };
   }
   if (out.json) {
-    out.raw(`${JSON.stringify({ services })}\n`);
+    out.raw(`${JSON.stringify({ serve: dep.serve, services })}\n`);
     return;
   }
   out.line(paint('gray', dep.repoRoot));
-  const rows = SERVICE_NAMES.filter((s) => services[s]).map((s) => [
-    s,
-    services[s].pid ? String(services[s].pid) : '—',
-    services[s].state,
-    services[s].port ? `:${services[s].port}` : '—',
-    services[s].detail,
-  ]);
+  if (dep.serve === 'dist')
+    out.line(paint('gray', `serve mode: dist — the backend serves the web port :${dep.webPort}`));
+  const rows = serviceNamesFor(dep)
+    .filter((s) => services[s])
+    .map((s) => [
+      s,
+      services[s].pid ? String(services[s].pid) : '—',
+      services[s].state,
+      services[s].port ? `:${services[s].port}` : '—',
+      services[s].detail,
+    ]);
   printTable(['SERVICE', 'PID', 'STATE', 'PORT', 'DETAIL'], rows);
 }
 
@@ -646,7 +675,7 @@ export async function cmdAgents(out) {
   if (!live?.port) {
     throw new CliError('backend is not running — start the stack first: pi-agent-studio up', 1);
   }
-  const port = pidPort(live, deployment().backendPort);
+  const port = pidPort(live, backendPortFor(deployment()));
   const states = await listStatesSafe(port);
   if (states == null) throw new CliError(`backend unreachable on :${port}`, 1);
   if (out.json) {
@@ -673,7 +702,7 @@ export async function cmdAbort(out, agentId) {
   if (!live?.port) {
     throw new CliError('backend is not running — start the stack first: pi-agent-studio up', 1);
   }
-  const port = pidPort(live, deployment().backendPort);
+  const port = pidPort(live, backendPortFor(deployment()));
   const r = await postJson(port, '/api/abort', { file: agentId });
   if (r.status !== 200) throw new CliError(`abort failed (${r.status})`, 1);
   out.line(`${okSym} abort sent: ${agentId}`);
@@ -683,7 +712,11 @@ export async function cmdLogs(out, opts = {}) {
   if (opts.service && !SERVICE_NAMES.includes(opts.service)) {
     throw new CliError(`unknown service '${opts.service}' (backend | web)`, 2);
   }
-  const services = opts.service ? [opts.service] : SERVICE_NAMES;
+  const dep = deployment(opts);
+  if (dep.serve === 'dist' && opts.service === 'web') {
+    throw new CliError(noWebService(), 2);
+  }
+  const services = opts.service ? [opts.service] : serviceNamesFor(dep);
   const files = services.map((s) => ({ service: s, file: logPath(s) }));
   const n = opts.lines ?? 40;
   for (const f of files) {

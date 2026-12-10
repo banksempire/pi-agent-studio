@@ -726,15 +726,15 @@ async function main() {
 
     const dirs = {
       agent: path.join(ROOT_A, 'config', 'pi-agent-studio', 'agent'),
-      instances: path.join(ROOT_A, 'config', 'pi-agent-studio', 'instances'),
       sessions: path.join(ROOT_A, 'data', 'pi-agent-studio', 'sessions'),
       forum: path.join(ROOT_A, 'data', 'pi-agent-studio', 'forum'),
       state: path.join(ROOT_A, 'state', 'pi-agent-studio'),
       cache: path.join(ROOT_A, 'cache', 'pi-agent-studio'),
     };
     report(
-      'layout: ensureLayout creates config/agent, config/instances, data/sessions, data/forum, state home, cache home under the temp roots',
-      Object.values(dirs).every((d) => fs.existsSync(d) && fs.statSync(d).isDirectory()),
+      'layout: ensureLayout creates config/agent, data/sessions, data/forum, state home, cache home under the temp roots — and no instances dir (the registry is dead machinery)',
+      Object.values(dirs).every((d) => fs.existsSync(d) && fs.statSync(d).isDirectory()) &&
+        !fs.existsSync(path.join(ROOT_A, 'config', 'pi-agent-studio', 'instances')),
       JSON.stringify(Object.fromEntries(Object.entries(dirs).map(([k, d]) => [k, fs.existsSync(d)]))),
     );
 

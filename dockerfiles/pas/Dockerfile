@@ -82,6 +82,7 @@ COPY --chown=linuxbrew:linuxbrew bin ./pi-agent-studio/bin
 RUN cd pi-agent-studio && npm run build
 
 ENV PI_STUDIO_APP_DIR=/app
+ENV PI_STUDIO_SERVE=dist
 
 EXPOSE 17000
 

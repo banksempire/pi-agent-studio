@@ -9,6 +9,7 @@ services:
     init: true
     restart: unless-stopped
     mem_limit: 8g
+    stop_grace_period: 90s
     working_dir: /workspace/sf/pi-agent-studio
     command:
       - node

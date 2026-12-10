@@ -11,8 +11,19 @@ const PROFILE_DIRS = ['bin', 'tools', 'prompts', 'themes'];
 const LEGACY_MARKER = '.migrated-xdg';
 const JOURNAL_NAME = 'studio.db';
 const JOURNAL_SATELLITES = ['wal', 'shm'];
-const LEGACY_CONFIG_DIRS = ['agent', 'instances'];
+const LEGACY_CONFIG_DIRS = ['agent'];
 const LEGACY_CONFIG_FILES = ['settings.json'];
+const REGISTRY_SKIP_REASON = 'instance registry is dead machinery (PAEP-0009) — not migrated';
+
+function skipDirEntries(out, dir, relBase, reason) {
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return;
+  for (const name of fs.readdirSync(dir).sort()) {
+    const srcPath = path.join(dir, name);
+    const st = fs.lstatSync(srcPath, { throwIfNoEntry: false });
+    if (!st?.isFile()) continue;
+    out.push({ action: 'skip', srcPath, dstPath: null, rel: `${relBase}/${name}`, reason });
+  }
+}
 const LEGACY_FLAT_DATA = [
   'studio.db',
   'studio-session-states.json',
@@ -391,6 +402,7 @@ function planLayoutMigration({ root, registryDir, ambientAudit, layout }) {
       walkEntries(srcPath, path.join(layout.configDir, name), `config/${name}`, entries, journalPath);
     }
   }
+  skipDirEntries(entries, path.join(root, 'config', 'instances'), 'config/instances', REGISTRY_SKIP_REASON);
   for (const name of LEGACY_CONFIG_FILES) {
     const srcPath = path.join(root, 'config', name);
     if (fs.existsSync(srcPath)) {
@@ -404,7 +416,7 @@ function planLayoutMigration({ root, registryDir, ambientAudit, layout }) {
     walkEntries(path.join(root, 'cache'), layout.cacheDir, 'cache', entries, journalPath);
   }
   if (registryDir) {
-    walkEntries(registryDir, layout.instancesDir, 'instances', entries, journalPath);
+    skipDirEntries(entries, registryDir, 'instances', REGISTRY_SKIP_REASON);
   }
   if (ambientAudit && fs.existsSync(ambientAudit)) {
     entries.push(fileEntry(ambientAudit, layout.auditLogPath, 'audit.log', journalPath));

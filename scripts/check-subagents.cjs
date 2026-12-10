@@ -1,6 +1,6 @@
 // check:subagents — workflow runner contract: model/thinking resolution (session
 // inheritance, provider-qualified overrides), seconds timeouts (unbounded default), provider-error
-// surfacing, teardown sweep, feed, governor lanes, gc, http surface.
+// surfacing, timed-out child cleanup semantics, feed, governor lanes, gc, http surface.
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -2472,24 +2472,25 @@ async function managerTests() {
       `${JSON.stringify({ pid: orphanPid, pgid: sh.pid, service: 'backend', instance: 'tk', cwd: TMP })}\n`,
     );
     appendChildRule({ match: 'hang tight', behavior: 'hang' });
-    const wfSweep = await manager.runWorkflow(parentId, {
+    const wfTimeout = await manager.runWorkflow(parentId, {
       name: 'quickkill2',
       nodes: [
         { id: 'a', prompt: 'hang tight with orphan', model: 'stub/stub-pro', thinking: 'off', timeout: 0.3 },
       ],
     });
     report(
-      'timeout kill sweeps orphaned services under the run cwd',
-      !wfSweep.ok && wfSweep.error.includes('teardown killed 1 orphaned service process(es)'),
-      wfSweep.error,
+      'a timed-out child fails with the bare timeout error (no service sweep — orphan cleanup is doctor/daemon territory)',
+      !wfTimeout.ok && wfTimeout.error.includes('timed out') && !wfTimeout.error.includes('teardown'),
+      wfTimeout.error,
     );
-    report('orphan pidfile cleaned by the sweep', !fs.existsSync(orphanPidFile));
-    const { isProcessAlive: zombieAware } = await import(pathToFileURL(path.join(NEST, 'teardown.mjs')).href);
     report(
-      'orphan service is dead after the sweep',
-      !zombieAware(orphanPid),
-      `pid ${orphanPid} alive=${zombieAware(orphanPid)}`,
+      'a legacy-shape pidfile under the run cwd is left untouched by the timeout path',
+      fs.existsSync(orphanPidFile),
+      orphanPidFile,
     );
+    try {
+      process.kill(orphanPid, 'SIGKILL');
+    } catch {}
   }
 
   console.log('abort signal wiring');
@@ -2843,68 +2844,6 @@ async function managerTests() {
     delete process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS;
   }
   manager.gc({ session: parentId });
-
-  console.log('orphan service teardown sweep');
-  const { sweepRunServices, isProcessAlive } = await import(
-    pathToFileURL(path.join(NEST, 'teardown.mjs')).href
-  );
-  const spawnOrphan = (cwd) =>
-    new Promise((resolve) => {
-      const sh = spawn('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], {
-        cwd,
-        detached: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-      let out = '';
-      sh.stdout.on('data', (c) => (out += c));
-      sh.on('close', () => resolve({ pid: Number(out.trim()), pgid: sh.pid }));
-    });
-  const svcRoot = path.join(TMP, 'svc-root');
-  const pidsDir = path.join(svcRoot, '.studio', 'state', 'instances', 'inst', 'pids');
-  fs.mkdirSync(pidsDir, { recursive: true });
-  const orphan = await spawnOrphan(svcRoot);
-  await delay(150);
-  const orphanPidFile = path.join(pidsDir, 'backend.json');
-  fs.writeFileSync(
-    orphanPidFile,
-    `${JSON.stringify({ pid: orphan.pid, pgid: orphan.pgid, service: 'backend', instance: 'inst', cwd: svcRoot })}\n`,
-  );
-  const foreignPidFile = path.join(pidsDir, 'foreign.json');
-  fs.writeFileSync(
-    foreignPidFile,
-    `${JSON.stringify({ pid: process.pid, pgid: process.pid, service: 'web', instance: 'inst', cwd: PRODUCT_ROOT })}\n`,
-  );
-  const sweep = await sweepRunServices(svcRoot);
-  report(
-    'sweep kills the orphaned service and cleans its pidfile',
-    sweep.killed.length === 1 && sweep.killed[0].pid === orphan.pid && !fs.existsSync(orphanPidFile),
-    JSON.stringify(sweep.killed),
-  );
-  await delay(100);
-  report('orphan process is dead', !isProcessAlive(orphan.pid), `pid ${orphan.pid}`);
-  report(
-    'sweep spares the foreign-cwd process and keeps its pidfile',
-    sweep.skipped.some((s) => s.pid === process.pid) && fs.existsSync(foreignPidFile),
-    JSON.stringify(sweep.skipped),
-  );
-  const orphan2 = await spawnOrphan(svcRoot);
-  await delay(150);
-  fs.writeFileSync(
-    orphanPidFile,
-    `${JSON.stringify({ pid: orphan2.pid, pgid: orphan2.pid, service: 'backend', instance: 'inst', cwd: svcRoot })}\n`,
-  );
-  const guarded = await sweepRunServices(svcRoot, { sharedRoot: svcRoot });
-  report(
-    'sweep never touches the shared workspace root instances',
-    guarded.killed.length === 0 && fs.existsSync(orphanPidFile),
-    JSON.stringify(guarded.killed),
-  );
-  const sweep2 = await sweepRunServices(svcRoot);
-  report('guard lifted: sweep kills the remaining orphan', sweep2.killed.length === 1);
-  report(
-    'sweep on a root without pidfiles is a no-op',
-    (await sweepRunServices(path.join(TMP, 'nothing-here'))).killed.length === 0,
-  );
 
   console.log('report files (workflow reports on disk)');
   const { createForumStore } = await import(pathToFileURL(path.join(NEST, 'forum-store.mjs')).href);

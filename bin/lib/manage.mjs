@@ -2,12 +2,14 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  backendPortFor,
   deployment,
   PRODUCT_ROOT,
   pidfilePath,
   QS_ROOT,
   SERVICE_NAMES,
   SF_ROOT,
+  serviceNamesFor,
   workspaceHooksDir,
 } from './deployment.mjs';
 import { alive, clearPidfile, readPidfile } from './proc.mjs';
@@ -108,22 +110,37 @@ export async function cmdDoctor(out, opts = {}) {
       }
     }
   }
-  for (const service of SERVICE_NAMES) {
+  const backendRec = readPidfile(pidfilePath('backend'));
+  for (const service of serviceNamesFor(dep)) {
     const rec = readPidfile(pidfilePath(service));
     if (!rec?.pid) continue;
     if (!alive(rec.pid)) push('pidfile', service, 'warn', `stale (pid ${rec.pid} dead)`);
   }
-  const webRec = readPidfile(pidfilePath('web'));
-  if (webRec?.pid && alive(webRec.pid)) {
-    push('web port', 'owned', 'ok', `:${dep.webPort} held by our web (pid ${webRec.pid})`);
-  } else if (await portHeld(dep.webPort, dep.host === '0.0.0.0' ? '0.0.0.0' : dep.host)) {
-    push('web port', 'foreign holder', 'err', `:${dep.webPort} held by a foreign process`);
+  if (dep.serve === 'dist') {
+    if (backendRec?.pid && alive(backendRec.pid)) {
+      push(
+        'web port',
+        'owned',
+        'ok',
+        `:${dep.webPort} held by the backend (dist mode, pid ${backendRec.pid})`,
+      );
+    } else if (await portHeld(dep.webPort, dep.host === '0.0.0.0' ? '0.0.0.0' : dep.host)) {
+      push('web port', 'foreign holder', 'err', `:${dep.webPort} held by a foreign process`);
+    } else {
+      push('web port', 'free', 'ok', `:${dep.webPort}`);
+    }
   } else {
-    push('web port', 'free', 'ok', `:${dep.webPort}`);
+    const webRec = readPidfile(pidfilePath('web'));
+    if (webRec?.pid && alive(webRec.pid)) {
+      push('web port', 'owned', 'ok', `:${dep.webPort} held by our web (pid ${webRec.pid})`);
+    } else if (await portHeld(dep.webPort, dep.host === '0.0.0.0' ? '0.0.0.0' : dep.host)) {
+      push('web port', 'foreign holder', 'err', `:${dep.webPort} held by a foreign process`);
+    } else {
+      push('web port', 'free', 'ok', `:${dep.webPort}`);
+    }
   }
-  const backendRec = readPidfile(pidfilePath('backend'));
   if (backendRec?.pid && alive(backendRec.pid)) {
-    const port = Number(backendRec.port ?? dep.backendPort);
+    const port = Number(backendRec.port ?? backendPortFor(dep));
     const ping = await pingBackend(port);
     push('backend', 'ping', ping.ok ? 'ok' : 'err', ping.ok ? '' : `unreachable on :${port}`);
     if (ping.ok) {

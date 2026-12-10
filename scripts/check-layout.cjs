@@ -61,7 +61,7 @@ function probeLayout(env) {
     env: { PATH: process.env.PATH, ...env },
   });
   if (res.status !== 0) throw new Error(`layout probe failed: ${res.stderr}`);
-  return JSON.parse((res.stdout ?? '').trim().split('\n').pop());
+  return { ...JSON.parse((res.stdout ?? '').trim().split('\n').pop()), stderr: res.stderr ?? '' };
 }
 
 function probeProfileEnv(env) {
@@ -98,6 +98,15 @@ function pathToFileUrl(p) {
 
 function runCli(args, homesRoot) {
   const res = spawnSync(process.execPath, [CLI, 'migrate-layout', ...args], {
+    encoding: 'utf8',
+    cwd: RUN_ROOT,
+    env: { ...process.env, ...xdgIsolationEnv(homesRoot), NO_COLOR: '1' },
+  });
+  return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+}
+
+function cliProbe(args, homesRoot) {
+  const res = spawnSync(process.execPath, [CLI, ...args], {
     encoding: 'utf8',
     cwd: RUN_ROOT,
     env: { ...process.env, ...xdgIsolationEnv(homesRoot), NO_COLOR: '1' },
@@ -210,9 +219,9 @@ function resolverTests({ report }) {
     `configDir=${defaults.configDir}`,
   );
   report(
-    'defaults: map keys derive from their homes (agent under config, sessions/journal/session-states/forum under data, audit under state)',
+    'defaults: map keys derive from their homes (agent under config, sessions/journal/session-states/forum under data, audit under state) and the instances registry is gone',
     defaults.agentDir === path.join(defaults.configDir, 'agent') &&
-      defaults.instancesDir === path.join(defaults.configDir, 'instances') &&
+      defaults.instancesDir === undefined &&
       defaults.sessionsDir === path.join(defaults.dataDir, 'sessions') &&
       defaults.dbPath === path.join(defaults.dataDir, 'studio.db') &&
       defaults.spillPath === path.join(defaults.dataDir, 'backend-spill.json') &&
@@ -312,19 +321,39 @@ function resolverTests({ report }) {
   });
   const ensureDirs = [
     path.join(layoutRoot, 'config', 'pi-agent-studio', 'agent'),
-    path.join(layoutRoot, 'config', 'pi-agent-studio', 'instances'),
     path.join(layoutRoot, 'data', 'pi-agent-studio', 'sessions'),
     path.join(layoutRoot, 'data', 'pi-agent-studio', 'forum'),
     path.join(layoutRoot, 'state', 'pi-agent-studio'),
     path.join(layoutRoot, 'cache', 'pi-agent-studio'),
   ];
   report(
-    'ensureLayout: creates the map dirs under the XDG homes and nothing under HOME',
+    'ensureLayout: creates the map dirs under the XDG homes (no instances dir — the registry is dead machinery) and nothing under HOME',
     ensure.status === 0 &&
       ensureDirs.every((d) => fs.existsSync(d) && fs.statSync(d).isDirectory()) &&
+      !fs.existsSync(path.join(layoutRoot, 'config', 'pi-agent-studio', 'instances')) &&
       !fs.existsSync(path.join(home, '.config')) &&
       !fs.existsSync(path.join(home, '.local')),
     `dirs=${JSON.stringify(ensureDirs.map((d) => fs.existsSync(d)))} stderr=${ensure.stderr.slice(0, 80)}`,
+  );
+
+  const malformedBase = path.join(RUN_ROOT, 'xdg-malformed');
+  fs.mkdirSync(path.join(malformedBase, 'pi-agent-studio'), { recursive: true });
+  fs.writeFileSync(path.join(malformedBase, 'pi-agent-studio', 'settings.json'), '{not json');
+  const malformed = probeLayout({ HOME: home, XDG_CONFIG_HOME: malformedBase });
+  report(
+    'server path: a malformed settings.json falls back to the default appDir with one stderr warning',
+    malformed.appDir === path.join(home, '.pi-agent-studio', 'app') &&
+      malformed.stderr.includes('settings.json is malformed'),
+    `appDir=${malformed.appDir} stderr=${(malformed.stderr || '').slice(0, 80)}`,
+  );
+  const malformedCliRoot = path.join(RUN_ROOT, 'cli-malformed');
+  fs.mkdirSync(path.join(malformedCliRoot, 'config', 'pi-agent-studio'), { recursive: true });
+  fs.writeFileSync(path.join(malformedCliRoot, 'config', 'pi-agent-studio', 'settings.json'), '{not json');
+  const malformedCli = cliProbe(['status'], malformedCliRoot);
+  report(
+    'CLI path: a malformed settings.json refuses loudly (exit 2, stderr names the file)',
+    malformedCli.status === 2 && malformedCli.stderr.includes('settings.json is malformed'),
+    `status=${malformedCli.status} stderr=${malformedCli.stderr.slice(0, 120)}`,
   );
 }
 
@@ -399,7 +428,7 @@ function migrateTests({ report }) {
   const stateHome = path.join(homes, 'state', 'pi-agent-studio');
   const cacheHome = path.join(homes, 'cache', 'pi-agent-studio');
   report(
-    'config layer: profile, registry and PAS settings land under the config home byte-identical',
+    'config layer: profile and PAS settings land under the config home byte-identical; the instances registry is skipped as dead machinery',
     sameFile(
       path.join(legacy, 'config', 'agent', 'settings.json'),
       path.join(configHome, 'agent', 'settings.json'),
@@ -408,10 +437,9 @@ function migrateTests({ report }) {
         path.join(legacy, 'config', 'agent', 'prompts', 'review.md'),
         path.join(configHome, 'agent', 'prompts', 'review.md'),
       ) &&
-      sameFile(
-        path.join(legacy, 'config', 'instances', 'main.json'),
-        path.join(configHome, 'instances', 'main.json'),
-      ) &&
+      !fs.existsSync(path.join(configHome, 'instances')) &&
+      run1.stdout.includes('SKIP  config/instances/main.json') &&
+      run1.stdout.includes('dead machinery') &&
       sameFile(path.join(legacy, 'config', 'settings.json'), path.join(configHome, 'settings.json')),
     `agent=${sortedNames(path.join(configHome, 'agent'))}`,
   );
@@ -521,7 +549,7 @@ function migrateTests({ report }) {
   const { stateRoot } = buildDevStateRoot(devRoot);
   const devRun = runCli(['--source', stateRoot, '--yes'], devHomes);
   report(
-    'dev state root: --source <pair>/.studio/state migrates instances/main (journal + stores → data, logs/pids/audit → state) and the sibling config/instances registry → config home',
+    'dev state root: --source <pair>/.studio/state migrates instances/main (journal + stores → data, logs/pids/audit → state) and skips the sibling config/instances registry as dead machinery',
     devRun.status === 0 &&
       sameFile(
         path.join(devRoot, '.studio', 'state', 'instances', 'main', 'studio.db'),
@@ -535,10 +563,9 @@ function migrateTests({ report }) {
         path.join(devRoot, '.studio', 'state', 'instances', 'main', 'logs', 'backend.log'),
         path.join(devHomes, 'state', 'pi-agent-studio', 'logs', 'backend.log'),
       ) &&
-      sameFile(
-        path.join(devRoot, '.studio', 'config', 'instances', 'main.json'),
-        path.join(devHomes, 'config', 'pi-agent-studio', 'instances', 'main.json'),
-      ) &&
+      !fs.existsSync(path.join(devHomes, 'config', 'pi-agent-studio', 'instances')) &&
+      devRun.stdout.includes('SKIP  instances/main.json') &&
+      devRun.stdout.includes('dead machinery') &&
       auditPrefixOk(
         path.join(devRoot, '.studio', 'state', 'audit.log'),
         path.join(devHomes, 'state', 'pi-agent-studio', 'audit.log'),
@@ -551,16 +578,14 @@ function migrateTests({ report }) {
   buildDevStateRoot(devRoot2);
   const pairRun = runCli(['--source', path.join(devRoot2, '.studio'), '--yes'], devHomes2);
   report(
-    'dev pair root: --source <pair>/.studio descends into state/instances/main and lands the same map',
+    'dev pair root: --source <pair>/.studio descends into state/instances/main, lands the same map and skips the registry',
     pairRun.status === 0 &&
       sameFile(
         path.join(devRoot2, '.studio', 'state', 'instances', 'main', 'studio.db'),
         path.join(devHomes2, 'data', 'pi-agent-studio', 'studio.db'),
       ) &&
-      sameFile(
-        path.join(devRoot2, '.studio', 'config', 'instances', 'main.json'),
-        path.join(devHomes2, 'config', 'pi-agent-studio', 'instances', 'main.json'),
-      ),
+      !fs.existsSync(path.join(devHomes2, 'config', 'pi-agent-studio', 'instances')) &&
+      pairRun.stdout.includes('SKIP  instances/main.json'),
     `status=${pairRun.status}`,
   );
 
@@ -588,7 +613,7 @@ async function main() {
       if (XDG_KEYS.includes(key)) delete process.env[key];
     }
     console.log(
-      'check:layout — XDG resolver law (defaults, absolute overrides, relative ignored, appDir precedence), profile env derivation, ensureLayout, PI_STUDIO_DIR retirement, migrate-layout idempotence',
+      'check:layout — XDG resolver law (defaults, absolute overrides, relative ignored, appDir precedence, malformed settings), profile env derivation, ensureLayout, PI_STUDIO_DIR retirement, migrate-layout idempotence (registry skipped as dead machinery)',
     );
     resolverTests({ report });
     deadVarTests({ report });

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appDir, layoutPaths } from '../../src/pi-nest/src/layout.mjs';
+import { CliError } from './cli-error.mjs';
 
 export const PRODUCT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const SF_ROOT = path.join(path.dirname(PRODUCT_ROOT), 'StudioFramework');
@@ -19,12 +20,40 @@ export function workspaceHooksDir() {
 }
 
 export function readSettings() {
+  const file = layoutPaths().settingsPath;
+  let text;
   try {
-    const parsed = JSON.parse(fs.readFileSync(layoutPaths().settingsPath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    text = fs.readFileSync(file, 'utf8');
   } catch {
     return {};
   }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    throw new CliError(
+      `settings.json is malformed — ${file}: ${e?.message ?? e} (fix or delete the file, then re-run)`,
+      2,
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new CliError(
+      `settings.json must be a JSON object — ${file} (fix or delete the file, then re-run)`,
+      2,
+    );
+  }
+  return parsed;
+}
+
+export function resolveServeMode(settings) {
+  const raw = process.env.PI_STUDIO_SERVE ?? settings.serve;
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (value === '') return 'source';
+  if (value === 'source' || value === 'dist') return value;
+  throw new CliError(
+    `unknown serve mode '${value}' (source | dist) — set PI_STUDIO_SERVE env or the settings 'serve' key`,
+    2,
+  );
 }
 
 function portValue(value) {
@@ -63,6 +92,7 @@ export function deployment(opts = {}) {
     backendPort,
     host,
     cwd,
+    serve: resolveServeMode(settings),
     stateDir: layout.stateDir,
     sessionsDir: opts.sessions ? path.resolve(opts.sessions) : layout.sessionsDir,
     dbPath: layout.dbPath,
@@ -72,6 +102,14 @@ export function deployment(opts = {}) {
 
 export function pidfilePath(service) {
   return path.join(layoutPaths().stateDir, 'pids', `${service}.json`);
+}
+
+export function serviceNamesFor(dep) {
+  return dep.serve === 'dist' ? ['backend'] : SERVICE_NAMES;
+}
+
+export function backendPortFor(dep) {
+  return dep.serve === 'dist' ? dep.webPort : dep.backendPort;
 }
 
 export function logPath(service) {

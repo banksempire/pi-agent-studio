@@ -10,12 +10,14 @@ services:
     init: true
     restart: unless-stopped
     mem_limit: 8g
+    stop_grace_period: 90s
     command:
       - node
       - bin/pi-agent-studio.mjs
       - daemon
     environment:
       PI_STUDIO_APP_DIR: /app
+      PI_STUDIO_SERVE: dist
     volumes:
       - pas-deploy-config:/home/linuxbrew/.config/pi-agent-studio
       - pas-deploy-data:/home/linuxbrew/.local/share/pi-agent-studio

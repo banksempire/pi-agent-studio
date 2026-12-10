@@ -1,4 +1,4 @@
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -9,10 +9,12 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  writeSuiteSettings,
   xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
+const BIN = path.join(PRODUCT_ROOT, 'bin', 'pi-agent-studio.mjs');
 const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
 const DIST_DIR = path.join(PRODUCT_ROOT, 'dist');
 const DIST_INDEX = path.join(DIST_DIR, 'index.html');
@@ -233,6 +235,157 @@ function isJsonError(res, status) {
   }
 }
 
+function cliEnv(root, extra = {}) {
+  return {
+    ...process.env,
+    ...xdgIsolationEnv(root),
+    PI_STUDIO_APP_DIR: path.dirname(PRODUCT_ROOT),
+    PI_SDK_DIR: STUB_SDK,
+    STUB_STATE_DIR: path.join(RUN_ROOT, `stub-state-${path.basename(root)}`),
+    ...extra,
+  };
+}
+
+function cliSync(args, root, extra = {}) {
+  const res = spawnSync('node', [BIN, ...args], {
+    cwd: PRODUCT_ROOT,
+    encoding: 'utf8',
+    timeout: 120000,
+    env: cliEnv(root, extra),
+  });
+  return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+}
+
+function pidfileAt(root, service) {
+  const file = path.join(root, 'state', 'pi-agent-studio', 'pids', `${service}.json`);
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+}
+
+async function probeStatus(url) {
+  try {
+    return (await get(url)).status;
+  } catch {
+    return 0;
+  }
+}
+
+async function distModeTests({ report, procs }) {
+  console.log('deployment: dist serve mode via the CLI (backend-only)');
+  const root = path.join(RUN_ROOT, 'dist-deploy');
+  const cfgDir = path.join(root, 'config', 'pi-agent-studio');
+  fs.mkdirSync(cfgDir, { recursive: true });
+  const webPort = await freePort();
+  fs.writeFileSync(
+    path.join(cfgDir, 'settings.json'),
+    `${JSON.stringify({ webPort, serve: 'dist' }, null, 2)}\n`,
+  );
+  const cliLog = '/tmp/staticserve-check-dist-cli.log';
+  const cli = spawnStackProc(spawn, STACK_STAMP, 'node', [BIN, 'up'], {
+    cwd: PRODUCT_ROOT,
+    env: cliEnv(root),
+    stdio: ['ignore', fs.openSync(cliLog, 'w'), fs.openSync(cliLog, 'w')],
+  });
+  procs.push(cli);
+  const cliExit = await new Promise((resolve) => cli.on('exit', resolve));
+  report(
+    'dist mode: pi-agent-studio up exits 0 (settings serve: dist)',
+    cliExit === 0,
+    `exit=${cliExit} log=${cliLog}`,
+  );
+
+  const backendRec = pidfileAt(root, 'backend');
+  report(
+    'dist mode: exactly one pidfile — backend on the web port, no web/vite pidfile',
+    backendRec?.port === webPort && backendRec?.serve === 'dist' && pidfileAt(root, 'web') === null,
+    `backend=${JSON.stringify(backendRec)} web=${pidfileAt(root, 'web')}`,
+  );
+
+  await waitHttp(`http://127.0.0.1:${webPort}/api/health`, 'dist-mode backend');
+  const rootDoc = await get(`http://127.0.0.1:${webPort}/`);
+  report(
+    'dist mode: the backend serves the built index.html on 0.0.0.0 at the settings web port',
+    rootDoc.status === 200 && rootDoc.body.equals(fs.readFileSync(DIST_INDEX)),
+    `status=${rootDoc.status} type=${rootDoc.headers['content-type']}`,
+  );
+  const health = await get(`http://127.0.0.1:${webPort}/api/health`);
+  let healthJson = null;
+  try {
+    healthJson = JSON.parse(health.body.toString('utf8'));
+  } catch {}
+  report(
+    'dist mode: /api/health answers 200 ok:true on the web port',
+    health.status === 200 && healthJson?.ok === true,
+    `status=${health.status}`,
+  );
+  const backendLog = fs.readFileSync(
+    path.join(root, 'state', 'pi-agent-studio', 'logs', 'backend.log'),
+    'utf8',
+  );
+  report(
+    'dist mode: the backend logs static serving enabled (PI_STUDIO_SERVE_DIST env reached it)',
+    backendLog.includes('serving static frontend from'),
+    `log tail=${backendLog.slice(-160)}`,
+  );
+
+  const statusJson = cliSync(['status', '--json'], root);
+  let parsed = null;
+  try {
+    parsed = JSON.parse(statusJson.stdout.trim().split('\n').pop());
+  } catch {}
+  report(
+    'dist mode: status --json reports a single backend service and serve: dist',
+    statusJson.status === 0 &&
+      parsed?.serve === 'dist' &&
+      parsed?.services?.backend?.state === 'up' &&
+      !('web' in (parsed?.services ?? {})),
+    `status=${statusJson.status} out=${statusJson.stdout.slice(0, 120)}`,
+  );
+  for (const args of [
+    ['status', 'web'],
+    ['restart', 'web'],
+    ['down', 'web'],
+    ['logs', 'web'],
+  ]) {
+    const res = cliSync(args, root);
+    report(
+      `dist mode: '${args.join(' ')}' names the mode and exits nonzero`,
+      res.status !== 0 && (res.stderr + res.stdout).includes('dist'),
+      `status=${res.status} err=${res.stderr.slice(0, 100)}`,
+    );
+  }
+
+  const downRes = cliSync(['down', '--yes'], root);
+  await delay(1000);
+  report(
+    'dist mode: down tears the single service down (pidfile gone, port released)',
+    downRes.status === 0 &&
+      pidfileAt(root, 'backend') === null &&
+      (await probeStatus(`http://127.0.0.1:${webPort}/api/health`)) === 0,
+    `status=${downRes.status} err=${downRes.stderr.slice(0, 100)}`,
+  );
+
+  console.log('deployment: source serve mode control via the CLI (vite present)');
+  const srcRoot = path.join(RUN_ROOT, 'src-deploy');
+  const suiteSettings = await writeSuiteSettings(srcRoot, { host: '127.0.0.1' });
+  const srcUp = cliSync(['up'], srcRoot);
+  report(
+    'source mode control: up exits 0 and boots the two-service shape',
+    srcUp.status === 0 && pidfileAt(srcRoot, 'backend') !== null && pidfileAt(srcRoot, 'web') !== null,
+    `status=${srcUp.status} err=${srcUp.stderr.slice(0, 120)}`,
+  );
+  if (pidfileAt(srcRoot, 'web')) {
+    await waitHttp(`http://127.0.0.1:${suiteSettings.webPort}/`, 'source-mode web');
+    const webDoc = await get(`http://127.0.0.1:${suiteSettings.webPort}/`);
+    report(
+      'source mode control: vite serves the web port (frontend present)',
+      webDoc.status === 200,
+      `status=${webDoc.status}`,
+    );
+  }
+  const srcDown = cliSync(['down', '--yes'], srcRoot);
+  report('source mode control: down exits 0', srcDown.status === 0, `status=${srcDown.status}`);
+}
+
 (async () => {
   const { report, isFailed } = makeReporter();
   assertMemoryHeadroom({ label: 'check-staticserve' });
@@ -365,6 +518,8 @@ function isJsonError(res, status) {
     );
     killProc(serveOff);
     await delay(500);
+
+    await distModeTests({ report, procs });
 
     if (distExisted) {
       fs.renameSync(DIST_DIR, DIST_BACKUP);

@@ -8,7 +8,6 @@ import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 import { buildSandboxTool } from './sandbox-tool.mjs';
 import { sdk, supportedThinkingLevels, textOf, typebox } from './sdk-bridge.mjs';
 import { buildSessionResourceLoader, childLoaderOptions, productSkillsDir } from './skills-injection.mjs';
-import { sweepRunServices } from './teardown.mjs';
 import {
   applyItem,
   interpolatePrompt,
@@ -240,7 +239,6 @@ export function createSubagentManager({
   resolveTierConfig = null,
   loadRoleRegistry: loadRoles = null,
   forumStore = null,
-  workspaceRoot = null,
 } = {}) {
   const governor = sharedGovernor ?? new SlotGovernor(limits);
   const rolesLoader = loadRoles ?? loadRoleRegistry;
@@ -447,12 +445,6 @@ export function createSubagentManager({
           run.status = 'failed';
           run.timedOut = true;
           run.error = 'timed out';
-          const sweep = await sweepRunServices(resolveRunCwd(run, parentSession), {
-            sharedRoot: workspaceRoot,
-          });
-          if (sweep.killed.length > 0) {
-            run.error += `; teardown killed ${sweep.killed.length} orphaned service process(es)`;
-          }
         } else {
           let answer = collected.answer();
           const providerError = collected.error();

@@ -30,12 +30,14 @@ Design doc only; implementation notes in §11.
 
 | Service | Process | Port | Health probe | Restart safety |
 |:--|:--|:--|:--|:--|
-| `backend` | `node --heapsnapshot-near-heap-limit=2 src/pi-studio/server/index.mjs` (HTTP+SSE + agent registry in one process) | fixed, loopback (default 7494) | `GET /api/health` → `ok:true` | **Graceful** — drains prompts, spills the queue, restores on boot; in-flight prompts abort at the drain deadline |
-| `web` | vite dev server (from source, `@sf` alias) | fixed (settings `webPort`, default 17000) | HTTP 200 on `/` | Free |
+| `backend` | `node --heapsnapshot-near-heap-limit=2 src/pi-studio/server/index.mjs` (HTTP+SSE + agent registry in one process) | fixed, loopback (default 7494); in dist serve mode the web port instead | `GET /api/health` → `ok:true` | **Graceful** — drains prompts, spills the queue, restores on boot; in-flight prompts abort at the drain deadline |
+| `web` | vite dev server (from source, `@sf` alias) — source serve mode only | fixed (settings `webPort`, default 17000) | HTTP 200 on `/` | Free |
 
-Dependency: `backend → web`. `up` honors it; `down`/`kill` reverse it.
+Dependency: `backend → web`. `up` honors it; `down`/`kill` reverse it. In dist
+serve mode there is no `web` service at all — the stack is backend-only and
+service-named commands for `web` refuse (exit 2) naming the mode.
 
-Service state reported by `status`: `stopped | starting | up | degraded¹`
+Service state reported by `status`: `stopped | up | degraded¹`
 (¹ process alive, health probe failing).
 
 Process identity is the pidfile (state home); adoption is pidfile + health —
@@ -55,8 +57,9 @@ Hosts: web binds per settings (`host`, default `0.0.0.0`); backend binds
 vite).
 
 Web-port conflict rule: a live pidfile with a healthy probe is ours →
-adopt/keep; a stale pidfile → `doctor --fix`; a foreign process → exit 4
-with owner PID/cmdline. No auto-relocate.
+adopt/keep; a stale pidfile → `doctor --fix`; a foreign process → bind-probe
+refusal, exit 4 — the CLI never inspects the holder's identity (no owner
+PID/cmdline; the attribution forensics are gone). No auto-relocate.
 
 ## 4. Graceful restart (drain → journal → recover)
 
@@ -114,9 +117,14 @@ Every tunable resolves through four layers, first hit wins:
 | Layer | Example | Who sets it |
 |:--|:--|:--|
 | 1. CLI args | `pi-agent-studio up --sessions /tmp/s` | Ad-hoc override; never persisted |
-| 2. Environment | tuning knobs (`PI_STUDIO_PORT`, …) | Shell / container |
-| 3. Settings | `settings.json` in the config home (`webPort`, `host`, `cwd`, `appDir`, …) | The deployment |
+| 2. Environment | tuning knobs (`PI_STUDIO_PORT`, `PI_STUDIO_SERVE`, …) | Shell / container |
+| 3. Settings | `settings.json` in the config home (`webPort`, `host`, `cwd`, `appDir`, `serve`, …) | The deployment |
 | 4. Built-in defaults | see §9 | The services themselves |
+
+A malformed `settings.json` is never silently ignored: the CLI refuses
+(exit 2, stderr naming the file and the parse error); the server-side
+settings read (appDir resolution) warns once on stderr and falls back to
+the default.
 
 - The **services themselves** implement argv > env > default. The CLI passes
   its resolved wiring as **argv** (`--port`, `--sessions`, `--db`, …) — argv
@@ -210,7 +218,8 @@ forwarding and orphan reaping; `restart: unless-stopped` supervises the
 daemon itself). The daemon:
 
 - **bootstraps**: ensures the layout, then brings the stack up from the code
-  root with `up` semantics — fixed ports, wired argv, health-gated. It runs
+  root with `up` semantics — fixed ports, wired argv, health-gated; the
+  serve mode shapes it (source: backend + web, dist: backend-only). It runs
   `npm ci --no-audit --no-fund` only when `node_modules/.bin/vite` is
   missing (deterministic lockfile assembly — logged and audited, never a
   code change).
@@ -241,7 +250,7 @@ survives its caller's death — load-bearing, since the requesting agent
 session lives inside the backend being restarted. `restart web` covers
 frontend changes. No new restart API.
 
-## 8. Code root and flavors
+## 8. Code root, serve modes, and flavors
 
 The code base is a **configured root**, not a layout convention — git-owned
 from outside, unlike every volatile layer: `PI_STUDIO_APP_DIR` env >
@@ -249,6 +258,20 @@ from outside, unlike every volatile layer: `PI_STUDIO_APP_DIR` env >
 product pair (pi-agent-studio + StudioFramework — web runs vite from source
 and consumes the framework through the `@sf` alias). Restarts run the code
 as it lies on disk; the daemon never fetches, pulls, or builds on its own.
+
+Serve modes resolve `PI_STUDIO_SERVE` env > settings `serve` > default
+`source` and shape the whole lifecycle:
+
+- **source** — backend on loopback + vite on the web port (the two-service
+  stack); frontend edits land without a rebuild.
+- **dist** — the stack is **backend-only**: `up` spawns the backend bound to
+  `0.0.0.0` on the web port with env `PI_STUDIO_SERVE_DIST=1` (it serves
+  the built `dist/`); the backend pidfile records the web port, no
+  web/vite pidfile or process ever exists, and `up/down/restart/kill/status/
+logs web` refuse (exit 2) naming the mode. `restart backend` keeps the
+  drain covenant unchanged. The daemon supervises the same single-service
+  shape through the identical `up` path.
+
 Two first-class flavors:
 
 - **cockpit** — the code root points at the bind-mounted workspace: agents
@@ -256,11 +279,14 @@ Two first-class flavors:
   latest code on disk. Frontend edits land without a rebuild; deep vite
   config or dependency changes take `restart web`.
 - **deploy** — the image bakes the pair and builds `dist/`; the code root
-  ENV points at the baked path; the backend serves the baked `dist/`
-  (`PI_STUDIO_SERVE_DIST`); updates ship as a new image.
+  ENV points at the baked path and the flavor runs serve mode `dist`
+  (Dockerfile `ENV PI_STUDIO_SERVE=dist`, compose `PI_STUDIO_SERVE: dist`);
+  updates ship as a new image.
 
 Compose contract (`dockerfiles/pas/`): both flavors run `command:` = the CLI
-`daemon`, `init: true`, `restart: unless-stopped`, a healthcheck on
+`daemon`, `init: true`, `restart: unless-stopped`, `stop_grace_period: 90s`
+(the daemon's graceful drain needs up to ~70s; docker's 10s default would
+degrade SIGTERM to SIGKILL), a healthcheck on
 `http://127.0.0.1:17000/api/health`, XDG-state named volumes, `mem_limit
 8g`. Cockpit: the dev-stage image plus the workspace mount and docker socket
 (the `env` tool's sandboxes), code root at the mounted pair. Deploy: the
@@ -312,9 +338,9 @@ CLI passes; env is the container/manual channel):
   the SDK import in the backend.
 - State: pidfiles, per-service logs, and the single-writer lock in the state
   home; `settings.json` in the config home (PAEP-0010). Logs are append-only
-  (no rotation — delete via the state home if needed); `status` surfaces the
-  backend's latest `[mem:…]` line; `clean --snapshots` removes
-  `Heap-*.heapsnapshot` leftovers.
+  (no rotation — delete via the state home if needed); `status` detail reads
+  the backend's `/api/health` JSON (agent count, rss, sse clients);
+  `clean --snapshots` removes `Heap-*.heapsnapshot` leftovers.
 - Human tables by default; `--json` everywhere; `up` emits ndjson events
   `{"event":"starting","service":"backend"}` …; `--quiet` for scripts;
   colors auto-off when not a TTY or `NO_COLOR`.
@@ -329,7 +355,9 @@ CLI passes; env is the container/manual channel):
   down, full teardown, fixed ports) — it never binds the product ports;
   `npm run check:daemon` pins the daemon lifecycle (boot, crash-restart,
   retry budget, gave-up, signal shutdown, non-interference with an in-flight
-  CLI restart).
+  CLI restart); `npm run check:staticserve` pins static serving plus the
+  dist serve-mode deployment (backend-only shape on the web port,
+  mode-naming refusals, a source-mode control).
 
 ## 12. Example sessions
 

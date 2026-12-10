@@ -11,13 +11,27 @@ function baseDir(name, fallback) {
   return absoluteEnvValue(name) ?? path.join(os.homedir(), fallback);
 }
 
+let warnedMalformedSettings = false;
+
 function readAppDirSetting() {
+  const file = path.join(configBaseDir(), 'pi-agent-studio', 'settings.json');
+  let text;
   try {
-    const settings = JSON.parse(
-      readFileSync(path.join(configBaseDir(), 'pi-agent-studio', 'settings.json'), 'utf8'),
-    );
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+  try {
+    const settings = JSON.parse(text);
     if (typeof settings?.appDir === 'string' && path.isAbsolute(settings.appDir)) return settings.appDir;
-  } catch {}
+  } catch (e) {
+    if (!warnedMalformedSettings) {
+      warnedMalformedSettings = true;
+      console.error(
+        `[layout] settings.json is malformed — ${file}: ${e?.message ?? e} (using the default app dir)`,
+      );
+    }
+  }
   return null;
 }
 
@@ -43,22 +57,12 @@ export function appDir() {
   return readAppDirSetting() ?? path.join(os.homedir(), '.pi-agent-studio', 'app');
 }
 
-export function layoutOverridden() {
-  return (
-    absoluteEnvValue('XDG_CONFIG_HOME') != null ||
-    absoluteEnvValue('XDG_DATA_HOME') != null ||
-    absoluteEnvValue('XDG_STATE_HOME') != null ||
-    absoluteEnvValue('XDG_CACHE_HOME') != null
-  );
-}
-
 export function layoutPaths() {
   const configDir = path.join(configBaseDir(), 'pi-agent-studio');
   const dataDir = path.join(dataBaseDir(), 'pi-agent-studio');
   const stateDir = path.join(stateBaseDir(), 'pi-agent-studio');
   return {
     configDir,
-    instancesDir: path.join(configDir, 'instances'),
     agentDir: path.join(configDir, 'agent'),
     settingsPath: path.join(configDir, 'settings.json'),
     dataDir,
@@ -76,16 +80,7 @@ export function layoutPaths() {
 
 export function ensureLayout() {
   const p = layoutPaths();
-  for (const dir of [
-    p.configDir,
-    p.instancesDir,
-    p.agentDir,
-    p.dataDir,
-    p.sessionsDir,
-    p.forumDir,
-    p.stateDir,
-    p.cacheDir,
-  ]) {
+  for (const dir of [p.configDir, p.agentDir, p.dataDir, p.sessionsDir, p.forumDir, p.stateDir, p.cacheDir]) {
     try {
       mkdirSync(dir, { recursive: true });
     } catch {}

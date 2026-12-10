@@ -4,11 +4,12 @@ import path from 'node:path';
 import { ensureLayout } from '../../src/pi-nest/src/layout.mjs';
 import {
   appendAudit,
+  backendPortFor,
   clearDaemonStatus,
   daemonStatusPath,
   deployment,
   pidfilePath,
-  SERVICE_NAMES,
+  serviceNamesFor,
 } from './deployment.mjs';
 import { alive, delay, readPidfile, withLock } from './proc.mjs';
 import { cmdDown, httpJson, upLocked } from './stack.mjs';
@@ -39,7 +40,7 @@ function lockHeldByOther(stateDir) {
 async function serviceState(service, dep) {
   const rec = readPidfile(pidfilePath(service));
   if (!rec?.pid || !alive(rec.pid)) return { up: false, pid: rec?.pid ?? null, detail: 'process down' };
-  const fallback = service === 'backend' ? dep.backendPort : dep.webPort;
+  const fallback = service === 'backend' ? backendPortFor(dep) : dep.webPort;
   const port = Number.isInteger(Number(rec.port)) && Number(rec.port) > 0 ? Number(rec.port) : fallback;
   const probe = service === 'backend' ? await httpJson(port, '/api/health') : await httpJson(port, '/', 3000);
   const healthy =
@@ -48,9 +49,10 @@ async function serviceState(service, dep) {
 }
 
 async function stackState(dep) {
+  const names = serviceNamesFor(dep);
   const states = {};
-  for (const service of SERVICE_NAMES) states[service] = await serviceState(service, dep);
-  return { states, down: SERVICE_NAMES.filter((s) => !states[s].up) };
+  for (const service of names) states[service] = await serviceState(service, dep);
+  return { states, down: names.filter((s) => !states[s].up) };
 }
 
 function describeDown(snap) {
@@ -91,7 +93,11 @@ function enterGaveUp(out, state, services) {
         2,
       )}\n`,
     );
-  } catch {}
+  } catch (e) {
+    process.stderr.write(
+      `daemon: could not write the gave-up status file ${daemonStatusPath()} — ${e?.message ?? e}\n`,
+    );
+  }
   appendAudit({
     action: 'daemon-gave-up',
     reason: state.reason,
@@ -179,7 +185,9 @@ export async function cmdDaemon(out) {
   clearDaemonStatus();
   appendAudit({ action: 'daemon-boot', pid: process.pid, appDir: dep.pairRoot, caller: CALLER });
   out.line(
-    `${paint('cyan', 'daemon')}  supervising ${dep.repoRoot} (web :${dep.webPort}, backend :${dep.backendPort})`,
+    dep.serve === 'dist'
+      ? `${paint('cyan', 'daemon')}  supervising ${dep.repoRoot} (dist mode: the backend serves :${dep.webPort})`
+      : `${paint('cyan', 'daemon')}  supervising ${dep.repoRoot} (web :${dep.webPort}, backend :${dep.backendPort})`,
   );
   const viteBin = path.join(dep.repoRoot, 'node_modules', '.bin', 'vite');
   if (!fs.existsSync(viteBin)) {

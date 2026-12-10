@@ -1,19 +1,16 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import vue from '@vitejs/plugin-vue';
 import { defineConfig } from 'vite';
 import { sfPwa } from '../StudioFramework/src/pwa/vite';
+import { stateBaseDir } from './src/pi-nest/src/layout.mjs';
 
 function apiProxyTarget() {
-  const raw = process.env.XDG_STATE_HOME;
-  const base =
-    typeof raw === 'string' && raw !== '' && path.isAbsolute(raw)
-      ? raw
-      : path.join(os.homedir(), '.local', 'state');
   try {
-    const rec = JSON.parse(fs.readFileSync(path.join(base, 'pi-agent-studio', 'pids', 'web.json'), 'utf8'));
+    const rec = JSON.parse(
+      fs.readFileSync(path.join(stateBaseDir(), 'pi-agent-studio', 'pids', 'web.json'), 'utf8'),
+    );
     if (rec?.pid === process.pid && rec?.backendPort) return `http://127.0.0.1:${Number(rec.backendPort)}`;
   } catch {}
   return process.env.PI_API_PROXY ?? 'http://127.0.0.1:7494';

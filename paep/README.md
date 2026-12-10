@@ -16,4 +16,5 @@ This set was retroactively ratified 2026-12-04 from a git-history reconstruction
 | 0006 | Serve models from one catalog | accepted | standards |
 | 0007 | Standalone PAS with an embedded pi engine | accepted | standards |
 | 0008 | Agent execution environments: env and sandbox tools | accepted | standards |
-| 0009 | Deployment daemon and single-stack CLI | open | standards |
+| 0009 | Deployment daemon and single-stack CLI | wip | standards |
+| 0010 | XDG base directory layout and code root | wip | standards |

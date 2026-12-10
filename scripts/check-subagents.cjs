@@ -918,9 +918,9 @@ async function managerTests() {
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
   report('SUBAGENTS_DIRNAME', SUBAGENTS_DIRNAME === '_subagents');
   report(
-    'CHILD_TOOLS carries forum-read without forum-write; write tools derive from it',
-    CHILD_TOOLS.join(',') === 'read,grep,find,ls,forum-read' &&
-      CHILD_TOOLS_WRITE.join(',') === 'read,grep,find,ls,forum-read,edit,write,bash',
+    'CHILD_TOOLS carries forum-read and sandbox without forum-write; write tools derive from it',
+    CHILD_TOOLS.join(',') === 'read,grep,find,ls,forum-read,sandbox' &&
+      CHILD_TOOLS_WRITE.join(',') === 'read,grep,find,ls,forum-read,sandbox,edit,write,bash',
     `${CHILD_TOOLS.join(',')} | ${CHILD_TOOLS_WRITE.join(',')}`,
   );
 
@@ -1490,13 +1490,14 @@ async function managerTests() {
   const wfRec = childSessionRecords().at(-1);
   report(
     'write child receives hands tools',
-    Array.isArray(wfRec?.tools) && wfRec.tools.join(',') === 'read,grep,find,ls,forum-read,edit,write,bash',
+    Array.isArray(wfRec?.tools) &&
+      wfRec.tools.join(',') === 'read,grep,find,ls,forum-read,sandbox,edit,write,bash',
     JSON.stringify(wfRec?.tools),
   );
   report(
     'read child allowlist carries forum-read and never forum-write',
     childSessionRecords().some(
-      (s) => Array.isArray(s.tools) && s.tools.join(',') === 'read,grep,find,ls,forum-read',
+      (s) => Array.isArray(s.tools) && s.tools.join(',') === 'read,grep,find,ls,forum-read,sandbox',
     ),
     JSON.stringify(childSessionRecords().map((s) => s.tools)),
   );
@@ -3074,7 +3075,7 @@ async function managerTests() {
       childSessionRecords().some(
         (s) =>
           Array.isArray(s.tools) &&
-          s.tools.join(',') === 'read,grep,find,ls,forum-read,edit,write,bash' &&
+          s.tools.join(',') === 'read,grep,find,ls,forum-read,sandbox,edit,write,bash' &&
           Array.isArray(s.customTools) &&
           s.customTools.length === 0,
       ),

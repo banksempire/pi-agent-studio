@@ -1,11 +1,6 @@
 services:
   pas:
-    image: pas-v2-deploy:latest
-    build:
-      context: ../..
-      dockerfile: dockerfiles/pas/Dockerfile
-      additional_contexts:
-        sf: ../../../StudioFramework
+    image: sf-pas-deploy:latest
     container_name: pas-deploy
     init: true
     restart: unless-stopped

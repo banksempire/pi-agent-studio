@@ -1,30 +1,4 @@
-FROM homebrew/brew:latest AS base
-
-USER linuxbrew
-
-ENV PATH=/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:/home/linuxbrew/.local/bin:$PATH
-
-RUN brew update && \
-    brew install -y \
-        node \
-        git \
-        ripgrep \
-        curl \
-        docker \
-        docker-compose \
-        docker-buildx && \
-    brew cleanup && \
-    mkdir -p /home/linuxbrew/.docker/cli-plugins && \
-    for plugin in /home/linuxbrew/.linuxbrew/lib/docker/cli-plugins/*; do \
-        ln -sfn "$plugin" "/home/linuxbrew/.docker/cli-plugins/$(basename "$plugin")"; \
-    done && \
-    node --version && \
-    git --version && \
-    rg --version && \
-    curl --version && \
-    docker --version && \
-    docker compose version && \
-    docker buildx version
+FROM base AS pas-base
 
 USER root
 
@@ -37,7 +11,7 @@ RUN mkdir -p \
 
 USER linuxbrew
 
-FROM base AS dev
+FROM pas-base AS dev
 
 USER root
 
@@ -49,7 +23,7 @@ RUN rm -f /etc/apt/sources.list.d/github-cli.list && \
 
 USER linuxbrew
 
-FROM base AS deploy
+FROM pas-base AS deploy
 
 USER root
 

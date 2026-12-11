@@ -1,10 +1,6 @@
 services:
   pas:
-    image: pas-v2-dev:latest
-    build:
-      context: ../..
-      dockerfile: dockerfiles/pas/Dockerfile
-      target: dev
+    image: sf-pas-dev:latest
     container_name: pas
     init: true
     restart: unless-stopped

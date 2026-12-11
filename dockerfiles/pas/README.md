@@ -8,10 +8,9 @@ root is `PI_STUDIO_APP_DIR`.
 
 ## Files
 
-- `Dockerfile` — three stages on `homebrew/brew:latest`:
-  - `base`: brew layer (node, git, ripgrep, curl, docker, docker-compose,
-    docker-buildx — the docker CLI + compose/buildx plugins the `env` tool
-    needs) and the four XDG product homes pre-created for `linuxbrew`;
+- `Dockerfile` — three stages on the shared workspace base image (`base`,
+  provided as a build context by the runner — see below):
+  - `pas-base`: the four XDG product homes pre-created for `linuxbrew`;
   - `dev`: toolchain + Playwright chromium, pinned to the repo's playwright
     devDependency, browsers in `/home/linuxbrew/.cache/ms-playwright` — this is
     the cockpit image and the family the `sf-dev-*` sandbox images build on;
@@ -21,29 +20,43 @@ root is `PI_STUDIO_APP_DIR`.
     mode: the backend serves the built `dist/` on the web port, no vite),
     `EXPOSE 17000` and
     `CMD ["node", "bin/pi-agent-studio.mjs", "daemon"]`.
-- `cockpit.compose.yml` — the cockpit flavor: dev-stage image, the workspace
-  bind mount (`PI_STUDIO_APP_DIR=/workspace/sf`), the docker socket +
-  `DOCKER_GID` (the `env` tool's sandboxes), `STUDIO_BOX=cockpit`.
-- `deploy.compose.yml` — the deploy flavor: deploy-stage image built from the
-  pair (build context = the pi-agent-studio checkout, `sf` additional context =
-  the sibling StudioFramework checkout), no workspace/socket mounts,
-  `PI_STUDIO_SERVE: dist` in the environment.
+- `cockpit.compose.yml` — the cockpit flavor as an image-tag reference
+  (`sf-pas-dev:latest`): the workspace bind mount
+  (`PI_STUDIO_APP_DIR=/workspace/sf`), the docker socket + `DOCKER_GID` (the
+  `env` tool's sandboxes), `STUDIO_BOX=cockpit`.
+- `deploy.compose.yml` — the deploy flavor as an image-tag reference
+  (`sf-pas-deploy:latest`): no workspace/socket mounts, `PI_STUDIO_SERVE: dist`
+  in the environment.
+
+The shared base image and the multi-service compose that wires it live at the
+workspace root next to this repo (`docker-compose.yml` + `dockerfiles/base` —
+pas, openclaw and future services all build `FROM` the one brew-union base so
+its ~10 GB layer exists once). Builds are wired there; these compose files are
+run references.
 
 ## Build
 
-From the pi-agent-studio checkout root, with the StudioFramework checkout next
-to it (the standard pair layout; the worktrees under `.branch/<branch>/` have
-the same shape):
+The canonical build path is the workspace runner — from the workspace root
+(the folder containing this repo, where `docker-compose.yml` and
+`dockerfiles/base` live):
 
 ```sh
-docker build --target dev -t pas-v2-dev:latest -f dockerfiles/pas/Dockerfile .
-docker build -t pas-v2-deploy:latest -f dockerfiles/pas/Dockerfile --build-context sf=../StudioFramework .
+docker compose build pas
+docker compose build --no-cache base && docker compose build pas
+docker build -t sf-pas-deploy:latest -f pi-agent-studio/dockerfiles/pas/Dockerfile --build-context base=dockerfiles/base --build-context sf=StudioFramework pi-agent-studio
 ```
 
-Both flavors can also build through compose (`docker compose -f
-dockerfiles/pas/<flavor>.compose.yml build` — cockpit builds the dev stage, the
-deploy flavor wires the `sf` context itself). Validate before use:
-`docker compose -f dockerfiles/pas/<flavor>.compose.yml config -q`.
+Standalone from a pair checkout (needs the workspace root for the base
+context):
+
+```sh
+docker build --target dev -t sf-pas-dev:latest -f dockerfiles/pas/Dockerfile --build-context base=<workspace-root>/dockerfiles/base .
+docker build -t sf-pas-deploy:latest -f dockerfiles/pas/Dockerfile --build-context base=<workspace-root>/dockerfiles/base --build-context sf=../StudioFramework .
+```
+
+Validate before use:
+`docker compose -f dockerfiles/pas/<flavor>.compose.yml config -q` (the
+flavor files are image-tag references — build through the runner first).
 
 ## Run
 
@@ -112,7 +125,7 @@ on first use. Deploy volumes carry the `pas-deploy-` prefix.
      -v pas-cache:/home/linuxbrew/.cache/pi-agent-studio \
      -v ${WORKSPACE_HOST_DIR}:/workspace \
      --workdir /workspace/sf/pi-agent-studio \
-     pas-v2-dev:latest \
+     sf-pas-dev:latest \
      node bin/pi-agent-studio.mjs migrate-layout --yes
    ```
 

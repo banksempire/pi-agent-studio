@@ -296,7 +296,8 @@ async function main() {
       { encoding: 'utf8' },
     );
     let ghostError = '';
-    let ghostGone = false;
+    let holderRunning = false;
+    let nothingCreated = false;
     try {
       if (holder.status !== 0) {
         ghostError = `holder container failed to start: ${(holder.stderr || holder.stdout || '').trim()}`;
@@ -307,10 +308,23 @@ async function main() {
         } catch (e) {
           ghostError = String(e);
         }
-        ghostGone =
-          require('node:child_process').spawnSync('docker', ['inspect', ghostContainer], {
-            encoding: 'utf8',
-          }).status !== 0;
+        const state = require('node:child_process').spawnSync(
+          'docker',
+          ['inspect', '-f', '{{.State.Running}}', ghostContainer],
+          { encoding: 'utf8' },
+        );
+        holderRunning = state.status === 0 && state.stdout.trim() === 'true';
+        const branchListed = require('node:child_process')
+          .spawnSync(
+            'git',
+            ['-C', path.join(m.workspaceRoot(), 'StudioFramework'), 'branch', '--list', ghostName],
+            { encoding: 'utf8' },
+          )
+          .stdout.trim();
+        nothingCreated =
+          !fs.existsSync(path.join(m.envsRoot(), ghostName)) &&
+          branchListed === '' &&
+          !fs.existsSync(m.envWorktreePath(ghostName, 'StudioFramework'));
       }
     } finally {
       try {
@@ -318,18 +332,12 @@ async function main() {
       } catch {}
     }
     report(
-      'live: non-port docker run failure rolls back and leaves no container behind',
+      'live: pre-existing container blocks env add — pre-flight fails loud, holder untouched, nothing created',
       holder.status === 0 &&
-        ghostError.includes('rolled back') &&
-        ghostGone &&
-        !fs.existsSync(path.join(m.envsRoot(), ghostName)) &&
-        require('node:child_process')
-          .spawnSync(
-            'git',
-            ['-C', path.join(m.workspaceRoot(), 'StudioFramework'), 'branch', '--list', ghostName],
-            { encoding: 'utf8' },
-          )
-          .stdout.trim() === '',
+        ghostError.includes(`a container named ${ghostContainer} already exists`) &&
+        ghostError.includes(`env rm ${ghostName} first`) &&
+        holderRunning &&
+        nothingCreated,
       ghostError.split('\n')[0],
     );
   }
@@ -476,6 +484,86 @@ async function main() {
       am.planEnvAdd({ name: 'img-x', repo: 'sf' }).repos[0].sourceRepo ===
         path.join(fakeWs, 'StudioFramework'),
   );
+
+  console.log('ghost rollback (docker stub, never touches the real docker socket)');
+  const ghostStubRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-stub-'));
+  const ghostWs = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-ws-'));
+  const savedGhostPath = process.env.PATH;
+  const savedGhostWsDir = process.env.WORKSPACE_HOST_DIR;
+  const ghostName = `ghost-stub-${Date.now()}`;
+  let ghostError = '';
+  let ghostArgv = [];
+  let rollbackRemoved = false;
+  try {
+    for (const repo of ['pi-agent-studio', 'StudioFramework']) {
+      fs.mkdirSync(path.join(ghostWs, repo));
+      require('node:child_process').spawnSync('git', ['init', '-q'], { cwd: path.join(ghostWs, repo) });
+      require('node:child_process').spawnSync(
+        'git',
+        ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-q', '-m', 'init'],
+        { cwd: path.join(ghostWs, repo) },
+      );
+    }
+    fs.mkdirSync(path.join(ghostWs, '.branch'));
+    const recLog = path.join(ghostStubRoot, 'rec', 'argv.log');
+    fs.mkdirSync(path.join(ghostStubRoot, 'rec'), { recursive: true });
+    const stubBody = [
+      '#!/bin/sh',
+      `printf '%s\\n' "$*" >> ${JSON.stringify(recLog)}`,
+      'case "$1" in',
+      '  inspect) exit 1 ;;',
+      '  run) echo "docker: Error response from daemon: OCI runtime create failed: executable file not found" >&2; exit 125 ;;',
+      '  *) exit 0 ;;',
+      'esac',
+    ].join('\n');
+    fs.writeFileSync(path.join(ghostStubRoot, 'rec', 'docker'), `${stubBody}\n`, { mode: 0o755 });
+    m.setEnvWorkspaceRoot(ghostWs);
+    process.env.WORKSPACE_HOST_DIR = '/host/ghost-ws';
+    process.env.PATH = `${path.join(ghostStubRoot, 'rec')}:${savedGhostPath}`;
+    try {
+      m.executeEnvAdd(m.planEnvAdd({ name: ghostName, repo: 'sf', memory: '512m' }));
+      ghostError = 'executeEnvAdd unexpectedly succeeded';
+    } catch (e) {
+      ghostError = String(e);
+    }
+    ghostArgv = fs.existsSync(recLog) ? fs.readFileSync(recLog, 'utf8').trim().split('\n') : [];
+    const branchListed = require('node:child_process')
+      .spawnSync('git', ['-C', path.join(ghostWs, 'StudioFramework'), 'branch', '--list', ghostName], {
+        encoding: 'utf8',
+      })
+      .stdout.trim();
+    rollbackRemoved =
+      !fs.existsSync(m.envWorktreePath(ghostName, 'StudioFramework')) &&
+      branchListed === '' &&
+      !fs.existsSync(path.join(ghostWs, '.branch', ghostName));
+  } finally {
+    process.env.PATH = savedGhostPath;
+    if (savedGhostWsDir === undefined) delete process.env.WORKSPACE_HOST_DIR;
+    else process.env.WORKSPACE_HOST_DIR = savedGhostWsDir;
+    m.setEnvWorkspaceRoot(PRODUCT_ROOT);
+    fs.rmSync(ghostStubRoot, { recursive: true, force: true });
+    fs.rmSync(ghostWs, { recursive: true, force: true });
+  }
+  report(
+    'stub ghost: docker run attempted and the add failed with the rollback message',
+    ghostArgv.some((l) => l.startsWith(`run -d --name sf-dev-${ghostName} `)) &&
+      ghostError.includes(`env add '${ghostName}' failed and was rolled back`) &&
+      ghostError.includes('docker run failed'),
+    ghostError.split('\n')[0],
+  );
+  report(
+    'stub ghost: rollback issued rm -f sf-dev-<name>',
+    ghostArgv.includes(`rm -f sf-dev-${ghostName}`),
+    JSON.stringify(ghostArgv),
+  );
+  report('stub ghost: rollback removed the worktree, branch and env dir', rollbackRemoved);
+  if (m.dockerCliAvailable()) {
+    report(
+      'stub ghost: pre-flight consulted the stub for the container name',
+      ghostArgv.includes(`inspect --type=container sf-dev-${ghostName}`),
+      JSON.stringify(ghostArgv),
+    );
+  }
 
   console.log(fail === 0 ? `check:envtools PASSED (${pass} ✓)` : `check:envtools FAILED (${fail} ✗)`);
   process.exitCode = fail === 0 ? 0 : 1;

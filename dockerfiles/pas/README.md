@@ -10,7 +10,7 @@ root is `PI_STUDIO_APP_DIR`.
 
 - `Dockerfile` — three stages on the shared workspace base image (`base`,
   provided as a build context by the runner — see below):
-  - `pas-base`: the four XDG product homes pre-created for `linuxbrew`;
+  - `pas-base`: the four XDG product homes pre-created for `sf`;
   - `dev`: `FROM devbase` — the runner's browser tier (Playwright chromium,
     the workspace's single `^1.64.1` pin, with the apt libs) — plus the XDG
     homes; this is the cockpit image and the family the `sf-dev-*` sandbox
@@ -95,15 +95,15 @@ subcommand is the compose entrypoint for both flavors (PAEP-0009).
 ## State volumes
 
 Named volumes per flavor mount the four XDG homes (PAEP-0010). The image
-pre-creates them for `linuxbrew`, so empty named volumes inherit that ownership
+pre-creates them for `sf`, so empty named volumes inherit that ownership
 on first use. Deploy volumes carry the `pas-deploy-` prefix.
 
 | volume | mount | holds |
 |:---|:---|:---|
-| `pas-config` | `/home/linuxbrew/.config/pi-agent-studio` | `settings.json`, `agent/` SDK profile (`auth.json`, models, prompts) |
-| `pas-data` | `/home/linuxbrew/.local/share/pi-agent-studio` | sessions, `studio.db` journal, spill, forum store |
-| `pas-state` | `/home/linuxbrew/.local/state/pi-agent-studio` | service logs, `audit.log`, pidfiles, `daemon-status.json` |
-| `pas-cache` | `/home/linuxbrew/.cache/pi-agent-studio` | ephemera |
+| `pas-config` | `/home/sf/.config/pi-agent-studio` | `settings.json`, `agent/` SDK profile (`auth.json`, models, prompts) |
+| `pas-data` | `/home/sf/.local/share/pi-agent-studio` | sessions, `studio.db` journal, spill, forum store |
+| `pas-state` | `/home/sf/.local/state/pi-agent-studio` | service logs, `audit.log`, pidfiles, `daemon-status.json` |
+| `pas-cache` | `/home/sf/.cache/pi-agent-studio` | ephemera |
 
 ## Cutover from the ai_bench pas service
 
@@ -114,18 +114,18 @@ on first use. Deploy volumes carry the `pas-deploy-` prefix.
    enacts the cutover.
 3. One-time state migration — the old single-root volume
    (`ai_bench_ai_bench-pas_data`, mounted at the legacy
-   `/home/linuxbrew/.pi-agent-studio`) moves to the XDG homes. Run the copy
+   `/home/sf/.pi-agent-studio`) moves to the XDG homes. Run the copy
    with the old volume and the new volumes mounted, using the workspace CLI
    (cockpit) or the baked CLI (deploy — same command, workspace mount and
    `--workdir` dropped):
 
    ```sh
    docker run --rm \
-     -v ai_bench_ai_bench-pas_data:/home/linuxbrew/.pi-agent-studio \
-     -v pas-config:/home/linuxbrew/.config/pi-agent-studio \
-     -v pas-data:/home/linuxbrew/.local/share/pi-agent-studio \
-     -v pas-state:/home/linuxbrew/.local/state/pi-agent-studio \
-     -v pas-cache:/home/linuxbrew/.cache/pi-agent-studio \
+     -v ai_bench_ai_bench-pas_data:/home/sf/.pi-agent-studio \
+     -v pas-config:/home/sf/.config/pi-agent-studio \
+     -v pas-data:/home/sf/.local/share/pi-agent-studio \
+     -v pas-state:/home/sf/.local/state/pi-agent-studio \
+     -v pas-cache:/home/sf/.cache/pi-agent-studio \
      -v ${WORKSPACE_HOST_DIR}:/workspace \
      --workdir /workspace/sf/pi-agent-studio \
      sf-pas-dev:latest \

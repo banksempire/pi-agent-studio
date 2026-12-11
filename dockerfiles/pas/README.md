@@ -46,12 +46,12 @@ docker compose build --no-cache base && docker compose build pas
 docker build -t sf-pas-deploy:latest -f pi-agent-studio/dockerfiles/pas/Dockerfile --build-context base=dockerfiles/base --build-context sf=StudioFramework pi-agent-studio
 ```
 
-Standalone from a pair checkout (needs the workspace root for the base
-context):
+Standalone from a pair checkout (build the base first — `docker build -t
+sf-base:latest <workspace-root>/dockerfiles/base`):
 
 ```sh
-docker build --target dev -t sf-pas-dev:latest -f dockerfiles/pas/Dockerfile --build-context base=<workspace-root>/dockerfiles/base .
-docker build -t sf-pas-deploy:latest -f dockerfiles/pas/Dockerfile --build-context base=<workspace-root>/dockerfiles/base --build-context sf=../StudioFramework .
+docker build --target dev -t sf-pas-dev:latest -f dockerfiles/pas/Dockerfile --build-context base=docker-image://sf-base:latest .
+docker build -t sf-pas-deploy:latest -f dockerfiles/pas/Dockerfile --build-context base=docker-image://sf-base:latest --build-context sf=../StudioFramework .
 ```
 
 Validate before use:

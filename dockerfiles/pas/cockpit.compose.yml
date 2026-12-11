@@ -16,10 +16,10 @@ services:
     volumes:
       - ${WORKSPACE_HOST_DIR}:/workspace
       - /var/run/docker.sock:/var/run/docker.sock
-      - pas-config:/home/sf/.config/pi-agent-studio
-      - pas-data:/home/sf/.local/share/pi-agent-studio
-      - pas-state:/home/sf/.local/state/pi-agent-studio
-      - pas-cache:/home/sf/.cache/pi-agent-studio
+      - pas-config:/home/user/.config/pi-agent-studio
+      - pas-data:/home/user/.local/share/pi-agent-studio
+      - pas-state:/home/user/.local/state/pi-agent-studio
+      - pas-cache:/home/user/.cache/pi-agent-studio
     ports:
       - "17000:17000"
     environment:

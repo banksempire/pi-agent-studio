@@ -14,10 +14,10 @@ services:
       PI_STUDIO_APP_DIR: /app
       PI_STUDIO_SERVE: dist
     volumes:
-      - pas-deploy-config:/home/sf/.config/pi-agent-studio
-      - pas-deploy-data:/home/sf/.local/share/pi-agent-studio
-      - pas-deploy-state:/home/sf/.local/state/pi-agent-studio
-      - pas-deploy-cache:/home/sf/.cache/pi-agent-studio
+      - pas-deploy-config:/home/user/.config/pi-agent-studio
+      - pas-deploy-data:/home/user/.local/share/pi-agent-studio
+      - pas-deploy-state:/home/user/.local/state/pi-agent-studio
+      - pas-deploy-cache:/home/user/.cache/pi-agent-studio
     ports:
       - "17000:17000"
     healthcheck:

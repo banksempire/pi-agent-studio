@@ -3,56 +3,56 @@ FROM base AS pas-base
 USER root
 
 RUN mkdir -p \
-        /home/sf/.config/pi-agent-studio \
-        /home/sf/.local/share/pi-agent-studio \
-        /home/sf/.local/state/pi-agent-studio \
-        /home/sf/.cache/pi-agent-studio && \
-    chown -R sf:sf /home/sf/.config /home/sf/.local /home/sf/.cache/pi-agent-studio
+        /home/user/.config/pi-agent-studio \
+        /home/user/.local/share/pi-agent-studio \
+        /home/user/.local/state/pi-agent-studio \
+        /home/user/.cache/pi-agent-studio && \
+    chown -R user:user /home/user/.config /home/user/.local /home/user/.cache/pi-agent-studio
 
-USER sf
+USER user
 
 FROM devbase AS dev
 
 USER root
 
 RUN mkdir -p \
-        /home/sf/.config/pi-agent-studio \
-        /home/sf/.local/share/pi-agent-studio \
-        /home/sf/.local/state/pi-agent-studio \
-        /home/sf/.cache/pi-agent-studio && \
-    chown -R sf:sf /home/sf/.config /home/sf/.local /home/sf/.cache/pi-agent-studio
+        /home/user/.config/pi-agent-studio \
+        /home/user/.local/share/pi-agent-studio \
+        /home/user/.local/state/pi-agent-studio \
+        /home/user/.cache/pi-agent-studio && \
+    chown -R user:user /home/user/.config /home/user/.local /home/user/.cache/pi-agent-studio
 
-USER sf
+USER user
 
 FROM pas-base AS deploy
 
 USER root
 
-RUN mkdir -p /app && chown -R sf:sf /app
+RUN mkdir -p /app && chown -R user:user /app
 
-USER sf
+USER user
 
 WORKDIR /app
 
-COPY --from=sf --chown=sf:sf package.json package-lock.json ./StudioFramework/
+COPY --from=sf --chown=user:user package.json package-lock.json ./StudioFramework/
 
 RUN cd StudioFramework && npm ci --no-audit --no-fund
 
-COPY --chown=sf:sf package.json package-lock.json ./pi-agent-studio/
+COPY --chown=user:user package.json package-lock.json ./pi-agent-studio/
 
 RUN cd pi-agent-studio && npm ci --no-audit --no-fund
 
-COPY --from=sf --chown=sf:sf src ./StudioFramework/src
+COPY --from=sf --chown=user:user src ./StudioFramework/src
 
-COPY --chown=sf:sf tsconfig.json index.html vite.config.ts AGENTS.md ./pi-agent-studio/
+COPY --chown=user:user tsconfig.json index.html vite.config.ts AGENTS.md ./pi-agent-studio/
 
-COPY --chown=sf:sf public ./pi-agent-studio/public
+COPY --chown=user:user public ./pi-agent-studio/public
 
-COPY --chown=sf:sf src ./pi-agent-studio/src
+COPY --chown=user:user src ./pi-agent-studio/src
 
-COPY --chown=sf:sf skills ./pi-agent-studio/skills
+COPY --chown=user:user skills ./pi-agent-studio/skills
 
-COPY --chown=sf:sf bin ./pi-agent-studio/bin
+COPY --chown=user:user bin ./pi-agent-studio/bin
 
 RUN cd pi-agent-studio && npm run build
 

@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const PRODUCT_ROOT = path.resolve(__dirname, '..');
@@ -54,6 +55,52 @@ async function main() {
     threw = String(e).includes('unknown repo');
   }
   report('unknown repo rejected with the option list', threw);
+
+  console.log('env-manager: port plan shapes');
+  report(
+    'pair plan publishes the pas range 17002-17009',
+    JSON.stringify(plan.container.ports) === JSON.stringify([{ app: 'pas', range: [17002, 17009] }]),
+    JSON.stringify(plan.container.ports),
+  );
+  report(
+    'pas-only plan publishes the same pas range',
+    JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: 'pas' }).container.ports) ===
+      JSON.stringify([{ app: 'pas', range: [17002, 17009] }]),
+  );
+  report(
+    'qs plan publishes the qs range 17012-17019',
+    JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: 'qs' }).container.ports) ===
+      JSON.stringify([{ app: 'qs', range: [17012, 17019] }]),
+  );
+  report(
+    'sf-only plan publishes nothing',
+    JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: 'sf' }).container.ports) === '[]',
+  );
+  report(
+    'publish:false publishes nothing',
+    JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: 'pair', publish: false }).container.ports) === '[]',
+  );
+
+  console.log('env-manager: published-port parsing');
+  const portsFixture =
+    '{"17002/tcp":[{"HostIp":"0.0.0.0","HostPort":"17002"},{"HostIp":"::","HostPort":"17002"}],"22/tcp":null,"17010/tcp":[{"HostIp":"127.0.0.1","HostPort":"17010"}]}';
+  report(
+    'publishedPortsOf reads a compose-style inspect map: pas for 17002, other ports ignored',
+    JSON.stringify(m.publishedPortsOf(portsFixture)) === JSON.stringify([{ app: 'pas', port: 17002 }]),
+    JSON.stringify(m.publishedPortsOf(portsFixture)),
+  );
+  report(
+    'publishedPortsOf names the qs app for a 17012 binding',
+    JSON.stringify(m.publishedPortsOf('{"17012/tcp":[{"HostIp":"0.0.0.0","HostPort":"17012"}]}')) ===
+      JSON.stringify([{ app: 'qs', port: 17012 }]),
+  );
+  report(
+    'publishedPortsOf returns none for unparseable, unpublished or missing maps',
+    m.publishedPortsOf('not-json').length === 0 &&
+      m.publishedPortsOf('{"22/tcp":null,"5901/tcp":[{"HostIp":"0.0.0.0","HostPort":"5901"}]}').length ===
+        0 &&
+      m.publishedPortsOf(null).length === 0,
+  );
 
   console.log('sandbox: resolution rule');
   report(
@@ -158,10 +205,164 @@ async function main() {
         JSON.stringify(rm.removed),
       );
     }
+
+    const pasName = `envtools-e2e-pas-${Date.now()}`;
+    let pasPlan = null;
+    try {
+      pasPlan = m.planEnvAdd({ name: pasName, repo: 'pas', memory: '512m' });
+      report(
+        'live: pas plan carries the pas port range',
+        JSON.stringify(pasPlan.container.ports) === JSON.stringify([{ app: 'pas', range: [17002, 17009] }]),
+        JSON.stringify(pasPlan.container.ports),
+      );
+      const add = m.executeEnvAdd(pasPlan);
+      const published = add.ports ?? [];
+      report(
+        'live: pas box publishes one port in 17002-17009 and the add result lists it',
+        published.length === 1 &&
+          published[0].app === 'pas' &&
+          published[0].port >= 17002 &&
+          published[0].port <= 17009,
+        JSON.stringify(published),
+      );
+      const listed = m.envList().find((e) => e.name === pasName);
+      report(
+        'live: env ls lists the published port',
+        JSON.stringify(listed?.ports) === JSON.stringify(published),
+        JSON.stringify(listed?.ports),
+      );
+    } finally {
+      if (pasPlan) {
+        const rm = m.executeEnvRm(m.planEnvRm(pasName));
+        report(
+          'live: env rm removes the pas box (container + worktree + ref)',
+          !fs.existsSync(path.join(m.envsRoot(), pasName)),
+          JSON.stringify(rm.notes),
+        );
+      }
+    }
+
+    const exName = `envtools-e2e-exhaust-${Date.now()}`;
+    const holders = [];
+    try {
+      for (let p = 17012; p <= 17019; p++) {
+        const holder = `envtools-e2e-holder-${p}`;
+        require('node:child_process').spawnSync(
+          'docker',
+          ['run', '-d', '--name', holder, '-p', `${p}:${p}`, m.DEFAULT_IMAGE, 'sleep', 'infinity'],
+          { encoding: 'utf8' },
+        );
+        holders.push(holder);
+      }
+      let exhaustError = '';
+      try {
+        m.executeEnvAdd(m.planEnvAdd({ name: exName, repo: 'qs', memory: '512m' }));
+      } catch (e) {
+        exhaustError = String(e);
+      }
+      report(
+        'live: exhausted qs range fails loud naming the range and rolls back clean',
+        exhaustError.includes('no free port in 17012-17019') &&
+          exhaustError.includes('rolled back') &&
+          !fs.existsSync(path.join(m.envsRoot(), exName)) &&
+          require('node:child_process').spawnSync('docker', ['inspect', `sf-dev-${exName}`], {
+            encoding: 'utf8',
+          }).status !== 0 &&
+          require('node:child_process')
+            .spawnSync(
+              'git',
+              ['-C', path.join(m.workspaceRoot(), 'quant-studio'), 'branch', '--list', exName],
+              {
+                encoding: 'utf8',
+              },
+            )
+            .stdout.trim() === '',
+        exhaustError.split('\n')[0],
+      );
+    } finally {
+      for (const h of holders) {
+        require('node:child_process').spawnSync('docker', ['rm', '-f', h], { encoding: 'utf8' });
+      }
+      try {
+        m.executeEnvRm(m.planEnvRm(exName));
+      } catch {}
+    }
+  }
+
+  console.log('mount-source resolver (fake docker on PATH)');
+  const stubRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'docker-stub-'));
+  const savedPath = process.env.PATH;
+  const savedWsDir = process.env.WORKSPACE_HOST_DIR;
+  try {
+    const pasVolumeMount = {
+      Type: 'volume',
+      Name: 'pas-config',
+      Source: '/var/lib/docker/volumes/pas-config/_data',
+      Destination: '/home/user/.config/pi-agent-studio',
+      Driver: 'local',
+      Mode: 'rw',
+      RW: true,
+      Propagation: '',
+    };
+    const mountReply = JSON.stringify([
+      {
+        Type: 'bind',
+        Source: '/host/workspaces/sf',
+        Destination: '/workspace',
+        Mode: 'rw',
+        RW: true,
+        Propagation: 'rprivate',
+      },
+      pasVolumeMount,
+    ]);
+    const noMountReply = JSON.stringify([pasVolumeMount]);
+    writeDockerStub(stubRoot, 'mount', mountReply);
+    writeDockerStub(stubRoot, 'nomount', noMountReply);
+    writeDockerStub(stubRoot, 'fail');
+    delete process.env.WORKSPACE_HOST_DIR;
+    process.env.PATH = `${path.join(stubRoot, 'mount')}:${savedPath}`;
+    report(
+      'resolver: pas /workspace mount source wins when the env is unset',
+      m.resolveMountSource() === '/host/workspaces/sf',
+      m.resolveMountSource(),
+    );
+    process.env.PATH = `${path.join(stubRoot, 'fail')}:${savedPath}`;
+    process.env.WORKSPACE_HOST_DIR = '/host/workspaces/from-env';
+    report(
+      'resolver: WORKSPACE_HOST_DIR wins without consulting docker',
+      m.resolveMountSource() === '/host/workspaces/from-env',
+    );
+    delete process.env.WORKSPACE_HOST_DIR;
+    let resolverError = '';
+    try {
+      m.resolveMountSource();
+    } catch (e) {
+      resolverError = String(e);
+    }
+    report(
+      'resolver: neither source → loud failure naming both',
+      resolverError.includes('WORKSPACE_HOST_DIR') && resolverError.includes('pas'),
+      resolverError,
+    );
+    process.env.PATH = `${path.join(stubRoot, 'nomount')}:${savedPath}`;
+    resolverError = '';
+    try {
+      m.resolveMountSource();
+    } catch (e) {
+      resolverError = String(e);
+    }
+    report(
+      'resolver: a pas container without a /workspace mount is not a source',
+      resolverError.includes('WORKSPACE_HOST_DIR') && resolverError.includes('pas'),
+    );
+  } finally {
+    process.env.PATH = savedPath;
+    if (savedWsDir === undefined) delete process.env.WORKSPACE_HOST_DIR;
+    else process.env.WORKSPACE_HOST_DIR = savedWsDir;
+    fs.rmSync(stubRoot, { recursive: true, force: true });
   }
 
   console.log('workspace root resolution');
-  const os = require('node:os');
   const fakeWs = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-'));
   for (const d of ['pi-agent-studio', 'StudioFramework', '.branch']) {
     fs.mkdirSync(path.join(fakeWs, d));
@@ -217,6 +418,19 @@ async function main() {
 
   console.log(fail === 0 ? `check:envtools PASSED (${pass} ✓)` : `check:envtools FAILED (${fail} ✗)`);
   process.exitCode = fail === 0 ? 0 : 1;
+}
+
+function writeDockerStub(root, name, reply) {
+  const dir = path.join(root, name);
+  fs.mkdirSync(dir, { recursive: true });
+  let body = '';
+  let status = 1;
+  if (reply !== undefined) {
+    fs.writeFileSync(path.join(dir, 'reply.json'), reply);
+    body = `cat ${path.join(dir, 'reply.json')}\n`;
+    status = 0;
+  }
+  fs.writeFileSync(path.join(dir, 'docker'), `#!/bin/sh\n${body}exit ${status}\n`, { mode: 0o755 });
 }
 
 function pathToFileURL(p) {

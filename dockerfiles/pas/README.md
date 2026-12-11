@@ -11,9 +11,10 @@ root is `PI_STUDIO_APP_DIR`.
 - `Dockerfile` — three stages on the shared workspace base image (`base`,
   provided as a build context by the runner — see below):
   - `pas-base`: the four XDG product homes pre-created for `linuxbrew`;
-  - `dev`: toolchain + Playwright chromium, pinned to the repo's playwright
-    devDependency, browsers in `/home/linuxbrew/.cache/ms-playwright` — this is
-    the cockpit image and the family the `sf-dev-*` sandbox images build on;
+  - `dev`: `FROM devbase` — the runner's browser tier (Playwright chromium,
+    the workspace's single `^1.64.1` pin, with the apt libs) — plus the XDG
+    homes; this is the cockpit image and the family the `sf-dev-*` sandbox
+    images build on;
   - `deploy` (default target): bakes the pair — `npm ci` per lockfile for
     StudioFramework and pi-agent-studio, sources copied, `npm run build` — with
     `PI_STUDIO_APP_DIR=/app`, `PI_STUDIO_SERVE=dist` (the backend-only serve
@@ -28,11 +29,13 @@ root is `PI_STUDIO_APP_DIR`.
   (`sf-pas-deploy:latest`): no workspace/socket mounts, `PI_STUDIO_SERVE: dist`
   in the environment.
 
-The shared base image and the multi-service compose that wires it live at the
-workspace root next to this repo (`docker-compose.yml` + `dockerfiles/base` —
-pas, openclaw and future services all build `FROM` the one brew-union base so
-its ~10 GB layer exists once). Builds are wired there; these compose files are
-run references.
+The shared images and the multi-service compose that wires them live at the
+workspace root next to this repo (`docker-compose.yml` + `dockerfiles/base` +
+`dockerfiles/devbase`): `sf-base` (debian:trixie-slim + the current-tool
+channels — node, docker CLI, rustup, uv) is the layer every service builds
+`FROM`; `sf-dev-base` adds the Playwright browsers for the dev family
+(suite-running images only — the deploy appliance stays browser-free). Builds
+are wired there; these compose files are run references.
 
 ## Build
 
@@ -50,7 +53,7 @@ Standalone from a pair checkout (build the base first — `docker build -t
 sf-base:latest <workspace-root>/dockerfiles/base`):
 
 ```sh
-docker build --target dev -t sf-pas-dev:latest -f dockerfiles/pas/Dockerfile --build-context base=docker-image://sf-base:latest .
+docker build --target dev -t sf-pas-dev:latest -f dockerfiles/pas/Dockerfile --build-context base=docker-image://sf-base:latest --build-context devbase=docker-image://sf-dev-base:latest .
 docker build -t sf-pas-deploy:latest -f dockerfiles/pas/Dockerfile --build-context base=docker-image://sf-base:latest --build-context sf=../StudioFramework .
 ```
 

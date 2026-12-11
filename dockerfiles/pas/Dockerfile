@@ -11,15 +11,16 @@ RUN mkdir -p \
 
 USER linuxbrew
 
-FROM pas-base AS dev
+FROM devbase AS dev
 
 USER root
 
-ENV PLAYWRIGHT_BROWSERS_PATH=/home/linuxbrew/.cache/ms-playwright
-
-RUN rm -f /etc/apt/sources.list.d/github-cli.list && \
-    npx -y playwright@1.64.1 install --with-deps chromium && \
-    chown -R linuxbrew:linuxbrew /home/linuxbrew/.cache/ms-playwright
+RUN mkdir -p \
+        /home/linuxbrew/.config/pi-agent-studio \
+        /home/linuxbrew/.local/share/pi-agent-studio \
+        /home/linuxbrew/.local/state/pi-agent-studio \
+        /home/linuxbrew/.cache/pi-agent-studio && \
+    chown -R linuxbrew:linuxbrew /home/linuxbrew/.config /home/linuxbrew/.local /home/linuxbrew/.cache/pi-agent-studio
 
 USER linuxbrew
 

@@ -287,6 +287,51 @@ async function main() {
         m.executeEnvRm(m.planEnvRm(exName));
       } catch {}
     }
+
+    const ghostName = `envtools-e2e-ghost-${Date.now()}`;
+    const ghostContainer = `sf-dev-${ghostName}`;
+    const holder = require('node:child_process').spawnSync(
+      'docker',
+      ['run', '-d', '--name', ghostContainer, m.DEFAULT_IMAGE, 'sleep', 'infinity'],
+      { encoding: 'utf8' },
+    );
+    let ghostError = '';
+    let ghostGone = false;
+    try {
+      if (holder.status !== 0) {
+        ghostError = `holder container failed to start: ${(holder.stderr || holder.stdout || '').trim()}`;
+      } else {
+        try {
+          m.executeEnvAdd(m.planEnvAdd({ name: ghostName, repo: 'sf', memory: '512m' }));
+          ghostError = 'executeEnvAdd unexpectedly succeeded';
+        } catch (e) {
+          ghostError = String(e);
+        }
+        ghostGone =
+          require('node:child_process').spawnSync('docker', ['inspect', ghostContainer], {
+            encoding: 'utf8',
+          }).status !== 0;
+      }
+    } finally {
+      try {
+        m.executeEnvRm(m.planEnvRm(ghostName));
+      } catch {}
+    }
+    report(
+      'live: non-port docker run failure rolls back and leaves no container behind',
+      holder.status === 0 &&
+        ghostError.includes('rolled back') &&
+        ghostGone &&
+        !fs.existsSync(path.join(m.envsRoot(), ghostName)) &&
+        require('node:child_process')
+          .spawnSync(
+            'git',
+            ['-C', path.join(m.workspaceRoot(), 'StudioFramework'), 'branch', '--list', ghostName],
+            { encoding: 'utf8' },
+          )
+          .stdout.trim() === '',
+      ghostError.split('\n')[0],
+    );
   }
 
   console.log('mount-source resolver (fake docker on PATH)');
@@ -319,6 +364,8 @@ async function main() {
     writeDockerStub(stubRoot, 'mount', mountReply);
     writeDockerStub(stubRoot, 'nomount', noMountReply);
     writeDockerStub(stubRoot, 'fail');
+    const recLog = path.join(stubRoot, 'rec', 'argv.log');
+    writeDockerStub(stubRoot, 'rec', mountReply, recLog);
     delete process.env.WORKSPACE_HOST_DIR;
     process.env.PATH = `${path.join(stubRoot, 'mount')}:${savedPath}`;
     report(
@@ -326,13 +373,27 @@ async function main() {
       m.resolveMountSource() === '/host/workspaces/sf',
       m.resolveMountSource(),
     );
-    process.env.PATH = `${path.join(stubRoot, 'fail')}:${savedPath}`;
+    process.env.PATH = `${path.join(stubRoot, 'rec')}:${savedPath}`;
     process.env.WORKSPACE_HOST_DIR = '/host/workspaces/from-env';
+    fs.rmSync(recLog, { force: true });
+    const envValue = m.resolveMountSource();
     report(
       'resolver: WORKSPACE_HOST_DIR wins without consulting docker',
-      m.resolveMountSource() === '/host/workspaces/from-env',
+      envValue === '/host/workspaces/from-env' && !fs.existsSync(recLog),
+      fs.existsSync(recLog) ? `docker invoked: ${fs.readFileSync(recLog, 'utf8').trim()}` : envValue,
     );
     delete process.env.WORKSPACE_HOST_DIR;
+    fs.rmSync(recLog, { force: true });
+    const dockerValue = m.resolveMountSource();
+    const recArgv = fs.existsSync(recLog) ? fs.readFileSync(recLog, 'utf8').trim().split('\n') : [];
+    report(
+      'resolver: env unset consults docker exactly once with inspect -f <mounts> pas',
+      dockerValue === '/host/workspaces/sf' &&
+        recArgv.length === 1 &&
+        recArgv[0] === 'inspect -f {{json .Mounts}} pas',
+      `${dockerValue} argv=${JSON.stringify(recArgv)}`,
+    );
+    process.env.PATH = `${path.join(stubRoot, 'fail')}:${savedPath}`;
     let resolverError = '';
     try {
       m.resolveMountSource();
@@ -420,14 +481,15 @@ async function main() {
   process.exitCode = fail === 0 ? 0 : 1;
 }
 
-function writeDockerStub(root, name, reply) {
+function writeDockerStub(root, name, reply, logPath) {
   const dir = path.join(root, name);
   fs.mkdirSync(dir, { recursive: true });
   let body = '';
   let status = 1;
+  if (logPath) body += `printf '%s\\n' "$*" >> ${JSON.stringify(logPath)}\n`;
   if (reply !== undefined) {
     fs.writeFileSync(path.join(dir, 'reply.json'), reply);
-    body = `cat ${path.join(dir, 'reply.json')}\n`;
+    body += `cat ${path.join(dir, 'reply.json')}\n`;
     status = 0;
   }
   fs.writeFileSync(path.join(dir, 'docker'), `#!/bin/sh\n${body}exit ${status}\n`, { mode: 0o755 });

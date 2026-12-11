@@ -242,7 +242,6 @@ export function executeEnvAdd(plan) {
     const c = plan.container;
     const mountSource = resolveMountSource();
     const { containerId, ports } = runContainer(c, mountSource);
-    done.push({ kind: 'container', id: containerId });
     return {
       name: plan.name,
       repos: plan.repos.map((w) => ({ repo: w.repo, branch: w.branch, worktree: w.worktree })),
@@ -252,10 +251,12 @@ export function executeEnvAdd(plan) {
       ports,
     };
   } catch (e) {
+    try {
+      run('docker', ['rm', '-f', plan.container.name]);
+    } catch {}
     for (const step of [...done].reverse()) {
       try {
-        if (step.kind === 'container') run('docker', ['rm', '-f', plan.container.name]);
-        else if (step.kind === 'worktree')
+        if (step.kind === 'worktree')
           run('git', ['-C', step.sourceRepo, 'worktree', 'remove', '--force', step.path]);
         else if (step.kind === 'branch')
           run('git', [

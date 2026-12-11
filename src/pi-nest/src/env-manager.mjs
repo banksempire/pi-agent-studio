@@ -171,6 +171,13 @@ function pasWorkspaceMountSource() {
 }
 
 const PORT_TAKEN_RE = /port is already (allocated|in use)/i;
+const NAME_CONFLICT_RE = /Conflict\. The container name/;
+
+function containerExists(name) {
+  if (!dockerCliAvailable()) return false;
+  const r = spawnSync('docker', ['inspect', '--type=container', name], { encoding: 'utf8' });
+  return r.status === 0;
+}
 
 function dockerRunArgs(container, mountSource, ports) {
   const args = ['run', '-d', '--name', container.name, '-v', `${mountSource}:/workspace`];
@@ -224,7 +231,13 @@ function runContainer(container, mountSource) {
 }
 
 export function executeEnvAdd(plan) {
+  if (containerExists(plan.container.name)) {
+    throw new Error(
+      `a container named ${plan.container.name} already exists — env rm ${plan.name} first, or pick another name`,
+    );
+  }
   const done = [];
+  let ranContainer = false;
   try {
     for (const w of plan.repos) {
       run('git', ['-C', w.sourceRepo, 'branch', plan.name]);
@@ -241,6 +254,7 @@ export function executeEnvAdd(plan) {
     }
     const c = plan.container;
     const mountSource = resolveMountSource();
+    ranContainer = true;
     const { containerId, ports } = runContainer(c, mountSource);
     return {
       name: plan.name,
@@ -251,9 +265,11 @@ export function executeEnvAdd(plan) {
       ports,
     };
   } catch (e) {
-    try {
-      run('docker', ['rm', '-f', plan.container.name]);
-    } catch {}
+    if (ranContainer && !NAME_CONFLICT_RE.test(String(e?.message ?? e))) {
+      try {
+        run('docker', ['rm', '-f', plan.container.name]);
+      } catch {}
+    }
     for (const step of [...done].reverse()) {
       try {
         if (step.kind === 'worktree')

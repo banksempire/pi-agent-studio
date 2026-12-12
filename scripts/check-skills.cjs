@@ -3,10 +3,11 @@ const path = require('node:path');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const PRODUCT_SKILLS = path.join(PRODUCT_ROOT, 'skills');
-const WORKSPACE_SKILLS = '/workspace/sf/.pi/skills';
 
 const SKILLS = ['pdca', 'debug', 'pi-studio-services', 'forum'];
+const GENERIC_NON_PRODUCT_PAIR_SKILLS = new Set(['pdca', 'debug', 'forum']);
 const ROLE_SKILLS = ['pdca', 'debug'];
+const VALID_TIERS = new Set(['high', 'mid', 'low']);
 
 function makeReporter() {
   let failed = false;
@@ -21,35 +22,31 @@ function frontmatterOf(content) {
   const m = String(content).match(/^---\n([\s\S]*?)\n---/);
   if (!m) return null;
   const fm = {};
+  const raw = {};
   for (const line of m[1].split('\n')) {
     const kv = line.match(/^(name|description):\s*(.*)$/);
-    if (kv) fm[kv[1]] = kv[2].trim().replace(/^"(.*)"$/, '$1');
+    if (kv) {
+      raw[kv[1]] = kv[2].trim();
+      fm[kv[1]] = kv[2].trim().replace(/^"(.*)"$/, '$1');
+    }
   }
-  return fm;
+  return { fm, raw };
 }
 
-function normalizeWorkspace(name, content) {
-  let out = String(content);
-  if (name === 'debug') {
-    out = out.replace(/^description: ([^\n]+)$/m, (line, value) => {
-      const v = value.trim();
-      return v.startsWith('"') ? line : `description: "${v}"`;
-    });
+function ancestorProjectSkillDirs(startDir) {
+  const dirs = [];
+  let cur = path.dirname(path.resolve(startDir));
+  while (true) {
+    const candidate = path.join(cur, '.pi', 'skills');
+    if (fs.existsSync(candidate)) dirs.push(candidate);
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
   }
-  if (name === 'pdca') {
-    out = out.replaceAll(
-      'workspace workflow in `/workspace/sf/AGENTS.md`',
-      "workspace workflow in the pair root's `AGENTS.md`",
-    );
-    out = out.replaceAll(
-      'v2 board at `/workspace/sf/.forum` (`PI_STUDIO_FORUM_DIR`)',
-      'v2 board under the PAS state root (`states/forum/`)',
-    );
-  }
-  return out;
+  return dirs;
 }
 
-function machineLayoutRefs(content) {
+function leakRefs(name, content) {
   const hits = [];
   if (content.includes('/workspace/')) hits.push('/workspace/ path');
   if (content.includes('/home/')) hits.push('/home/ path');
@@ -57,66 +54,95 @@ function machineLayoutRefs(content) {
   if (/PI_STUDIO_FORUM_DIR|PI_STUDIO_SESSIONS|PI_STUDIO_STATE_DIR|PI_STUDIO_CONFIG_DIR/.test(content))
     hits.push('removed path-type env var');
   if (/1700\d|1701\d|7494|8494|8495/.test(content)) hits.push('hardcoded port');
+  if (/quant-studio|qs-server|\bQS_/.test(content)) hits.push('quant-studio reference');
+  if (/states\/forum/.test(content)) hits.push('stale states/forum path');
+  if (/(?<!git )worktree (?:add-task|rm-task|add\b|rm\b)/.test(content))
+    hits.push('removed CLI worktree command');
+  if (/biome check/.test(content)) hits.push('workspace-specific biome check');
+  if (GENERIC_NON_PRODUCT_PAIR_SKILLS.has(name) && /StudioFramework/.test(content))
+    hits.push('StudioFramework reference in generic skill');
   return hits;
 }
 
 (async () => {
   const { report, isFailed } = makeReporter();
-  console.log('pi-agent-studio product skills drift guard');
+  const ancestorSkillDirs = ancestorProjectSkillDirs(PRODUCT_ROOT);
+  console.log('pi-agent-studio product skills guard');
   console.log(
-    'rules: debug+pdca must equal the workspace copy byte-for-byte once the mirrored-in-waiting',
-    'genericizations are applied to the workspace copy (idempotent, no-op after the coordinator mirrors them);',
-    'pi-studio-services+forum are deliberately genericized, so only their frontmatter name/description and',
-    'existence are asserted — the workspace copies may drift in their machine-specific parts;',
-    'pair assertions apply only while the workspace copy exists (removed at cutover)',
+    'rules: product skills must have valid frontmatter, pass workspace/machine leak checks, ship valid roles.json',
+    'where declared, and never be shadowed by duplicate copies under an ancestor .pi/skills directory',
   );
 
   for (const name of SKILLS) {
     const productPath = path.join(PRODUCT_SKILLS, name, 'SKILL.md');
     report(`${name}: product SKILL.md exists`, fs.existsSync(productPath), productPath);
     if (!fs.existsSync(productPath)) continue;
+
     const product = fs.readFileSync(productPath, 'utf-8');
-    const fm = frontmatterOf(product);
+    const parsed = frontmatterOf(product);
+    const fm = parsed?.fm ?? null;
+    const rawDesc = parsed?.raw?.description ?? '';
     report(`${name}: frontmatter name matches dir`, fm?.name === name, `name=${fm?.name}`);
     report(
       `${name}: frontmatter description non-empty`,
       typeof fm?.description === 'string' && fm.description.trim() !== '',
     );
-    const refs = machineLayoutRefs(product);
-    report(`${name}: product copy free of machine layout refs`, refs.length === 0, refs.join(', '));
-
-    const workspacePath = path.join(WORKSPACE_SKILLS, name, 'SKILL.md');
-    if (!fs.existsSync(workspacePath)) {
-      report(`${name}: workspace copy absent (post-cutover) — pair assertions skipped`, true);
-      continue;
-    }
-    const workspace = fs.readFileSync(workspacePath, 'utf-8');
-    if (name === 'pi-studio-services' || name === 'forum') {
-      const wfm = frontmatterOf(workspace);
-      report(
-        `${name}: workspace copy frontmatter name/description match product (body may drift in machine-specific parts)`,
-        wfm?.name === fm.name && wfm?.description === fm.description,
-        `workspace name=${wfm?.name} descMatch=${wfm?.description === fm.description}`,
-      );
-      continue;
-    }
-    const normalized = normalizeWorkspace(name, workspace);
+    const colonSafe = !rawDesc.includes(': ') || (rawDesc.startsWith('"') && rawDesc.endsWith('"'));
     report(
-      `${name}: workspace SKILL.md matches product copy (after idempotent genericization substitutions)`,
-      normalized === product,
-      normalized === product ? '' : `run diff ${workspacePath} ${productPath}`,
+      `${name}: frontmatter description YAML-safe (quoted when containing ': ')`,
+      colonSafe,
+      colonSafe ? '' : rawDesc.slice(0, 80),
     );
+    const refs = leakRefs(name, product);
+    report(`${name}: product SKILL.md free of machine/workspace leaks`, refs.length === 0, refs.join(', '));
+
+    const shadows = ancestorSkillDirs
+      .flatMap((dir) => [path.join(dir, name, 'SKILL.md'), path.join(dir, name, 'roles.json')])
+      .filter((p) => fs.existsSync(p));
+    report(
+      `${name}: no duplicate copy in ancestor .pi/skills shadowing the product skill`,
+      shadows.length === 0,
+      shadows.join(', '),
+    );
+
     if (ROLE_SKILLS.includes(name)) {
       const productRoles = path.join(PRODUCT_SKILLS, name, 'roles.json');
-      const workspaceRoles = path.join(WORKSPACE_SKILLS, name, 'roles.json');
-      report(`${name}: product roles.json exists`, fs.existsSync(productRoles));
-      if (!fs.existsSync(workspaceRoles)) {
-        report(`${name}: workspace roles.json absent (post-cutover) — pair assertion skipped`, true);
-        continue;
+      report(`${name}: product roles.json exists`, fs.existsSync(productRoles), productRoles);
+      if (fs.existsSync(productRoles)) {
+        const rawRoles = fs.readFileSync(productRoles, 'utf-8');
+        let rolesObj = null;
+        let parseErr = '';
+        try {
+          rolesObj = JSON.parse(rawRoles);
+        } catch (err) {
+          parseErr = String(err?.message ?? err);
+        }
+        const entries =
+          rolesObj && typeof rolesObj.roles === 'object' && rolesObj.roles !== null
+            ? Object.entries(rolesObj.roles)
+            : [];
+        const validEntries =
+          entries.length > 0 &&
+          entries.every(
+            ([, entry]) =>
+              entry &&
+              typeof entry === 'object' &&
+              VALID_TIERS.has(entry.tier) &&
+              typeof entry.contract === 'string' &&
+              entry.contract.trim() !== '',
+          );
+        report(
+          `${name}: product roles.json valid with non-empty role entries`,
+          parseErr === '' && validEntries,
+          parseErr || `roles=${entries.map(([k]) => k).join(',')}`,
+        );
+        const roleRefs = leakRefs(name, rawRoles);
+        report(
+          `${name}: product roles.json free of machine/workspace leaks`,
+          roleRefs.length === 0,
+          roleRefs.join(', '),
+        );
       }
-      const a = fs.readFileSync(productRoles);
-      const b = fs.readFileSync(workspaceRoles);
-      report(`${name}: roles.json byte-identical to workspace copy`, a.equals(b));
     }
   }
 

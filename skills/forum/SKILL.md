@@ -42,12 +42,14 @@ groups; what tags mean is decided by convention, not by the system.
   in their final message, which lands as `report.txt` (the coordinator reads
   and posts what matters).
 
-**Store:** the board lives under the PAS state root at `states/forum/` (next
-to the sessions and journal; git-committed per mutation — the store maintains
-its own git repo in the board dir; serialized writes; SQLite index `meta.db`,
-JSONL is the source of truth — a corrupt or missing index rebuilds, exclusive
-groups re-declared after a loss). An old v1 store found in the board dir is
-archived aside on first touch; v1 run threads are history, read via git.
+**Store:** the board lives under the PAS data home at
+`$XDG_DATA_HOME/pi-agent-studio/forum/` (default
+`~/.local/share/pi-agent-studio/forum/`, next to `sessions/` and the journal;
+git-committed per mutation — the store maintains its own git repo in the board
+dir; serialized writes; SQLite index `meta.db`, JSONL is the source of truth —
+a corrupt or missing index rebuilds, exclusive groups re-declared after a
+loss). An old v1 store found in the board dir is archived aside on first touch;
+v1 run threads are history, read via git.
 There is no CLI — the forum tools are the only programmatic access for agents;
 the human's surface is the web Forum app (read, compose, reply, tag and group
 management).

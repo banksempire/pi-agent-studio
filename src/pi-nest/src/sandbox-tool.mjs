@@ -14,18 +14,32 @@ const MAX_TIMEOUT_SEC = Math.floor(2_147_483_647 / 1000);
 const UPDATE_INTERVAL_MS = 150;
 const KEEPALIVE_INTERVAL_MS = 60_000;
 const TERM_GRACE_MS = 500;
-const KILL_ESCALATE_MS = 250;
+const KILL_ESCALATE_MS = 2000;
+const KILL_CLOSE_BEAT_MS = 150;
 const INSPECT_TIMEOUT_MS = 15_000;
 
 const REMOTE_KILL_SCRIPT = [
-  'for d in /proc/[0-9]*; do',
-  '  p=$(basename "$d")',
+  'id="$1"',
+  'sig="$2"',
+  'mygrp=""',
+  `read -r mstat 2>/dev/null < "/proc/$$/stat" && { rest="\${mstat##*) }"; set -- $rest; mygrp="$3"; }`,
+  'declare -A seen=()',
+  "while IFS= read -r -d '' f; do",
+  `  p=\${f#/proc/}`,
+  `  p=\${p%/environ}`,
   '  [ "$p" = "$$" ] && continue',
-  '  grep -Fzxq "PI_SANDBOX_EXEC_ID=$1" "$d/environ" 2>/dev/null || continue',
-  '  g=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d "[:space:]")',
-  '  [ -n "$g" ] && [ "$g" != "1" ] && printf "%s\\n" "$g"',
-  'done | sort -u | while IFS= read -r g; do',
-  '  kill "-$2" -- "-$g" 2>/dev/null || true',
+  '  read -r stat 2>/dev/null < "/proc/$p/stat" || continue',
+  `  rest="\${stat##*) }"`,
+  '  [ -n "$rest" ] || continue',
+  '  set -- $rest',
+  '  g="$3"',
+  '  [ -n "$g" ] || continue',
+  '  [ "$g" = "$mygrp" ] && continue',
+  '  [ "$g" = "1" ] && continue',
+  '  seen["$g"]=1',
+  'done < <(grep -FzxZl "PI_SANDBOX_EXEC_ID=$id" /proc/[0-9]*/environ 2>/dev/null)',
+  `for g in "\${!seen[@]}"; do`,
+  '  kill "-$sig" -- "-$g" 2>/dev/null || true',
   'done',
 ].join('\n');
 
@@ -67,7 +81,7 @@ function kill9(child) {
 async function containerState(container, signal) {
   return await new Promise((resolve, reject) => {
     const child = spawn('docker', ['inspect', '-f', '{{.State.Status}}', container], {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
     });
     let out = '';
     let settled = false;
@@ -98,12 +112,16 @@ async function containerState(container, signal) {
   });
 }
 
-function clipTailUtf8(line, maxBytes) {
+function splitTailUtf8(line, maxBytes) {
   const buf = Buffer.from(line, 'utf8');
-  if (buf.length <= maxBytes) return line;
+  if (buf.length <= maxBytes) return ['', line];
   let start = buf.length - maxBytes;
   while (start < buf.length && buf[start] >= 0x80 && buf[start] <= 0xbf) start += 1;
-  return buf.slice(start).toString('utf8');
+  return [buf.slice(0, start).toString('utf8'), buf.slice(start).toString('utf8')];
+}
+
+function clipTailUtf8(line, maxBytes) {
+  return splitTailUtf8(line, maxBytes)[1];
 }
 
 function createOutputSink(spillPath) {
@@ -114,6 +132,8 @@ function createOutputSink(spillPath) {
   let totalBytes = 0;
   let spillStream = null;
   let spillError = null;
+  let openLine = false;
+  const partials = [];
 
   const lineBytes = (line) => Buffer.byteLength(line, 'utf8');
 
@@ -133,18 +153,44 @@ function createOutputSink(spillPath) {
     spillStream.write(text);
   }
 
-  function acceptLine(line) {
+  function spillOpen() {
+    if (spillStream || spillError) return;
+    openSpill();
+    if (spillStream) spillWrite(head.join(''));
+    head.length = 0;
+  }
+
+  function maybeSpillOpen() {
+    if (!spillStream && !spillError && (totalLines > MAX_OUTPUT_LINES || totalBytes > MAX_OUTPUT_BYTES)) {
+      spillOpen();
+    }
+  }
+
+  function sealOpenLine() {
+    if (!openLine) return;
+    openLine = false;
+    totalBytes += 1;
+    if (spillStream) spillWrite('\n');
+    if (head.length > 0) head[head.length - 1] += '\n';
+    if (tail.length > 0) {
+      tail[tail.length - 1] += '\n';
+      tailBytes += 1;
+    }
+  }
+
+  function spillPartial(prefix) {
+    totalBytes += lineBytes(prefix);
+    spillOpen();
+    if (spillStream) spillWrite(prefix);
+  }
+
+  function acceptLine(line, eol = true) {
+    sealOpenLine();
     totalLines += 1;
     totalBytes += lineBytes(line);
-    if (!spillStream && !spillError && (totalLines > MAX_OUTPUT_LINES || totalBytes > MAX_OUTPUT_BYTES)) {
-      openSpill();
-      if (spillStream) {
-        spillWrite(head.join(''));
-        head.length = 0;
-      }
-    }
+    maybeSpillOpen();
     if (spillStream) spillWrite(line);
-    else head.push(line);
+    else if (!spillError) head.push(line);
     tail.push(line);
     tailBytes += lineBytes(line);
     while (tail.length > MAX_OUTPUT_LINES || (tail.length > 1 && tailBytes > MAX_OUTPUT_BYTES)) {
@@ -154,20 +200,33 @@ function createOutputSink(spillPath) {
       tail[0] = clipTailUtf8(tail[0], MAX_OUTPUT_BYTES);
       tailBytes = lineBytes(tail[0]);
     }
+    openLine = !eol;
   }
 
   function makeFeeder() {
+    const slot = partials.push('') - 1;
     let carry = '';
     return {
       write(text) {
         if (!text) return;
-        const parts = (carry + text).split('\n');
-        carry = parts.pop() ?? '';
-        for (const line of parts) acceptLine(`${line}\n`);
+        if (text.includes('\n')) {
+          const parts = (carry + text).split('\n');
+          carry = parts.pop() ?? '';
+          for (const line of parts) acceptLine(`${line}\n`);
+        } else {
+          carry += text;
+        }
+        while (Buffer.byteLength(carry, 'utf8') > MAX_OUTPUT_BYTES) {
+          const [drop, keep] = splitTailUtf8(carry, MAX_OUTPUT_BYTES);
+          carry = keep;
+          spillPartial(drop);
+        }
+        partials[slot] = carry;
       },
       end() {
-        if (carry) acceptLine(carry);
+        if (carry) acceptLine(carry, false);
         carry = '';
+        partials[slot] = '';
       },
     };
   }
@@ -180,7 +239,8 @@ function createOutputSink(spillPath) {
   }
 
   function tailText() {
-    return tail.join('').replace(/\n$/, '');
+    const live = partials.filter((p) => p !== '').join('\n');
+    return (tail.join('') + live).replace(/\n$/, '');
   }
 
   function truncated() {
@@ -206,17 +266,28 @@ async function runExec({ built, container, execId, timeoutSec, signal, killSigna
   let aborted = false;
   let timedOut = false;
   let childClosed = false;
+  let child = null;
   let termHelper = null;
   let killHelper = null;
   let graceTimer = null;
   let escalateTimer = null;
+  let killBeatTimer = null;
 
   const stopHelper = (helper) => {
-    if (!helper || helper.exitCode !== null || helper.signalCode !== null) return;
+    if (!helper?.pid || helper.exitCode !== null || helper.signalCode !== null) return;
     try {
       process.kill(-helper.pid, 'SIGKILL');
     } catch {
       kill9(helper);
+    }
+  };
+
+  const killLocalChild = () => {
+    if (childClosed || !child?.pid) return;
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      kill9(child);
     }
   };
 
@@ -232,13 +303,23 @@ async function runExec({ built, container, execId, timeoutSec, signal, killSigna
       );
       helper.unref?.();
       helper.on('error', () => {});
-      if (sig === 'TERM') termHelper = helper;
-      else killHelper = helper;
+      if (sig === 'TERM') {
+        termHelper = helper;
+        return;
+      }
+      killHelper = helper;
+      helper.on('close', () => {
+        if (killBeatTimer || childClosed || !child?.pid) return;
+        killBeatTimer = setTimeout(() => {
+          killBeatTimer = null;
+          killLocalChild();
+        }, KILL_CLOSE_BEAT_MS);
+        killBeatTimer.unref?.();
+      });
     } catch {}
   };
 
   return await new Promise((resolve, reject) => {
-    let child = null;
     let terminating = false;
 
     const terminate = () => {
@@ -253,36 +334,28 @@ async function runExec({ built, container, execId, timeoutSec, signal, killSigna
         escalateTimer = setTimeout(() => {
           stopHelper(killHelper);
           killHelper = null;
-          if (childClosed || !child?.pid) return;
-          try {
-            process.kill(-child.pid, 'SIGKILL');
-          } catch {
-            kill9(child);
-          }
+          killLocalChild();
         }, KILL_ESCALATE_MS);
         escalateTimer.unref?.();
       }, TERM_GRACE_MS);
       graceTimer.unref?.();
     };
 
-    const pushUpdate = (force) => {
+    const pushUpdate = () => {
       if (!onUpdate || childClosed) return;
-      const now = Date.now();
-      if (!force && now - lastUpdateAt < UPDATE_INTERVAL_MS) return;
-      lastUpdateAt = now;
+      lastUpdateAt = Date.now();
       const body = sink.tailText();
       onUpdate({ content: [{ type: 'text', text: body ? `[${container}]\n${body}` : `[${container}]` }] });
     };
 
     const updateTimer = onUpdate
       ? setInterval(() => {
-          const now = Date.now();
-          if (dirty && now - lastUpdateAt >= UPDATE_INTERVAL_MS) {
+          if (dirty) {
             dirty = false;
-            pushUpdate(true);
-          } else if (now - lastUpdateAt >= KEEPALIVE_INTERVAL_MS) {
-            pushUpdate(true);
+            pushUpdate();
+            return;
           }
+          if (Date.now() - lastUpdateAt >= KEEPALIVE_INTERVAL_MS) pushUpdate();
         }, UPDATE_INTERVAL_MS)
       : null;
     updateTimer?.unref?.();
@@ -303,6 +376,7 @@ async function runExec({ built, container, execId, timeoutSec, signal, killSigna
       if (updateTimer) clearInterval(updateTimer);
       clearTimeout(graceTimer);
       clearTimeout(escalateTimer);
+      clearTimeout(killBeatTimer);
       stopHelper(termHelper);
       stopHelper(killHelper);
       signal?.removeEventListener('abort', onCallerAbort);

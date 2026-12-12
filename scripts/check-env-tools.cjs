@@ -178,6 +178,17 @@ async function main() {
     !/spawnSync|execSync|execFileSync/.test(sandboxSrc),
     (sandboxSrc.match(/spawnSync|execSync|execFileSync/g) ?? []).join(','),
   );
+  const killScriptSrc = (sandboxSrc.match(/const REMOTE_KILL_SCRIPT = \[([\s\S]*?)\]\.join/) ?? [])[1] ?? '';
+  report(
+    'remote kill script scans with one fork-free grep pass (no per-pid ps/basename/tr/sort forks)',
+    /\bgrep -FzxZl\b/.test(killScriptSrc) &&
+      /\bdeclare -A\b/.test(killScriptSrc) &&
+      !/\$\(ps /.test(killScriptSrc) &&
+      !/basename /.test(killScriptSrc) &&
+      !/\| tr /.test(killScriptSrc) &&
+      !/sort -u/.test(killScriptSrc),
+    JSON.stringify(killScriptSrc.split('\n').slice(0, 2)),
+  );
 
   console.log('registration wiring');
   const sub = fs.readFileSync(path.join(NEST, 'subagents.mjs'), 'utf8');
@@ -291,6 +302,69 @@ async function main() {
         'live: SIGKILL escalation kills the TERM-immune group (zero live sleep 20)',
         await zeroSurvivors(`sf-dev-${name}`, 'sleep 20'),
         '',
+      );
+
+      const manySignal = new AbortController();
+      const manyUpdates = [];
+      const manyStartedAt = Date.now();
+      const manyRun = liveTool.execute(
+        'live-abort-many',
+        { command: "trap '' TERM; for i in $(seq 1 100); do sleep 20 & done; echo READY; wait" },
+        manySignal.signal,
+        (u) => manyUpdates.push(u),
+      );
+      let manyReady = false;
+      for (let i = 0; i < 120 && !manyReady; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        manyReady = manyUpdates.some((u) => String(u?.content?.[0]?.text ?? '').includes('READY'));
+      }
+      if (manyReady) manySignal.abort();
+      let manyError = '';
+      try {
+        await manyRun;
+        manyError = 'unexpectedly succeeded';
+      } catch (e) {
+        manyError = String(e?.message || e);
+      }
+      const manyDuration = Date.now() - manyStartedAt;
+      report(
+        'live: abort with 100 TERM-immune children rejects with Command aborted',
+        manyReady && /Command aborted/.test(manyError),
+        `${manyReady} ${manyError.split('\n')[0]}`,
+      );
+      report(
+        'live: 100-process abort settles via the SIGKILL beat, not the dead-daemon fallback',
+        manyDuration < 2000,
+        `${manyDuration}ms`,
+      );
+      report(
+        'live: SIGKILL escalation leaves zero of the 100 TERM-immune children alive',
+        await zeroSurvivors(`sf-dev-${name}`, 'sleep 20'),
+        '',
+      );
+
+      const liveNoNlUpdates = [];
+      let liveNoNlText = '';
+      try {
+        const r = await liveTool.execute(
+          'live-nonewline',
+          { command: "printf working; sleep 1; printf '\\rdone\\n'" },
+          undefined,
+          (u) => liveNoNlUpdates.push(u),
+        );
+        liveNoNlText = String(r?.content?.[0]?.text ?? '');
+      } catch (e) {
+        liveNoNlText = `unexpected throw: ${String(e?.message || e)}`;
+      }
+      report(
+        'live: onUpdate carries the no-newline partial before completion',
+        liveNoNlUpdates.some((u) => String(u?.content?.[0]?.text ?? '').includes('working')),
+        `updates=${liveNoNlUpdates.length}`,
+      );
+      report(
+        'live: no-newline output lands as one clean line in the result',
+        liveNoNlText.endsWith('done'),
+        JSON.stringify(liveNoNlText),
       );
     } finally {
       const rm = m.executeEnvRm(m.planEnvRm(name));
@@ -670,17 +744,33 @@ async function main() {
     fs.existsSync(p) ? fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).length : 0;
   const streamArm = [
     '      echo line-1',
-    '      sleep 0.4',
+    '      sleep 0.6',
     '      echo line-2',
-    '      sleep 0.4',
+    '      sleep 0.6',
     '      echo line-3',
-    '      sleep 0.4',
+    '      sleep 0.6',
     '      echo line-4',
-    '      sleep 0.3',
+    '      sleep 0.6',
     '      exit 0',
     '      ;;',
   ];
   const failArm = ['      echo out-line', '      echo err-line >&2', '      exit 7', '      ;;'];
+  const glueArm = [
+    "      printf 'STDOUT_PART'",
+    "      printf 'STDERR_PART' >&2",
+    '      exit 0',
+    '      ;;',
+  ];
+  const progressArm = [
+    "      printf 'working'",
+    '      sleep 0.6',
+    "      printf '\\r50%%'",
+    '      sleep 0.6',
+    "      printf '\\rdone\\nALL DONE\\n'",
+    '      exit 0',
+    '      ;;',
+  ];
+  const killPreArm = ['      *" KILL"*)', '        sleep 30', '        exit 0', '        ;;'];
   const bigLinesArm = ['      seq -f "L%04g" 0 2499', '      exit 0', '      ;;'];
   const bigBytesArm = [
     '      i=1',
@@ -709,6 +799,9 @@ async function main() {
   const floodHangArm = ['      seq -f "F%05g" 0 2499', '      sleep 30', '      exit 0', '      ;;'];
   writeSandboxStub(sbStubRoot, 'stream', streamArm, sbLog('stream'));
   writeSandboxStub(sbStubRoot, 'fail', failArm, sbLog('fail'));
+  writeSandboxStub(sbStubRoot, 'glue', glueArm, sbLog('glue'));
+  writeSandboxStub(sbStubRoot, 'progress', progressArm, sbLog('progress'));
+  writeSandboxStub(sbStubRoot, 'killhang', streamArm, sbLog('killhang'), killPreArm);
   writeSandboxStub(sbStubRoot, 'biglines', bigLinesArm, sbLog('biglines'));
   writeSandboxStub(sbStubRoot, 'bigbytes', bigBytesArm, sbLog('bigbytes'));
   writeSandboxStub(sbStubRoot, 'hugeline', hugeLineArm, sbLog('hugeline'));
@@ -833,13 +926,19 @@ probe();
 
     const midRun = new AbortController();
     const abortStartedAt = Date.now();
+    const abortUpdates = [];
     const runPromise = tool.execute(
       'ab-2',
       { command: 'slow', container: fakeContainer },
       midRun.signal,
-      undefined,
+      (u) => abortUpdates.push(u),
     );
-    setTimeout(() => midRun.abort(), 250);
+    let sawLine1 = false;
+    for (let i = 0; i < 160 && !sawLine1; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      sawLine1 = abortUpdates.some((u) => String(u?.content?.[0]?.text ?? '').includes('line-1'));
+    }
+    if (sawLine1) midRun.abort();
     let midAbortError = '';
     try {
       await runPromise;
@@ -849,13 +948,18 @@ probe();
     }
     const abortDuration = Date.now() - abortStartedAt;
     report(
-      'mid-run abort rejects with Command aborted',
-      /Command aborted/.test(midAbortError),
-      midAbortError.split('\n')[0],
+      'mid-run abort waits for streamed output then rejects with Command aborted',
+      sawLine1 && /Command aborted/.test(midAbortError),
+      `line-1=${sawLine1} ${midAbortError.split('\n')[0]}`,
     );
     report(
-      'mid-run abort rejects promptly (well under the 1.5s exec)',
-      abortDuration < 1500,
+      'mid-run abort error carries the box marker and the streamed line',
+      midAbortError.includes(`[${fakeContainer}]`) && midAbortError.includes('line-1'),
+      midAbortError.split('\n').slice(0, 2).join(' | '),
+    );
+    report(
+      'mid-run abort settles promptly (well before the full exec)',
+      abortDuration < 2000,
       `${abortDuration}ms`,
     );
 
@@ -864,6 +968,7 @@ probe();
       Boolean(tool.parameters?.properties?.timeout),
       JSON.stringify(Object.keys(tool.parameters?.properties ?? {})),
     );
+    const invalidBefore = logLineCount(sbLog('stream'));
     for (const bad of [0, -5, NaN, Infinity, 2147484]) {
       let invalidError = '';
       try {
@@ -883,13 +988,18 @@ probe();
         invalidError.split('\n')[0],
       );
     }
+    report(
+      'invalid timeouts never touch docker',
+      logLineCount(sbLog('stream')) === invalidBefore,
+      `${logLineCount(sbLog('stream')) - invalidBefore} docker calls`,
+    );
 
     const timeoutStartedAt = Date.now();
     let timeoutError = '';
     try {
       await tool.execute(
         'to-2',
-        { command: 'slow', container: fakeContainer, timeout: 0.4 },
+        { command: 'slow', container: fakeContainer, timeout: 0.6 },
         undefined,
         undefined,
       );
@@ -899,15 +1009,98 @@ probe();
     }
     const timeoutDuration = Date.now() - timeoutStartedAt;
     report(
-      'timeout 0.4 rejects naming the duration',
-      /Command timed out after 0\.4 seconds/.test(timeoutError),
+      'timeout 0.6 rejects naming the duration',
+      /Command timed out after 0\.6 seconds/.test(timeoutError),
       timeoutError.split('\n')[0],
     );
-    report('timeout 0.4 rejects promptly (under 1.4s)', timeoutDuration < 1400, `${timeoutDuration}ms`);
+    report(
+      'timeout 0.6 rejects promptly with load-jitter headroom (under 2s against a >=2.4s exec)',
+      timeoutDuration < 2000,
+      `${timeoutDuration}ms`,
+    );
     report(
       'timeout preserves the partial output collected before firing',
       /line-1/.test(timeoutError),
       timeoutError.split('\n')[0],
+    );
+
+    process.env.PATH = `${path.join(sbStubRoot, 'glue')}:${sbSavedPath}`;
+    let glueText = '';
+    try {
+      const r = await tool.execute(
+        'gl-1',
+        { command: 'glue', container: fakeContainer },
+        undefined,
+        undefined,
+      );
+      glueText = String(r?.content?.[0]?.text ?? '');
+    } catch (e) {
+      glueText = `unexpected throw: ${String(e?.message || e)}`;
+    }
+    report(
+      'stdout and stderr without trailing newlines land on separate lines',
+      glueText.includes('STDOUT_PART\nSTDERR_PART') && !glueText.includes('STDOUT_PARTSTDERR_PART'),
+      JSON.stringify(glueText),
+    );
+
+    process.env.PATH = `${path.join(sbStubRoot, 'progress')}:${sbSavedPath}`;
+    const progressUpdates = [];
+    let progressText = '';
+    try {
+      const r = await tool.execute(
+        'pg-1',
+        { command: 'progress', container: fakeContainer },
+        undefined,
+        (u) => progressUpdates.push(u),
+      );
+      progressText = String(r?.content?.[0]?.text ?? '');
+    } catch (e) {
+      progressText = `unexpected throw: ${String(e?.message || e)}`;
+    }
+    report(
+      'no-newline progress streams non-empty onUpdate text before completion',
+      progressUpdates.some((u) => String(u?.content?.[0]?.text ?? '').includes('working')),
+      `updates=${progressUpdates.length}`,
+    );
+    report(
+      'carriage-return progress lands as one line in the final result',
+      progressText.includes('ALL DONE') && progressText.includes('working'),
+      JSON.stringify(progressText),
+    );
+
+    process.env.PATH = `${path.join(sbStubRoot, 'killhang')}:${sbSavedPath}`;
+    const killHangSignal = new AbortController();
+    const killHangUpdates = [];
+    const killHangStartedAt = Date.now();
+    const killHangRun = tool.execute(
+      'kh-1',
+      { command: 'slow', container: fakeContainer },
+      killHangSignal.signal,
+      (u) => killHangUpdates.push(u),
+    );
+    let killHangReady = false;
+    for (let i = 0; i < 160 && !killHangReady; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      killHangReady = killHangUpdates.some((u) => String(u?.content?.[0]?.text ?? '').includes('line-1'));
+    }
+    if (killHangReady) killHangSignal.abort();
+    let killHangError = '';
+    try {
+      await killHangRun;
+      killHangError = 'unexpectedly succeeded';
+    } catch (e) {
+      killHangError = String(e?.message || e);
+    }
+    const killHangDuration = Date.now() - killHangStartedAt;
+    report(
+      'hung remote KILL never arms the close beat and the child is reclaimed by the 2s fallback',
+      killHangReady && /Command aborted/.test(killHangError) && killHangDuration >= 2300,
+      `${killHangDuration}ms ${killHangError.split('\n').pop()}`,
+    );
+    report(
+      'hung remote KILL fallback still settles (under a 5s cap)',
+      killHangDuration < 5000,
+      `${killHangDuration}ms`,
     );
 
     process.env.PATH = `${path.join(sbStubRoot, 'fail')}:${sbSavedPath}`;
@@ -1100,7 +1293,7 @@ probe();
   process.exitCode = fail === 0 ? 0 : 1;
 }
 
-function writeSandboxStub(root, name, execArm, logPath) {
+function writeSandboxStub(root, name, execArm, logPath, preArm = []) {
   const dir = path.join(root, name);
   fs.mkdirSync(dir, { recursive: true });
   const body = [
@@ -1114,6 +1307,7 @@ function writeSandboxStub(root, name, execArm, logPath) {
     '    ;;',
     '  exec)',
     '    case "$*" in',
+    ...preArm,
     '      *"bash -lc "*)',
     ...execArm,
     '      *)',

@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const PRODUCT_ROOT = path.resolve(__dirname, '..');
@@ -54,6 +55,52 @@ async function main() {
     threw = String(e).includes('unknown repo');
   }
   report('unknown repo rejected with the option list', threw);
+
+  console.log('env-manager: port plan shapes');
+  report(
+    'pair plan publishes the pas range 17002-17009',
+    JSON.stringify(plan.container.ports) === JSON.stringify([{ app: 'pas', range: [17002, 17009] }]),
+    JSON.stringify(plan.container.ports),
+  );
+  report(
+    'pas-only plan publishes the same pas range',
+    JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: 'pas' }).container.ports) ===
+      JSON.stringify([{ app: 'pas', range: [17002, 17009] }]),
+  );
+  report(
+    'qs plan publishes the qs range 17012-17019',
+    JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: 'qs' }).container.ports) ===
+      JSON.stringify([{ app: 'qs', range: [17012, 17019] }]),
+  );
+  report(
+    'sf-only plan publishes nothing',
+    JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: 'sf' }).container.ports) === '[]',
+  );
+  report(
+    'publish:false publishes nothing',
+    JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: 'pair', publish: false }).container.ports) === '[]',
+  );
+
+  console.log('env-manager: published-port parsing');
+  const portsFixture =
+    '{"17002/tcp":[{"HostIp":"0.0.0.0","HostPort":"17002"},{"HostIp":"::","HostPort":"17002"}],"22/tcp":null,"17010/tcp":[{"HostIp":"127.0.0.1","HostPort":"17010"}]}';
+  report(
+    'publishedPortsOf reads a compose-style inspect map: pas for 17002, other ports ignored',
+    JSON.stringify(m.publishedPortsOf(portsFixture)) === JSON.stringify([{ app: 'pas', port: 17002 }]),
+    JSON.stringify(m.publishedPortsOf(portsFixture)),
+  );
+  report(
+    'publishedPortsOf names the qs app for a 17012 binding',
+    JSON.stringify(m.publishedPortsOf('{"17012/tcp":[{"HostIp":"0.0.0.0","HostPort":"17012"}]}')) ===
+      JSON.stringify([{ app: 'qs', port: 17012 }]),
+  );
+  report(
+    'publishedPortsOf returns none for unparseable, unpublished or missing maps',
+    m.publishedPortsOf('not-json').length === 0 &&
+      m.publishedPortsOf('{"22/tcp":null,"5901/tcp":[{"HostIp":"0.0.0.0","HostPort":"5901"}]}').length ===
+        0 &&
+      m.publishedPortsOf(null).length === 0,
+  );
 
   console.log('sandbox: resolution rule');
   report(
@@ -158,10 +205,233 @@ async function main() {
         JSON.stringify(rm.removed),
       );
     }
+
+    const pasName = `envtools-e2e-pas-${Date.now()}`;
+    let pasPlan = null;
+    try {
+      pasPlan = m.planEnvAdd({ name: pasName, repo: 'pas', memory: '512m' });
+      report(
+        'live: pas plan carries the pas port range',
+        JSON.stringify(pasPlan.container.ports) === JSON.stringify([{ app: 'pas', range: [17002, 17009] }]),
+        JSON.stringify(pasPlan.container.ports),
+      );
+      const add = m.executeEnvAdd(pasPlan);
+      const published = add.ports ?? [];
+      report(
+        'live: pas box publishes one port in 17002-17009 and the add result lists it',
+        published.length === 1 &&
+          published[0].app === 'pas' &&
+          published[0].port >= 17002 &&
+          published[0].port <= 17009,
+        JSON.stringify(published),
+      );
+      const listed = m.envList().find((e) => e.name === pasName);
+      report(
+        'live: env ls lists the published port',
+        JSON.stringify(listed?.ports) === JSON.stringify(published),
+        JSON.stringify(listed?.ports),
+      );
+    } finally {
+      if (pasPlan) {
+        const rm = m.executeEnvRm(m.planEnvRm(pasName));
+        report(
+          'live: env rm removes the pas box (container + worktree + ref)',
+          !fs.existsSync(path.join(m.envsRoot(), pasName)),
+          JSON.stringify(rm.notes),
+        );
+      }
+    }
+
+    const exName = `envtools-e2e-exhaust-${Date.now()}`;
+    const holders = [];
+    try {
+      for (let p = 17012; p <= 17019; p++) {
+        const holder = `envtools-e2e-holder-${p}`;
+        require('node:child_process').spawnSync(
+          'docker',
+          ['run', '-d', '--name', holder, '-p', `${p}:${p}`, m.DEFAULT_IMAGE, 'sleep', 'infinity'],
+          { encoding: 'utf8' },
+        );
+        holders.push(holder);
+      }
+      let exhaustError = '';
+      try {
+        m.executeEnvAdd(m.planEnvAdd({ name: exName, repo: 'qs', memory: '512m' }));
+      } catch (e) {
+        exhaustError = String(e);
+      }
+      report(
+        'live: exhausted qs range fails loud naming the range and rolls back clean',
+        exhaustError.includes('no free port in 17012-17019') &&
+          exhaustError.includes('rolled back') &&
+          !fs.existsSync(path.join(m.envsRoot(), exName)) &&
+          require('node:child_process').spawnSync('docker', ['inspect', `sf-dev-${exName}`], {
+            encoding: 'utf8',
+          }).status !== 0 &&
+          require('node:child_process')
+            .spawnSync(
+              'git',
+              ['-C', path.join(m.workspaceRoot(), 'quant-studio'), 'branch', '--list', exName],
+              {
+                encoding: 'utf8',
+              },
+            )
+            .stdout.trim() === '',
+        exhaustError.split('\n')[0],
+      );
+    } finally {
+      for (const h of holders) {
+        require('node:child_process').spawnSync('docker', ['rm', '-f', h], { encoding: 'utf8' });
+      }
+      try {
+        m.executeEnvRm(m.planEnvRm(exName));
+      } catch {}
+    }
+
+    const ghostName = `envtools-e2e-ghost-${Date.now()}`;
+    const ghostContainer = `sf-dev-${ghostName}`;
+    const holder = require('node:child_process').spawnSync(
+      'docker',
+      ['run', '-d', '--name', ghostContainer, m.DEFAULT_IMAGE, 'sleep', 'infinity'],
+      { encoding: 'utf8' },
+    );
+    let ghostError = '';
+    let holderRunning = false;
+    let nothingCreated = false;
+    try {
+      if (holder.status !== 0) {
+        ghostError = `holder container failed to start: ${(holder.stderr || holder.stdout || '').trim()}`;
+      } else {
+        try {
+          m.executeEnvAdd(m.planEnvAdd({ name: ghostName, repo: 'sf', memory: '512m' }));
+          ghostError = 'executeEnvAdd unexpectedly succeeded';
+        } catch (e) {
+          ghostError = String(e);
+        }
+        const state = require('node:child_process').spawnSync(
+          'docker',
+          ['inspect', '-f', '{{.State.Running}}', ghostContainer],
+          { encoding: 'utf8' },
+        );
+        holderRunning = state.status === 0 && state.stdout.trim() === 'true';
+        const branchListed = require('node:child_process')
+          .spawnSync(
+            'git',
+            ['-C', path.join(m.workspaceRoot(), 'StudioFramework'), 'branch', '--list', ghostName],
+            { encoding: 'utf8' },
+          )
+          .stdout.trim();
+        nothingCreated =
+          !fs.existsSync(path.join(m.envsRoot(), ghostName)) &&
+          branchListed === '' &&
+          !fs.existsSync(m.envWorktreePath(ghostName, 'StudioFramework'));
+      }
+    } finally {
+      try {
+        m.executeEnvRm(m.planEnvRm(ghostName));
+      } catch {}
+    }
+    report(
+      'live: pre-existing container blocks env add — pre-flight fails loud, holder untouched, nothing created',
+      holder.status === 0 &&
+        ghostError.includes(`a container named ${ghostContainer} already exists`) &&
+        ghostError.includes(`env rm ${ghostName} first`) &&
+        holderRunning &&
+        nothingCreated,
+      ghostError.split('\n')[0],
+    );
+  }
+
+  console.log('mount-source resolver (fake docker on PATH)');
+  const stubRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'docker-stub-'));
+  const savedPath = process.env.PATH;
+  const savedWsDir = process.env.WORKSPACE_HOST_DIR;
+  try {
+    const pasVolumeMount = {
+      Type: 'volume',
+      Name: 'pas-config',
+      Source: '/var/lib/docker/volumes/pas-config/_data',
+      Destination: '/home/user/.config/pi-agent-studio',
+      Driver: 'local',
+      Mode: 'rw',
+      RW: true,
+      Propagation: '',
+    };
+    const mountReply = JSON.stringify([
+      {
+        Type: 'bind',
+        Source: '/host/workspaces/sf',
+        Destination: '/workspace',
+        Mode: 'rw',
+        RW: true,
+        Propagation: 'rprivate',
+      },
+      pasVolumeMount,
+    ]);
+    const noMountReply = JSON.stringify([pasVolumeMount]);
+    writeDockerStub(stubRoot, 'mount', mountReply);
+    writeDockerStub(stubRoot, 'nomount', noMountReply);
+    writeDockerStub(stubRoot, 'fail');
+    const recLog = path.join(stubRoot, 'rec', 'argv.log');
+    writeDockerStub(stubRoot, 'rec', mountReply, recLog);
+    delete process.env.WORKSPACE_HOST_DIR;
+    process.env.PATH = `${path.join(stubRoot, 'mount')}:${savedPath}`;
+    report(
+      'resolver: pas /workspace mount source wins when the env is unset',
+      m.resolveMountSource() === '/host/workspaces/sf',
+      m.resolveMountSource(),
+    );
+    process.env.PATH = `${path.join(stubRoot, 'rec')}:${savedPath}`;
+    process.env.WORKSPACE_HOST_DIR = '/host/workspaces/from-env';
+    fs.rmSync(recLog, { force: true });
+    const envValue = m.resolveMountSource();
+    report(
+      'resolver: WORKSPACE_HOST_DIR wins without consulting docker',
+      envValue === '/host/workspaces/from-env' && !fs.existsSync(recLog),
+      fs.existsSync(recLog) ? `docker invoked: ${fs.readFileSync(recLog, 'utf8').trim()}` : envValue,
+    );
+    delete process.env.WORKSPACE_HOST_DIR;
+    fs.rmSync(recLog, { force: true });
+    const dockerValue = m.resolveMountSource();
+    const recArgv = fs.existsSync(recLog) ? fs.readFileSync(recLog, 'utf8').trim().split('\n') : [];
+    report(
+      'resolver: env unset consults docker exactly once with inspect -f <mounts> pas',
+      dockerValue === '/host/workspaces/sf' &&
+        recArgv.length === 1 &&
+        recArgv[0] === 'inspect -f {{json .Mounts}} pas',
+      `${dockerValue} argv=${JSON.stringify(recArgv)}`,
+    );
+    process.env.PATH = `${path.join(stubRoot, 'fail')}:${savedPath}`;
+    let resolverError = '';
+    try {
+      m.resolveMountSource();
+    } catch (e) {
+      resolverError = String(e);
+    }
+    report(
+      'resolver: neither source → loud failure naming both',
+      resolverError.includes('WORKSPACE_HOST_DIR') && resolverError.includes('pas'),
+      resolverError,
+    );
+    process.env.PATH = `${path.join(stubRoot, 'nomount')}:${savedPath}`;
+    resolverError = '';
+    try {
+      m.resolveMountSource();
+    } catch (e) {
+      resolverError = String(e);
+    }
+    report(
+      'resolver: a pas container without a /workspace mount is not a source',
+      resolverError.includes('WORKSPACE_HOST_DIR') && resolverError.includes('pas'),
+    );
+  } finally {
+    process.env.PATH = savedPath;
+    if (savedWsDir === undefined) delete process.env.WORKSPACE_HOST_DIR;
+    else process.env.WORKSPACE_HOST_DIR = savedWsDir;
+    fs.rmSync(stubRoot, { recursive: true, force: true });
   }
 
   console.log('workspace root resolution');
-  const os = require('node:os');
   const fakeWs = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-'));
   for (const d of ['pi-agent-studio', 'StudioFramework', '.branch']) {
     fs.mkdirSync(path.join(fakeWs, d));
@@ -215,8 +485,102 @@ async function main() {
         path.join(fakeWs, 'StudioFramework'),
   );
 
+  console.log('ghost rollback (docker stub, never touches the real docker socket)');
+  const ghostStubRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-stub-'));
+  const ghostWs = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-ws-'));
+  const savedGhostPath = process.env.PATH;
+  const savedGhostWsDir = process.env.WORKSPACE_HOST_DIR;
+  const ghostName = `ghost-stub-${Date.now()}`;
+  let ghostError = '';
+  let ghostArgv = [];
+  let rollbackRemoved = false;
+  try {
+    for (const repo of ['pi-agent-studio', 'StudioFramework']) {
+      fs.mkdirSync(path.join(ghostWs, repo));
+      require('node:child_process').spawnSync('git', ['init', '-q'], { cwd: path.join(ghostWs, repo) });
+      require('node:child_process').spawnSync(
+        'git',
+        ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-q', '-m', 'init'],
+        { cwd: path.join(ghostWs, repo) },
+      );
+    }
+    fs.mkdirSync(path.join(ghostWs, '.branch'));
+    const recLog = path.join(ghostStubRoot, 'rec', 'argv.log');
+    fs.mkdirSync(path.join(ghostStubRoot, 'rec'), { recursive: true });
+    const stubBody = [
+      '#!/bin/sh',
+      `printf '%s\\n' "$*" >> ${JSON.stringify(recLog)}`,
+      'case "$1" in',
+      '  inspect) exit 1 ;;',
+      '  run) echo "docker: Error response from daemon: OCI runtime create failed: executable file not found" >&2; exit 125 ;;',
+      '  *) exit 0 ;;',
+      'esac',
+    ].join('\n');
+    fs.writeFileSync(path.join(ghostStubRoot, 'rec', 'docker'), `${stubBody}\n`, { mode: 0o755 });
+    m.setEnvWorkspaceRoot(ghostWs);
+    process.env.WORKSPACE_HOST_DIR = '/host/ghost-ws';
+    process.env.PATH = `${path.join(ghostStubRoot, 'rec')}:${savedGhostPath}`;
+    try {
+      m.executeEnvAdd(m.planEnvAdd({ name: ghostName, repo: 'sf', memory: '512m' }));
+      ghostError = 'executeEnvAdd unexpectedly succeeded';
+    } catch (e) {
+      ghostError = String(e);
+    }
+    ghostArgv = fs.existsSync(recLog) ? fs.readFileSync(recLog, 'utf8').trim().split('\n') : [];
+    const branchListed = require('node:child_process')
+      .spawnSync('git', ['-C', path.join(ghostWs, 'StudioFramework'), 'branch', '--list', ghostName], {
+        encoding: 'utf8',
+      })
+      .stdout.trim();
+    rollbackRemoved =
+      !fs.existsSync(m.envWorktreePath(ghostName, 'StudioFramework')) &&
+      branchListed === '' &&
+      !fs.existsSync(path.join(ghostWs, '.branch', ghostName));
+  } finally {
+    process.env.PATH = savedGhostPath;
+    if (savedGhostWsDir === undefined) delete process.env.WORKSPACE_HOST_DIR;
+    else process.env.WORKSPACE_HOST_DIR = savedGhostWsDir;
+    m.setEnvWorkspaceRoot(PRODUCT_ROOT);
+    fs.rmSync(ghostStubRoot, { recursive: true, force: true });
+    fs.rmSync(ghostWs, { recursive: true, force: true });
+  }
+  report(
+    'stub ghost: docker run attempted and the add failed with the rollback message',
+    ghostArgv.some((l) => l.startsWith(`run -d --name sf-dev-${ghostName} `)) &&
+      ghostError.includes(`env add '${ghostName}' failed and was rolled back`) &&
+      ghostError.includes('docker run failed'),
+    ghostError.split('\n')[0],
+  );
+  report(
+    'stub ghost: rollback issued rm -f sf-dev-<name>',
+    ghostArgv.includes(`rm -f sf-dev-${ghostName}`),
+    JSON.stringify(ghostArgv),
+  );
+  report('stub ghost: rollback removed the worktree, branch and env dir', rollbackRemoved);
+  if (m.dockerCliAvailable()) {
+    report(
+      'stub ghost: pre-flight consulted the stub for the container name',
+      ghostArgv.includes(`inspect --type=container sf-dev-${ghostName}`),
+      JSON.stringify(ghostArgv),
+    );
+  }
+
   console.log(fail === 0 ? `check:envtools PASSED (${pass} ✓)` : `check:envtools FAILED (${fail} ✗)`);
   process.exitCode = fail === 0 ? 0 : 1;
+}
+
+function writeDockerStub(root, name, reply, logPath) {
+  const dir = path.join(root, name);
+  fs.mkdirSync(dir, { recursive: true });
+  let body = '';
+  let status = 1;
+  if (logPath) body += `printf '%s\\n' "$*" >> ${JSON.stringify(logPath)}\n`;
+  if (reply !== undefined) {
+    fs.writeFileSync(path.join(dir, 'reply.json'), reply);
+    body += `cat ${path.join(dir, 'reply.json')}\n`;
+    status = 0;
+  }
+  fs.writeFileSync(path.join(dir, 'docker'), `#!/bin/sh\n${body}exit ${status}\n`, { mode: 0o755 });
 }
 
 function pathToFileURL(p) {

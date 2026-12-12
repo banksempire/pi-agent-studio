@@ -1,6 +1,6 @@
 import http from 'node:http';
 import path from 'node:path';
-import { pidfilePath } from './instances.mjs';
+import { deployment, pidfilePath } from './deployment.mjs';
 import { readPidfile } from './proc.mjs';
 import { CliError, httpJson, pingBackend, postJson } from './stack.mjs';
 import { paint, printTable } from './ui.mjs';
@@ -72,13 +72,13 @@ function parseAt(value) {
   return Number.isFinite(t) ? t : null;
 }
 
-async function backendPortFor(instance) {
-  const rec = readPidfile(pidfilePath(instance.id, 'backend'));
-  return Number(rec?.port ?? process.env.PI_STUDIO_PORT ?? instance.backendPort ?? 7494);
+async function backendPortFor() {
+  const rec = readPidfile(pidfilePath('backend'));
+  return Number(rec?.port ?? deployment().backendPort);
 }
 
-async function requireBackend(instance) {
-  const port = await backendPortFor(instance);
+async function requireBackend() {
+  const port = await backendPortFor();
   const ping = await pingBackend(port, 2500);
   if (!ping.ok) {
     throw new CliError(`backend not healthy on :${port} — start the stack first: pi-agent-studio up`, 3);
@@ -204,12 +204,12 @@ async function pollRun(port, id, runId, waitSecs) {
   }
 }
 
-export async function cmdJobs(out, instance, args) {
+export async function cmdJobs(out, args) {
   const { positional, flags } = parseJobsArgs(args);
   const sub = positional[0] ?? 'list';
   const rest = positional.slice(1);
   if (sub === 'list' || sub === 'ls') {
-    const port = await requireBackend(instance);
+    const port = await requireBackend();
     const r = await httpJson(port, '/api/jobs', 5000);
     if (r.status !== 200) throw new CliError(r.json?.error ?? `backend error ${r.status}`, 1);
     const jobs = r.json?.jobs ?? [];
@@ -237,7 +237,7 @@ export async function cmdJobs(out, instance, args) {
     return;
   }
   if (sub === 'add') {
-    const port = await requireBackend(instance);
+    const port = await requireBackend();
     const body = jobFromFlags(rest, flags);
     const r = await postJson(port, '/api/jobs', body, 8000);
     if (r.status !== 201) throw new CliError(r.json?.error ?? `backend error ${r.status}`, 1);
@@ -249,7 +249,7 @@ export async function cmdJobs(out, instance, args) {
   }
   if (sub === 'edit') {
     const id = requireId(rest);
-    const port = await requireBackend(instance);
+    const port = await requireBackend();
     const body = {};
     if (flags.m ?? flags.message) body.message = String(flags.m ?? flags.message);
     if (flags.name) body.name = String(flags.name);
@@ -300,7 +300,7 @@ export async function cmdJobs(out, instance, args) {
   }
   if (sub === 'rm') {
     const id = requireId(rest);
-    const port = await requireBackend(instance);
+    const port = await requireBackend();
     const r = await requestJson(port, 'DELETE', jobUrl(id));
     if (r.status !== 200) throw new CliError(r.json?.error ?? `backend error ${r.status}`, 1);
     out.line(`deleted job ${id}`);
@@ -308,7 +308,7 @@ export async function cmdJobs(out, instance, args) {
   }
   if (sub === 'run') {
     const id = requireId(rest);
-    const port = await requireBackend(instance);
+    const port = await requireBackend();
     const r = await postJson(port, jobUrl(id, '/run'), {}, 30000);
     if (r.status !== 200) throw new CliError(r.json?.error ?? `backend error ${r.status}`, 1);
     const runId = r.json?.runId;
@@ -329,7 +329,7 @@ export async function cmdJobs(out, instance, args) {
   }
   if (sub === 'enable' || sub === 'disable') {
     const id = requireId(rest);
-    const port = await requireBackend(instance);
+    const port = await requireBackend();
     const r = await requestJson(port, 'PATCH', jobUrl(id), { enabled: sub === 'enable' });
     if (r.status !== 200) throw new CliError(r.json?.error ?? `backend error ${r.status}`, 1);
     const j = r.json.job;
@@ -339,7 +339,7 @@ export async function cmdJobs(out, instance, args) {
   }
   if (sub === 'runs') {
     const id = requireId(rest);
-    const port = await requireBackend(instance);
+    const port = await requireBackend();
     const limit = Number(flags.n ?? 20) || 20;
     const r = await httpJson(port, `${jobUrl(id, '/runs')}?limit=${limit}`, 5000);
     if (r.status !== 200) throw new CliError(r.json?.error ?? `backend error ${r.status}`, 1);

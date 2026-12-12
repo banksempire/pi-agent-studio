@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const { DatabaseSync } = require('node:sqlite');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
@@ -86,23 +87,25 @@ function assistantEntry(id, text, ts, stopReason) {
 }
 
 function spawnBackend(port) {
-  const child = spawn('node', ['src/pi-studio/server/index.mjs'], {
-    cwd: PRODUCT_ROOT,
-    env: {
-      ...process.env,
-      PI_STUDIO_PORT: String(port),
-      PI_STUDIO_HOST: '127.0.0.1',
-      PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-      PI_STUDIO_CWD: TMP,
-      PI_STUDIO_DB_PATH: DB_PATH,
-      PI_STUDIO_SPILL_PATH: SPILL_PATH,
-      PI_STUDIO_STATES_PATH: STATES_PATH,
-      PI_STUDIO_DRAIN_MS: '1500',
-      PI_SDK_DIR: STUB_SDK,
-      STUB_STATE_DIR,
+  const child = spawn(
+    'node',
+    ['src/pi-studio/server/index.mjs', '--sessions', SESSIONS_ROOT, '--cwd', TMP, '--states', STATES_PATH],
+    {
+      cwd: PRODUCT_ROOT,
+      env: {
+        ...process.env,
+        PI_STUDIO_PORT: String(port),
+        PI_STUDIO_HOST: '127.0.0.1',
+        ...xdgIsolationEnv(TMP),
+        PI_STUDIO_DB_PATH: DB_PATH,
+        PI_STUDIO_SPILL_PATH: SPILL_PATH,
+        PI_STUDIO_DRAIN_MS: '1500',
+        PI_SDK_DIR: STUB_SDK,
+        STUB_STATE_DIR,
+      },
+      stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
     },
-    stdio: ['ignore', fs.openSync(BACKEND_LOG, 'a'), fs.openSync(BACKEND_LOG, 'a')],
-  });
+  );
   return child;
 }
 

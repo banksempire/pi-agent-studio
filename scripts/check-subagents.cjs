@@ -1,6 +1,6 @@
 // check:subagents — workflow runner contract: model/thinking resolution (session
 // inheritance, provider-qualified overrides), seconds timeouts (unbounded default), provider-error
-// surfacing, teardown sweep, feed, governor lanes, gc, http surface.
+// surfacing, timed-out child cleanup semantics, feed, governor lanes, gc, http surface.
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { pathToFileURL } = require('node:url');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
@@ -19,7 +20,7 @@ const STUB_STATE_DIR = path.join(TMP, 'stub-state');
 const DB_PATH = path.join(TMP, 'studio.db');
 
 process.env.PI_SDK_DIR = STUB_SDK;
-process.env.PI_STUDIO_SESSIONS = SESSIONS_ROOT;
+Object.assign(process.env, xdgIsolationEnv(TMP));
 process.env.STUB_STATE_DIR = STUB_STATE_DIR;
 
 let failed = false;
@@ -643,8 +644,35 @@ async function engineTests() {
   report(
     'loadRoleRegistry discovers agentDir + cwd + ancestor .pi/.agents skills, names namespaced skill-key',
     JSON.stringify([...reg.keys()].sort()) ===
-      JSON.stringify(['alpha-r1', 'beta-r1', 'delta-probe', 'twin-r1']),
+      JSON.stringify([
+        'alpha-r1',
+        'beta-r1',
+        'debug-explorer',
+        'debug-fixer',
+        'debug-runner',
+        'debug-verifier',
+        'delta-probe',
+        'pdca-checker',
+        'pdca-coder',
+        'pdca-explorer',
+        'twin-r1',
+      ]),
     JSON.stringify([...reg.keys()].sort()),
+  );
+  report(
+    'product package skills register their roles (pdca-*/debug-*) with contracts and tiers',
+    [
+      'debug-explorer',
+      'debug-fixer',
+      'debug-runner',
+      'debug-verifier',
+      'pdca-checker',
+      'pdca-coder',
+      'pdca-explorer',
+    ].every((k) => reg.get(k)?.contract?.length > 0 && ['high', 'mid', 'low'].includes(reg.get(k)?.tier)) &&
+      reg.get('pdca-checker')?.tier === 'high' &&
+      reg.get('debug-verifier')?.tier === 'high',
+    JSON.stringify(reg.get('pdca-checker')),
   );
   report(
     'agentDir skills are scanned before the cwd walk-up',
@@ -890,9 +918,9 @@ async function managerTests() {
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
   report('SUBAGENTS_DIRNAME', SUBAGENTS_DIRNAME === '_subagents');
   report(
-    'CHILD_TOOLS carries forum-read without forum-write; write tools derive from it',
-    CHILD_TOOLS.join(',') === 'read,grep,find,ls,forum-read' &&
-      CHILD_TOOLS_WRITE.join(',') === 'read,grep,find,ls,forum-read,edit,write,bash',
+    'CHILD_TOOLS carries forum-read and sandbox without forum-write; write tools derive from it',
+    CHILD_TOOLS.join(',') === 'read,grep,find,ls,forum-read,sandbox' &&
+      CHILD_TOOLS_WRITE.join(',') === 'read,grep,find,ls,forum-read,sandbox,edit,write,bash',
     `${CHILD_TOOLS.join(',')} | ${CHILD_TOOLS_WRITE.join(',')}`,
   );
 
@@ -1462,13 +1490,14 @@ async function managerTests() {
   const wfRec = childSessionRecords().at(-1);
   report(
     'write child receives hands tools',
-    Array.isArray(wfRec?.tools) && wfRec.tools.join(',') === 'read,grep,find,ls,forum-read,edit,write,bash',
+    Array.isArray(wfRec?.tools) &&
+      wfRec.tools.join(',') === 'read,grep,find,ls,forum-read,sandbox,edit,write,bash',
     JSON.stringify(wfRec?.tools),
   );
   report(
     'read child allowlist carries forum-read and never forum-write',
     childSessionRecords().some(
-      (s) => Array.isArray(s.tools) && s.tools.join(',') === 'read,grep,find,ls,forum-read',
+      (s) => Array.isArray(s.tools) && s.tools.join(',') === 'read,grep,find,ls,forum-read,sandbox',
     ),
     JSON.stringify(childSessionRecords().map((s) => s.tools)),
   );
@@ -2429,14 +2458,14 @@ async function managerTests() {
   {
     const pidsDir = path.join(TMP, '.studio', 'state', 'instances', 'tk', 'pids');
     fs.mkdirSync(pidsDir, { recursive: true });
-    const sh = spawn('sh', ['-c', 'sleep 30 & echo $!'], {
+    const sh = spawn('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], {
       cwd: TMP,
       detached: true,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
     let out = '';
     sh.stdout.on('data', (c) => (out += c));
-    const orphanPid = await new Promise((resolve) => sh.on('exit', () => resolve(Number(out.trim()))));
+    const orphanPid = await new Promise((resolve) => sh.on('close', () => resolve(Number(out.trim()))));
     await delay(150);
     const orphanPidFile = path.join(pidsDir, 'backend.json');
     fs.writeFileSync(
@@ -2444,24 +2473,25 @@ async function managerTests() {
       `${JSON.stringify({ pid: orphanPid, pgid: sh.pid, service: 'backend', instance: 'tk', cwd: TMP })}\n`,
     );
     appendChildRule({ match: 'hang tight', behavior: 'hang' });
-    const wfSweep = await manager.runWorkflow(parentId, {
+    const wfTimeout = await manager.runWorkflow(parentId, {
       name: 'quickkill2',
       nodes: [
         { id: 'a', prompt: 'hang tight with orphan', model: 'stub/stub-pro', thinking: 'off', timeout: 0.3 },
       ],
     });
     report(
-      'timeout kill sweeps orphaned services under the run cwd',
-      !wfSweep.ok && wfSweep.error.includes('teardown killed 1 orphaned service process(es)'),
-      wfSweep.error,
+      'a timed-out child fails with the bare timeout error (no service sweep — orphan cleanup is doctor/daemon territory)',
+      !wfTimeout.ok && wfTimeout.error.includes('timed out') && !wfTimeout.error.includes('teardown'),
+      wfTimeout.error,
     );
-    report('orphan pidfile cleaned by the sweep', !fs.existsSync(orphanPidFile));
-    const { isProcessAlive: zombieAware } = await import(pathToFileURL(path.join(NEST, 'teardown.mjs')).href);
     report(
-      'orphan service is dead after the sweep',
-      !zombieAware(orphanPid),
-      `pid ${orphanPid} alive=${zombieAware(orphanPid)}`,
+      'a legacy-shape pidfile under the run cwd is left untouched by the timeout path',
+      fs.existsSync(orphanPidFile),
+      orphanPidFile,
     );
+    try {
+      process.kill(orphanPid, 'SIGKILL');
+    } catch {}
   }
 
   console.log('abort signal wiring');
@@ -2816,71 +2846,6 @@ async function managerTests() {
   }
   manager.gc({ session: parentId });
 
-  console.log('orphan service teardown sweep');
-  const { sweepRunServices, isProcessAlive } = await import(
-    pathToFileURL(path.join(NEST, 'teardown.mjs')).href
-  );
-  const spawnOrphan = (cwd) =>
-    new Promise((resolve) => {
-      const sh = spawn('sh', ['-c', 'sleep 30 & echo $!'], {
-        cwd,
-        detached: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-      let out = '';
-      sh.stdout.on('data', (c) => (out += c));
-      sh.on('exit', () => resolve({ pid: Number(out.trim()), pgid: sh.pid }));
-    });
-  const svcRoot = path.join(TMP, 'svc-root');
-  const pidsDir = path.join(svcRoot, '.studio', 'state', 'instances', 'inst', 'pids');
-  fs.mkdirSync(pidsDir, { recursive: true });
-  const orphan = await spawnOrphan(svcRoot);
-  await delay(150);
-  const orphanPidFile = path.join(pidsDir, 'backend.json');
-  fs.writeFileSync(
-    orphanPidFile,
-    `${JSON.stringify({ pid: orphan.pid, pgid: orphan.pgid, service: 'backend', instance: 'inst', cwd: svcRoot })}\n`,
-  );
-  const foreignPidFile = path.join(pidsDir, 'foreign.json');
-  fs.writeFileSync(
-    foreignPidFile,
-    `${JSON.stringify({ pid: process.pid, pgid: process.pid, service: 'web', instance: 'inst', cwd: PRODUCT_ROOT })}\n`,
-  );
-  const sweep = await sweepRunServices(svcRoot);
-  report(
-    'sweep kills the orphaned service and cleans its pidfile',
-    sweep.killed.length === 1 && sweep.killed[0].pid === orphan.pid && !fs.existsSync(orphanPidFile),
-    JSON.stringify(sweep.killed),
-  );
-  await delay(100);
-  report('orphan process is dead', !isProcessAlive(orphan.pid), `pid ${orphan.pid}`);
-  report(
-    'sweep spares the foreign-cwd process and keeps its pidfile',
-    sweep.skipped.some((s) => s.pid === process.pid) && fs.existsSync(foreignPidFile),
-    JSON.stringify(sweep.skipped),
-  );
-  const orphan2 = await spawnOrphan(svcRoot);
-  await delay(150);
-  fs.writeFileSync(
-    orphanPidFile,
-    `${JSON.stringify({ pid: orphan2.pid, pgid: orphan2.pid, service: 'backend', instance: 'inst', cwd: svcRoot })}\n`,
-  );
-  const prevCwdEnv = process.env.PI_STUDIO_CWD;
-  process.env.PI_STUDIO_CWD = svcRoot;
-  const guarded = await sweepRunServices(svcRoot);
-  report(
-    'sweep never touches the shared workspace root instances',
-    guarded.killed.length === 0 && fs.existsSync(orphanPidFile),
-    JSON.stringify(guarded.killed),
-  );
-  process.env.PI_STUDIO_CWD = prevCwdEnv;
-  const sweep2 = await sweepRunServices(svcRoot);
-  report('guard lifted: sweep kills the remaining orphan', sweep2.killed.length === 1);
-  report(
-    'sweep on a root without pidfiles is a no-op',
-    (await sweepRunServices(path.join(TMP, 'nothing-here'))).killed.length === 0,
-  );
-
   console.log('report files (workflow reports on disk)');
   const { createForumStore } = await import(pathToFileURL(path.join(NEST, 'forum-store.mjs')).href);
   const forumDir = path.join(TMP, 'forum');
@@ -3110,7 +3075,7 @@ async function managerTests() {
       childSessionRecords().some(
         (s) =>
           Array.isArray(s.tools) &&
-          s.tools.join(',') === 'read,grep,find,ls,forum-read,edit,write,bash' &&
+          s.tools.join(',') === 'read,grep,find,ls,forum-read,sandbox,edit,write,bash' &&
           Array.isArray(s.customTools) &&
           s.customTools.length === 0,
       ),
@@ -3791,14 +3756,13 @@ function patchJson(port, p, body) {
 async function httpTests() {
   console.log('backend http surface');
   const port = await freePort();
-  const child = spawn('node', ['src/pi-studio/server/index.mjs'], {
+  const child = spawn('node', ['src/pi-studio/server/index.mjs', '--sessions', SESSIONS_ROOT, '--cwd', TMP], {
     cwd: PRODUCT_ROOT,
     env: {
       ...process.env,
       PI_STUDIO_PORT: String(port),
       PI_STUDIO_HOST: '127.0.0.1',
-      PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-      PI_STUDIO_CWD: TMP,
+      ...xdgIsolationEnv(TMP),
       PI_STUDIO_DB_PATH: DB_PATH,
       PI_SDK_DIR: STUB_SDK,
       STUB_STATE_DIR,

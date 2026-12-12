@@ -1,4 +1,7 @@
 const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
 
 const CGROUP_V2 = '/sys/fs/cgroup/memory.current';
 const CGROUP_V2_MAX = '/sys/fs/cgroup/memory.max';
@@ -86,10 +89,55 @@ function assertMemoryHeadroom({ threshold = 0.75, label = 'suite' } = {}) {
   return m;
 }
 
+function suiteStudioRoot(stamp) {
+  const safe = String(stamp).replace(/[^a-zA-Z0-9._-]+/g, '-');
+  return path.join(os.tmpdir(), 'pi-studio-suite-root', `${safe}-${process.pid}`);
+}
+
+function xdgIsolationEnv(root) {
+  return {
+    XDG_CONFIG_HOME: path.join(root, 'config'),
+    XDG_DATA_HOME: path.join(root, 'data'),
+    XDG_STATE_HOME: path.join(root, 'state'),
+    XDG_CACHE_HOME: path.join(root, 'cache'),
+    PI_STUDIO_APP_DIR: path.join(root, 'app'),
+  };
+}
+
+function pickSuitePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+  });
+}
+
+async function writeSuiteSettings(root, opts = {}) {
+  const settings = {
+    webPort: opts.webPort ?? (await pickSuitePort()),
+    backendPort: opts.backendPort ?? (await pickSuitePort()),
+    host: opts.host ?? '127.0.0.1',
+  };
+  if (opts.cwd) settings.cwd = opts.cwd;
+  if (opts.serve) settings.serve = opts.serve;
+  const dir = path.join(root, 'config', 'pi-agent-studio');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
+  return settings;
+}
+
 function spawnStackProc(spawn, stamp, cmd, args, opts = {}) {
+  if (process.env.STUDIO_BOX === 'cockpit') {
+    console.error(
+      '[suite-stack] STUDIO_BOX=cockpit — suites belong in a sandbox (use the sandbox tool / env-managed dev box)',
+    );
+  }
   return spawn(cmd, args, {
     ...opts,
-    env: { ...opts.env, SF_SUITE_STACK_STAMP: stamp },
+    env: { ...xdgIsolationEnv(suiteStudioRoot(stamp)), ...opts.env, SF_SUITE_STACK_STAMP: stamp },
   });
 }
 
@@ -134,5 +182,8 @@ module.exports = {
   cgroupMemory,
   installStackCleanup,
   spawnStackProc,
+  suiteStudioRoot,
   sweepStaleStackProcesses,
+  writeSuiteSettings,
+  xdgIsolationEnv,
 };

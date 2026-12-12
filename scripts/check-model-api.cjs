@@ -12,12 +12,12 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const RUN_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'model-api-check-'));
 const SESSIONS_ROOT = path.join(RUN_ROOT, 'sessions');
-const STATES_PATH = path.join(RUN_ROOT, 'states.json');
 fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -131,6 +131,24 @@ const STUB_MODELS = [
   },
 ];
 
+const STUB_UNKEYED_MODEL = {
+  id: 'stub-off',
+  provider: 'unkeyed',
+  name: 'Stub Off',
+  reasoning: false,
+  contextWindow: 4096,
+  maxTokens: 1024,
+  api: 'openai-completions',
+  baseUrl: 'https://unkeyed.example/v1',
+  input: ['text'],
+  thinkingLevels: ['off'],
+  cost: { input: 0.5, output: 2, cacheRead: 0.05, cacheWrite: 0.5 },
+};
+const ALL_STUB_MODELS = [
+  ...STUB_MODELS.map((m) => ({ ...m, hasAuth: true })),
+  { ...STUB_UNKEYED_MODEL, hasAuth: false },
+];
+
 (async () => {
   const { report, isFailed } = makeReporter();
   assertMemoryHeadroom({ label: 'check-model-api' });
@@ -147,23 +165,27 @@ const STUB_MODELS = [
     const sessionFile = writeSessionFile('model-api-check');
 
     procs.push(
-      spawnStackProc(spawn, 'check-model-api:stack', 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(backendPort),
-          PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-          STUB_CONTROL_FILE: stub.controlPath,
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_STATES_PATH: STATES_PATH,
-          PI_STUDIO_CWD: RUN_ROOT,
+      spawnStackProc(
+        spawn,
+        'check-model-api:stack',
+        'node',
+        ['src/pi-studio/server/index.mjs', '--sessions', SESSIONS_ROOT, '--cwd', RUN_ROOT],
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(backendPort),
+            PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+            STUB_CONTROL_FILE: stub.controlPath,
+            ...xdgIsolationEnv(RUN_ROOT),
+          },
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/model-api-check-backend.log', 'a'),
+            fs.openSync('/tmp/model-api-check-backend.log', 'a'),
+          ],
         },
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/model-api-check-backend.log', 'a'),
-          fs.openSync('/tmp/model-api-check-backend.log', 'a'),
-        ],
-      }),
+      ),
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
     procs.push(
@@ -214,6 +236,7 @@ const STUB_MODELS = [
       gets: [],
       flow: [],
     };
+    let authKeyed = true;
     await page.route('**/api/models*', async (route) => {
       const req = route.request();
       const url = new URL(req.url());
@@ -241,11 +264,16 @@ const STUB_MODELS = [
       const file = url.searchParams.get('file');
       state.gets.push(file || '');
       const current = file ? (STUB_MODELS.find((m) => m.id === state.currentId) ?? null) : null;
+      const available = authKeyed ? STUB_MODELS : [];
+      const universe = authKeyed
+        ? ALL_STUB_MODELS
+        : [...STUB_MODELS.map((m) => ({ ...m, hasAuth: false })), { ...STUB_UNKEYED_MODEL, hasAuth: false }];
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          models: STUB_MODELS,
+          models: available,
+          allModels: universe,
           default: STUB_MODELS.find((m) => m.id === state.defaultId) ?? null,
           defaultSource: state.explicit ? 'settings' : 'latest-chat',
           defaultThinkingLevel: state.defLevel ?? null,
@@ -441,6 +469,7 @@ const STUB_MODELS = [
         contentType: 'application/json',
         body: JSON.stringify({
           models: STUB_MODELS,
+          allModels: ALL_STUB_MODELS,
           default: STUB_MODELS[0],
           defaultSource: 'settings',
           defaultThinkingLevel: state.defLevel ?? null,
@@ -469,6 +498,7 @@ const STUB_MODELS = [
         contentType: 'application/json',
         body: JSON.stringify({
           models: STUB_MODELS,
+          allModels: ALL_STUB_MODELS,
           default: hit,
           defaultSource: state.explicit ? 'settings' : 'latest-chat',
           defaultThinkingLevel: state.defLevel ?? null,
@@ -494,35 +524,40 @@ const STUB_MODELS = [
     await page.locator('.sf-menu-row', { hasText: 'Model Catalog…' }).click();
     await page.waitForSelector('.model-catalog', { timeout: 10000 });
     await page.locator('.model-catalog-row', { hasText: 'Stub Pro' }).first().waitFor({ timeout: 5000 });
-    const catalogGroups = await page.locator('.model-catalog-group').count();
     const catalogRows = await page.locator('.model-catalog-row').count();
     const defaultBadge = await page.locator('.model-catalog-badge').count();
+    const providerHeader = await page.locator('.model-catalog .sf-tbl-th', { hasText: 'Provider' }).count();
+    const providerCell =
+      (await page.locator('.model-catalog-row [data-col="provider"]').first().textContent()) ?? '';
     report(
-      'Model Catalog window lists models grouped by provider with default badge',
-      catalogGroups === 1 && catalogRows === 2 && defaultBadge === 1,
-      `groups=${catalogGroups} rows=${catalogRows} badges=${defaultBadge}`,
+      'Model Catalog window lists models in a flat table with a provider column and the default badge',
+      catalogRows === 2 && defaultBadge === 1 && providerHeader === 1 && providerCell.trim() === 'stub',
+      `rows=${catalogRows} badges=${defaultBadge} providerHeader=${providerHeader} provider=${providerCell.trim()}`,
     );
 
     const themed = await page.evaluate(() => {
-      const input = document.querySelector('.model-catalog-filter');
+      const box = document.querySelector('.model-catalog .sf-tbl-search-box');
+      const input = document.querySelector('.model-catalog .sf-tbl-search-input');
       const btn = document.querySelector('.model-catalog-refresh');
-      if (!input || !btn) return null;
-      const si = getComputedStyle(input);
-      const sb = getComputedStyle(btn);
+      if (!box || !input || !btn) return null;
+      const sb = getComputedStyle(box);
+      const bb = getComputedStyle(btn);
       return {
-        inputBg: si.backgroundColor,
-        inputBorder: si.borderTopWidth !== '0px' && si.borderTopStyle !== 'none',
-        btnBorder: sb.borderTopWidth !== '0px' && sb.borderTopStyle !== 'none',
-        btnBg: sb.backgroundColor,
-        btnText: sb.color,
+        boxBg: sb.backgroundColor,
+        boxBorder: sb.borderTopWidth !== '0px' && sb.borderTopStyle !== 'none',
+        inputLabel: input.placeholder,
+        btnBorder: bb.borderTopWidth !== '0px' && bb.borderTopStyle !== 'none',
+        btnBg: bb.backgroundColor,
+        btnText: bb.color,
         btnLabel: (btn.textContent ?? '').trim(),
       };
     });
     report(
-      'filter input themed; refresh button is a blue accent button labeled Refresh',
+      'search box themed (filter input inside it); refresh button is a blue accent button labeled Refresh',
       !!themed &&
-        themed.inputBg === 'rgb(30, 30, 30)' &&
-        themed.inputBorder &&
+        themed.boxBg === 'rgb(30, 30, 30)' &&
+        themed.boxBorder &&
+        themed.inputLabel === 'Filter models…' &&
         themed.btnBorder &&
         themed.btnBg === 'rgb(0, 122, 204)' &&
         themed.btnText === 'rgb(255, 255, 255)' &&
@@ -530,21 +565,35 @@ const STUB_MODELS = [
       themed ? JSON.stringify(themed) : 'controls not found',
     );
 
-    const idCols = await page.locator('.model-catalog-id').count();
-    report('redundant model id column removed', idCols === 0, `idCols=${idCols}`);
+    const idCols = await page.locator('.model-catalog-row [data-col="id"]').count();
+    report('no model id column in the table', idCols === 0, `idCols=${idCols}`);
 
-    const levelsCols = await page.locator('.model-catalog-levels').count();
-    const ctxCells = await page.locator('.model-catalog-ctx').count();
-    const costCells = await page.locator('.model-catalog-cost').count();
-    const subCellsDesktop = await page.locator('.model-catalog-sub').count();
+    const headerLabels = await page.evaluate(() =>
+      [...document.querySelectorAll('.model-catalog .sf-tbl-th .sf-tbl-hlabel')].map((el) =>
+        (el.textContent ?? '').trim(),
+      ),
+    );
+    const levelsCols = await page.locator('.model-catalog-row [data-col="levels"]').count();
+    const ctxCells = await page.locator('.model-catalog-row [data-col="context"]').count();
+    const costCells = await page.locator('.model-catalog-row [data-col="cost"]').count();
+    const desktopCtxTexts = await page.evaluate(() =>
+      [...document.querySelectorAll('.model-catalog-row [data-col="context"]')].map((el) =>
+        (el.textContent ?? '').trim(),
+      ),
+    );
     const proRow = await page.locator('.model-catalog-row', { hasText: 'Stub Pro' }).first().textContent();
     const miniRow = await page.locator('.model-catalog-row', { hasText: 'Stub Mini' }).first().textContent();
     report(
-      'desktop rows: name, input, context and cost cells — no per-M, no mobile detail line',
-      levelsCols === 0 &&
+      'desktop rows: Provider/Model/Input/Context/Cost/Has Key/Default headers, context and cost cells per row, no mobile detail line',
+      JSON.stringify(headerLabels) ===
+        JSON.stringify(['Provider', 'Model', 'Input', 'Context', 'Cost', 'Has Key', 'Default']) &&
+        levelsCols === 0 &&
         ctxCells === 2 &&
         costCells === 2 &&
-        subCellsDesktop === 0 &&
+        desktopCtxTexts.length === 2 &&
+        desktopCtxTexts.every(
+          (t) => t.length > 0 && !t.includes('·') && !t.includes('out') && !t.includes('$'),
+        ) &&
         !!proRow &&
         proRow.includes('text + image') &&
         proRow.includes('1,049k') &&
@@ -557,30 +606,32 @@ const STUB_MODELS = [
         miniRow.includes('text') &&
         miniRow.includes('100k') &&
         !miniRow.includes('off'),
-      `levelsCols=${levelsCols} ctx=${ctxCells} cost=${costCells} sub=${subCellsDesktop} pro=${proRow ? proRow.slice(0, 60) : '?'}`,
+      `headers=${JSON.stringify(headerLabels)} levelsCols=${levelsCols} ctx=${ctxCells} cost=${costCells} desktopCtx=${JSON.stringify(desktopCtxTexts)} pro=${proRow ? proRow.slice(0, 60) : '?'}`,
     );
 
     const aligns = await page.evaluate(() => {
       const row = document.querySelector('.model-catalog-row');
       if (!row) return null;
-      const get = (sel) => {
-        const el = row.querySelector(sel);
-        return el ? getComputedStyle(el).textAlign : null;
+      const get = (col) => {
+        const el = row.querySelector(`[data-col="${col}"]`);
+        return el ? getComputedStyle(el).justifyContent : null;
       };
       return {
-        name: get('.model-catalog-name'),
-        input: get('.model-catalog-input'),
-        ctx: get('.model-catalog-ctx'),
-        cost: get('.model-catalog-cost'),
+        provider: get('provider'),
+        name: get('name'),
+        input: get('input'),
+        ctx: get('context'),
+        cost: get('cost'),
       };
     });
     report(
-      'desktop cells: all right-aligned except the model name',
+      'desktop cells: model and provider left-aligned, input, context and cost right-aligned',
       !!aligns &&
-        aligns.name === 'start' &&
-        aligns.input === 'right' &&
-        aligns.ctx === 'right' &&
-        aligns.cost === 'right',
+        aligns.provider === 'flex-start' &&
+        aligns.name === 'flex-start' &&
+        aligns.input === 'flex-end' &&
+        aligns.ctx === 'flex-end' &&
+        aligns.cost === 'flex-end',
       aligns ? JSON.stringify(aligns) : 'no row',
     );
 
@@ -591,9 +642,9 @@ const STUB_MODELS = [
     await delay(400);
     const mobileCatalog = await page.evaluate(() => {
       const root = document.querySelector('.sf-root');
-      const body = document.querySelector('.model-catalog-body');
+      const scroll = document.querySelector('.model-catalog .sf-tbl-scroll');
       const row = document.querySelector('.model-catalog-row');
-      if (!root || !body || !row) return null;
+      if (!root || !scroll || !row) return null;
       const truncation = (sel) => {
         const el = row.querySelector(sel);
         if (!el) return null;
@@ -602,25 +653,52 @@ const STUB_MODELS = [
       };
       return {
         mobile: root.classList.contains('sf-root--mobile'),
-        scrollW: body.scrollWidth,
-        clientW: body.clientWidth,
+        scrollW: scroll.scrollWidth,
+        clientW: scroll.clientWidth,
         docScrollW: document.documentElement.scrollWidth,
         innerW: window.innerWidth,
         nameTrunc: truncation('.model-catalog-name'),
-        costTrunc: truncation('.model-catalog-cost'),
+        subTrunc: truncation('.model-catalog-ctxcell'),
         rowW: row.getBoundingClientRect().width,
       };
     });
     report(
-      'mobile: catalog fits the viewport — no horizontal scroll, cell values truncate',
+      'mobile: catalog fits the viewport — no horizontal scroll, title and detail cell values truncate',
       !!mobileCatalog &&
         mobileCatalog.mobile &&
         mobileCatalog.scrollW <= mobileCatalog.clientW + 1 &&
         mobileCatalog.docScrollW <= mobileCatalog.innerW + 1 &&
         mobileCatalog.rowW <= mobileCatalog.clientW + 1 &&
         mobileCatalog.nameTrunc === true &&
-        mobileCatalog.costTrunc === true,
+        mobileCatalog.subTrunc === true,
       mobileCatalog ? JSON.stringify(mobileCatalog) : 'not found',
+    );
+
+    const mobileBadge = await page.evaluate(() => {
+      const badges = [...document.querySelectorAll('.model-catalog-row .model-catalog-badge')];
+      const visible = badges.filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.height > 0 && r.width > 0;
+      });
+      const el = visible[0];
+      const row = el ? el.closest('.model-catalog-row') : null;
+      return {
+        total: badges.length,
+        visible: visible.length,
+        text: el ? (el.textContent ?? '').trim() : '',
+        inNameCell: !!el?.closest('[data-col="name"]'),
+        rowText: row ? (row.textContent ?? '').trim().replace(/\s+/g, ' ') : '',
+      };
+    });
+    report(
+      'mobile: the default-model marker renders in the default row\u2019s title line (Stub Pro is the default after the refresh, Stub Mini is not)',
+      mobileBadge.total === 1 &&
+        mobileBadge.visible === 1 &&
+        mobileBadge.text === 'default' &&
+        mobileBadge.inNameCell &&
+        mobileBadge.rowText.includes('Stub Pro') &&
+        !mobileBadge.rowText.includes('Stub Mini'),
+      JSON.stringify(mobileBadge),
     );
 
     await page.locator('.model-catalog-row', { hasText: 'Stub Pro' }).first().click();
@@ -628,21 +706,15 @@ const STUB_MODELS = [
     const mobileSelected = await page.evaluate(() => {
       const sel = document.querySelector('.model-catalog-row--selected');
       const row = sel ?? document.querySelector('.model-catalog-row');
-      const sub = document.querySelector('.model-catalog-sub');
-      const subIn = sub ? sub.querySelector('.model-catalog-sub-in') : null;
-      const subCtx = sub ? sub.querySelector('.model-catalog-sub-ctx') : null;
+      const sub = row ? row.querySelector('.model-catalog-ctxcell') : null;
       const subRect = sub ? sub.getBoundingClientRect() : null;
       return {
         selText: sel ? sel.textContent || '' : null,
         selCount: document.querySelectorAll('.model-catalog-row--selected').length,
         rowH: row ? row.getBoundingClientRect().height : 0,
         subText: sub ? (sub.textContent || '').trim().replace(/\s+/g, ' ') : null,
-        subH: sub ? sub.getBoundingClientRect().height : 0,
-        subDisplay: sub ? getComputedStyle(sub).display : null,
-        inText: subIn ? subIn.textContent : null,
-        ctxText: subCtx ? subCtx.textContent : null,
-        inLeftDelta: subIn && subRect ? subIn.getBoundingClientRect().left - subRect.left : null,
-        ctxRightDelta: subCtx && subRect ? subRect.right - subCtx.getBoundingClientRect().right : null,
+        subH: subRect ? subRect.height : 0,
+        subVisible: subRect ? subRect.height > 0 && subRect.width > 0 : false,
       };
     });
     report(
@@ -673,50 +745,135 @@ const STUB_MODELS = [
       JSON.stringify({ count: mobileMoved.count, sel: mobileMoved.text.slice(0, 40) }),
     );
     report(
-      'mobile: detail line — input info left-aligned, context/max-out right-aligned',
+      'mobile: detail line carries the input info and the context/max-out info, not the provider id',
       !!mobileSelected &&
         mobileSelected.rowH >= 50 &&
+        mobileSelected.subVisible &&
         mobileSelected.subH > 0 &&
-        mobileSelected.subDisplay === 'flex' &&
-        mobileSelected.inLeftDelta !== null &&
-        mobileSelected.inLeftDelta <= 1 &&
-        mobileSelected.ctxRightDelta !== null &&
-        mobileSelected.ctxRightDelta <= 1 &&
-        mobileSelected.inText === 'text + image' &&
-        mobileSelected.ctxText === '1,049k · 8,192 out' &&
-        !!mobileSelected.subText &&
-        !mobileSelected.subText.includes('stub/'),
+        (mobileSelected.subText ?? '').includes('text + image') &&
+        (mobileSelected.subText ?? '').includes('1,049k · 8,192 out') &&
+        !(mobileSelected.subText ?? '').includes('stub/'),
       JSON.stringify({
         rowH: mobileSelected?.rowH,
         subH: mobileSelected?.subH,
-        display: mobileSelected?.subDisplay,
-        in: mobileSelected?.inText,
-        ctx: mobileSelected?.ctxText,
-        inLeftDelta: mobileSelected?.inLeftDelta,
-        ctxRightDelta: mobileSelected?.ctxRightDelta,
+        sub: mobileSelected?.subText,
       }),
     );
     await page.setViewportSize({ width: 1440, height: 900 });
     await delay(400);
 
-    await page.locator('.model-catalog-group-head').click();
+    await page.locator('.sf-tbl-th button', { hasText: 'Provider' }).click();
+    await page.waitForSelector('.model-catalog .sf-tbl-pop', { timeout: 5000 });
+    const providerPop = await page.evaluate(() => {
+      const pop = document.querySelector('.model-catalog .sf-tbl-pop');
+      const sortBtns = pop ? pop.querySelectorAll('.sf-tbl-pop-sortbtn').length : 0;
+      const values = pop
+        ? [...pop.querySelectorAll('.sf-tbl-chk-val')].map((el) => (el.textContent ?? '').trim())
+        : [];
+      return { present: !!pop, sortBtns, values };
+    });
+    await page.locator('.sf-tbl-th button', { hasText: 'Provider' }).click();
     await delay(300);
-    const rowsCollapsed = await page.locator('.model-catalog-row').count();
-    await page.locator('.model-catalog-group-head').click();
-    await delay(300);
-    const rowsExpanded = await page.locator('.model-catalog-row').count();
     report(
-      'provider group collapses and expands from its banner',
-      rowsCollapsed === 0 && rowsExpanded === 2,
-      `collapsed=${rowsCollapsed} expanded=${rowsExpanded}`,
+      'provider column is sortable and filterable from its header (no group collapse) — popover offers sort controls and the stub value',
+      providerPop.present && providerPop.sortBtns === 2 && providerPop.values.includes('stub'),
+      JSON.stringify(providerPop),
     );
 
-    await page.locator('.model-catalog-filter').fill('mini');
+    await page.locator('.model-catalog .sf-tbl-search-input').fill('mini');
     await delay(300);
     const filteredRows = await page.locator('.model-catalog-row').count();
-    report('catalog filter narrows the list', filteredRows === 1, `rows=${filteredRows}`);
-    await page.locator('.model-catalog-filter').fill('');
+    report('catalog search narrows the list', filteredRows === 1, `rows=${filteredRows}`);
+    await page.locator('.model-catalog .sf-tbl-search-input').fill('');
     await delay(300);
+
+    const chipKeyed = (await page.locator('[data-testid="model-catalog-count"]').textContent()) ?? '';
+    const hasKeyActive = await page.evaluate(() => {
+      const th = [...document.querySelectorAll('.model-catalog .sf-tbl-th')].find((el) =>
+        (el.textContent ?? '').includes('Has Key'),
+      );
+      return !!th?.classList.contains('sf-tbl-th--active');
+    });
+    const proKeyCell =
+      (await page
+        .locator('.model-catalog-row', { hasText: 'Stub Pro' })
+        .first()
+        .locator('[data-col="hasKey"]')
+        .textContent()) ?? '';
+    report(
+      'default view (the Has Key column filter excludes False) shows keyed providers only, the chip follows, and the header marks the filter active',
+      (await page.locator('.model-catalog-row').count()) === 2 &&
+        chipKeyed.trim() === '2 models' &&
+        hasKeyActive &&
+        proKeyCell.trim() === 'True',
+      `chip=${chipKeyed.trim()} active=${hasKeyActive} proKey=${proKeyCell.trim()}`,
+    );
+
+    await page.locator('.sf-tbl-th', { hasText: 'Has Key' }).locator('.sf-tbl-hbtn').click();
+    await page.waitForSelector('.model-catalog .sf-tbl-pop', { timeout: 5000 });
+    const hasKeyPop = await page.evaluate(() => {
+      const pop = document.querySelector('.model-catalog .sf-tbl-pop');
+      return {
+        values: pop
+          ? [...pop.querySelectorAll('.sf-tbl-chk-val')].map((el) => (el.textContent ?? '').trim())
+          : [],
+        checked: pop ? [...pop.querySelectorAll('.sf-tbl-chk input')].map((el) => el.checked) : [],
+      };
+    });
+    report(
+      'the Has Key popover lists True/False with the default-excluded False unchecked',
+      hasKeyPop.values.includes('True') &&
+        hasKeyPop.values.includes('False') &&
+        hasKeyPop.checked.length === 3 &&
+        hasKeyPop.checked[0] === false &&
+        hasKeyPop.checked[1] === true &&
+        hasKeyPop.checked[2] === false,
+      JSON.stringify(hasKeyPop),
+    );
+
+    await page.locator('.model-catalog .sf-tbl-pop-clear').click();
+    await delay(300);
+    const rowsAll = await page.locator('.model-catalog-row').count();
+    const chipAll = (await page.locator('[data-testid="model-catalog-count"]').textContent()) ?? '';
+    const offRow = await page.locator('.model-catalog-row', { hasText: 'Stub Off' }).first().textContent();
+    report(
+      'clearing the Has Key filter reveals the unkeyed provider and the count chip follows',
+      rowsAll === 3 &&
+        chipAll.trim() === '3 models' &&
+        !!offRow &&
+        offRow.includes('unkeyed') &&
+        offRow.includes('False'),
+      `rowsAll=${rowsAll} chipAll=${chipAll.trim()} off=${offRow ? offRow.slice(0, 70) : '?'}`,
+    );
+
+    const hasKeyChk = (label) =>
+      page.locator('.model-catalog .sf-tbl-chk').filter({ hasText: label }).first().locator('input');
+    await hasKeyChk('True').click();
+    await delay(300);
+    const rowsOnlyOff = await page.locator('.model-catalog-row').count();
+    const chipOnlyOff = (await page.locator('[data-testid="model-catalog-count"]').textContent()) ?? '';
+    const offOnlyRow = await page
+      .locator('.model-catalog-row', { hasText: 'Stub Off' })
+      .first()
+      .textContent();
+    report(
+      're-toggling re-applies the exclusion (unchecking True leaves only the unkeyed row)',
+      rowsOnlyOff === 1 && chipOnlyOff.trim() === '1 models' && !!offOnlyRow,
+      `rows=${rowsOnlyOff} chip=${chipOnlyOff.trim()}`,
+    );
+    await hasKeyChk('True').click();
+    await delay(300);
+    await hasKeyChk('False').click();
+    await delay(300);
+    const rowsKeyedAgain = await page.locator('.model-catalog-row').count();
+    const chipKeyedAgain = (await page.locator('[data-testid="model-catalog-count"]').textContent()) ?? '';
+    report(
+      're-checking False restores the keyed-only default view',
+      rowsKeyedAgain === 2 && chipKeyedAgain.trim() === '2 models',
+      `rows=${rowsKeyedAgain} chip=${chipKeyedAgain.trim()}`,
+    );
+    await page.mouse.click(400, 10);
+    await delay(100);
 
     await page.locator('.model-catalog-row', { hasText: 'Stub Pro' }).first().click();
     await delay(400);
@@ -895,6 +1052,218 @@ const STUB_MODELS = [
       `post=${JSON.stringify(clearPost)} badge=${clearBadge ? (clearBadge.includes('Stub Pro') ? 'Pro' : 'other') : '?'} switch=${clearSwitch} src=${clearSrc}`,
     );
 
+    await page.route('**/api/auth', async (route) => {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'SDK auth surface unavailable: modelRuntime.listCredentials missing' }),
+      });
+    });
+    await page.locator('[data-testid="model-catalog-add"]').click();
+    await page.waitForSelector('.sf-dialog', { timeout: 5000 });
+    await page.waitForSelector('.sf-form-error', { timeout: 5000 });
+    const managerTitle = await page.locator('.sf-dialog-title').textContent();
+    const degradedError = (await page.locator('.sf-form-error').textContent()) ?? '';
+    report(
+      'Add opens the provider manager dialog; a 503 auth surface (stub SDK answer) surfaces the named reason inline',
+      (managerTitle ?? '').includes('Provider API keys') &&
+        degradedError.includes('SDK auth surface unavailable'),
+      `title=${(managerTitle ?? '').trim()} error=${degradedError.trim().slice(0, 80)}`,
+    );
+    const dialogGone = () =>
+      page
+        .waitForFunction(() => !document.querySelector('.sf-dialog'), null, { timeout: 10000 })
+        .then(() => true)
+        .catch(() => false);
+    await page.locator('.sf-dialog-foot button', { hasText: 'Close' }).click();
+    report('Close dismisses the provider manager dialog', await dialogGone(), 'closed');
+    await page.unroute('**/api/auth');
+
+    const authPosts = [];
+    let deleteCalls = 0;
+    const authRoute = async (route) => {
+      const req = route.request();
+      if (req.method() === 'DELETE') {
+        deleteCalls += 1;
+        if (deleteCalls === 1) {
+          await route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'SDK auth surface unavailable: modelRuntime.logout missing' }),
+          });
+          return;
+        }
+        authKeyed = false;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: true }),
+        });
+        return;
+      }
+      if (req.method() === 'POST') {
+        const body = req.postDataJSON();
+        authPosts.push(body);
+        if (String(body.apiKey ?? '') === 'k-bad') {
+          await route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'SDK auth surface unavailable: modelRuntime.login missing' }),
+          });
+          return;
+        }
+        if (!body.provider || !String(body.apiKey ?? '').trim()) {
+          await route.fulfill({
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'provider and apiKey required' }),
+          });
+          return;
+        }
+        authKeyed = true;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: true, provider: body.provider }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          providers: [
+            { id: 'stub', hasKey: authKeyed },
+            { id: 'unkeyed', hasKey: false },
+            ...Array.from({ length: 42 }, (_, i) => ({ id: `bulk-provider-${i + 1}`, hasKey: false })),
+          ],
+        }),
+      });
+    };
+    await page.route('**/api/auth', authRoute);
+    await page.route('**/api/auth/*', authRoute);
+
+    await page.locator('[data-testid="model-catalog-add"]').click();
+    await page.waitForSelector('[data-testid="provider-manager-list"]', { timeout: 5000 });
+    await delay(300);
+    const keyedRows = await page.locator(
+      '[data-testid="provider-manager-list"] .sf-pl-item:not(.sf-pl-item--add)',
+    );
+    const keyedRowCount = await keyedRows.count();
+    const keyedRowText = (await keyedRows.first().textContent()) ?? '';
+    const removeButtons = await page
+      .locator('[data-testid="provider-manager-list"] .sf-pl-btn--danger')
+      .count();
+    report(
+      'provider manager lists the store-keyed provider with the muted stored line and a danger remove button',
+      keyedRowCount === 1 &&
+        keyedRowText.includes('stub') &&
+        keyedRowText.includes('API key stored') &&
+        removeButtons === 1,
+      `rows=${keyedRowCount} text=${keyedRowText.trim().slice(0, 40)} dangerButtons=${removeButtons}`,
+    );
+
+    await page.locator('[data-testid="provider-manager-list"] .sf-pl-btn--danger').first().click();
+    await delay(400);
+    const removeError = (await page.locator('.sf-form-error').textContent()) ?? '';
+    report(
+      'a failing remove surfaces the error inline and keeps the dialog open',
+      removeError.includes('SDK auth surface unavailable'),
+      `error=${removeError.trim().slice(0, 80)}`,
+    );
+    await page.locator('[data-testid="provider-manager-list"] .sf-pl-btn--danger').first().click();
+    await delay(600);
+    const keyedAfterRemove = await page
+      .locator('[data-testid="provider-manager-list"] .sf-pl-item:not(.sf-pl-item--add)')
+      .count();
+    const catalogRowsHidden = await page.locator('.model-catalog-row').count();
+    report(
+      'remove DELETEs the provider, re-lists it under the add section, and the catalog reload auto-hides its models',
+      deleteCalls === 2 && keyedAfterRemove === 0 && catalogRowsHidden === 0,
+      `deletes=${deleteCalls} keyedRows=${keyedAfterRemove} catalogRows=${catalogRowsHidden}`,
+    );
+    const emptyStateText = (await page.locator('.model-catalog-table .sf-tbl-empty').textContent()) ?? '';
+    report(
+      'with zero keyed providers the catalog empty state names the + action (the Has Key default exclusion hid the rows — nothing was filtered)',
+      emptyStateText.includes('No provider key stored') && emptyStateText.includes('+'),
+      `empty=${emptyStateText.trim()}`,
+    );
+
+    await page.locator('[data-testid="provider-manager-list"] .sf-pl-item--add').click();
+    await page.waitForSelector('.sf-sm-menu', { timeout: 5000 });
+    const addMenuClamp = await page.evaluate(() => {
+      const menu = document.querySelector('.sf-sm-menu');
+      if (!menu) return null;
+      const rect = menu.getBoundingClientRect();
+      const style = getComputedStyle(menu);
+      return {
+        height: rect.height,
+        rows: menu.querySelectorAll('.sf-sm-menu-row').length,
+        scrollHeight: menu.scrollHeight,
+        clientHeight: menu.clientHeight,
+        overflowY: style.overflowY,
+      };
+    });
+    report(
+      'provider add menu clamps to the viewport and scrolls (long option lists stay on screen)',
+      addMenuClamp !== null &&
+        addMenuClamp.rows >= 20 &&
+        addMenuClamp.height <= 0.6 * 900 + 1 &&
+        addMenuClamp.scrollHeight > addMenuClamp.clientHeight &&
+        addMenuClamp.overflowY === 'auto',
+      JSON.stringify(addMenuClamp),
+    );
+    await page.locator('.sf-sm-menu-row', { hasText: 'stub' }).first().click();
+    await page.waitForSelector('#auth-provider', { timeout: 5000 });
+    const preselected = await page.evaluate(() => {
+      const btn = document.querySelector('button[role="combobox"]#auth-provider');
+      const key = document.querySelector('#auth-api-key');
+      return {
+        provider: (btn?.textContent ?? '').trim(),
+        keyType: key instanceof HTMLInputElement ? key.type : null,
+      };
+    });
+    report(
+      'the add dialog opens from the add section with the provider preselected and the token input masked',
+      preselected.provider === 'stub' && preselected.keyType === 'password',
+      JSON.stringify(preselected),
+    );
+
+    await page.fill('#auth-api-key', 'k-bad');
+    await page.locator('.sf-dialog-foot button', { hasText: 'Add' }).last().click();
+    await delay(400);
+    const addError = (await page.locator('.sf-form-error').last().textContent()) ?? '';
+    report(
+      'a failing add surfaces the 503 inline inside the add dialog',
+      addError.includes('SDK auth surface unavailable'),
+      `error=${addError.trim().slice(0, 80)}`,
+    );
+    await page.fill('#auth-api-key', 'k-good');
+    await page.locator('.sf-dialog-foot button', { hasText: 'Add' }).last().click();
+    await delay(600);
+    const addDialogClosed = await page.evaluate(
+      () =>
+        ![...document.querySelectorAll('.sf-dialog-title')].some((el) =>
+          (el.textContent ?? '').includes('Add API key'),
+        ),
+    );
+    const keyedAfterAdd = await page
+      .locator('[data-testid="provider-manager-list"] .sf-pl-item:not(.sf-pl-item--add)')
+      .count();
+    const catalogRowsBack = await page.locator('.model-catalog-row').count();
+    report(
+      'a successful add closes the add dialog, re-lists the provider as keyed, and the catalog reload shows its models again',
+      authPosts.length === 2 &&
+        authPosts[1].provider === 'stub' &&
+        authPosts[1].apiKey === 'k-good' &&
+        addDialogClosed &&
+        keyedAfterAdd === 1 &&
+        catalogRowsBack === 2,
+      `posts=${JSON.stringify(authPosts)} addClosed=${addDialogClosed} keyedRows=${keyedAfterAdd} catalogRows=${catalogRowsBack}`,
+    );
+    await page.locator('.sf-dialog-foot button', { hasText: 'Close' }).first().click();
+    report('Close dismisses the provider manager dialog after the round-trip', await dialogGone(), 'closed');
+
     await page.locator('.sf-tab-label', { hasText: 'model-api-check' }).first().click({ force: true });
     await delay(400);
     await page.locator('.sf-menu-item', { hasText: 'Chat' }).click();
@@ -1035,27 +1404,25 @@ const STUB_MODELS = [
     const sdkSessions = path.join(RUN_ROOT, 'sdk-sessions');
     const sdkStates = path.join(RUN_ROOT, 'sdk-states.json');
     const agentHome = path.join(RUN_ROOT, 'agent-home');
+    const agentProfile = path.join(agentHome, 'config', 'pi-agent-studio', 'agent');
     fs.mkdirSync(sdkSessions, { recursive: true });
-    fs.mkdirSync(agentHome, { recursive: true });
-    const settingsFile = path.join(agentHome, 'settings.json');
+    fs.mkdirSync(agentProfile, { recursive: true });
+    const settingsFile = path.join(agentProfile, 'settings.json');
     const sdkBackend = spawnStackProc(
       spawn,
       'check-model-api:stack',
       'node',
-      ['src/pi-studio/server/index.mjs'],
+      ['src/pi-studio/server/index.mjs', '--sessions', sdkSessions, '--cwd', RUN_ROOT, '--states', sdkStates],
       {
         cwd: PRODUCT_ROOT,
         env: {
           ...process.env,
           PI_STUDIO_PORT: String(sdkPort),
           PI_STUDIO_HOST: '127.0.0.1',
-          PI_STUDIO_SESSIONS: sdkSessions,
-          PI_STUDIO_CWD: RUN_ROOT,
-          PI_STUDIO_STATES_PATH: sdkStates,
           PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'sdk-studio.db'),
           PI_STUDIO_SPILL_PATH: path.join(RUN_ROOT, 'sdk-spill.json'),
           PI_SDK_DIR: path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk'),
-          PI_CODING_AGENT_DIR: agentHome,
+          ...xdgIsolationEnv(agentHome),
           STUB_STATE_DIR: path.join(RUN_ROOT, 'sdk-stub-state'),
         },
         stdio: [

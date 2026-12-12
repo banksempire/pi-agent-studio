@@ -5,6 +5,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { writeStubClient } = require('./lib/stub-backend.cjs');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const BACKEND_LOG = '/tmp/sse-flood-backend.log';
@@ -171,7 +172,14 @@ async function runBackend(stub, opts) {
   const port = await freePort();
   const child = spawn(
     process.execPath,
-    [`--max-old-space-size=${BACKEND_HEAP_MB}`, 'src/pi-studio/server/index.mjs'],
+    [
+      `--max-old-space-size=${BACKEND_HEAP_MB}`,
+      'src/pi-studio/server/index.mjs',
+      '--sessions',
+      opts.sessionsDir,
+      '--cwd',
+      opts.cwdDir,
+    ],
     {
       cwd: PRODUCT_ROOT,
       env: {
@@ -179,8 +187,7 @@ async function runBackend(stub, opts) {
         PI_STUDIO_PORT: String(port),
         PI_STUDIO_CLIENT_MODULE: stub.stubPath,
         STUB_CONTROL_FILE: stub.controlPath,
-        PI_STUDIO_SESSIONS: opts.sessionsDir,
-        PI_STUDIO_CWD: opts.cwdDir,
+        ...xdgIsolationEnv(opts.rootDir),
         PI_STUDIO_SSE_MAX_QUEUED: String(QUEUE_CAP_MB * 1024 * 1024),
         PI_STUDIO_HEARTBEAT_INTERVAL_MS: String(opts.hbIntervalMs),
         PI_STUDIO_HEARTBEAT_MISSED_LIMIT: String(opts.hbMissedLimit),
@@ -229,6 +236,7 @@ async function runBackend(stub, opts) {
   try {
     console.log('phase 1 — fold + valve (beating views)');
     const b1 = await runBackend(stub, {
+      rootDir: runRoot,
       sessionsDir,
       cwdDir,
       hbIntervalMs: 500,
@@ -335,7 +343,13 @@ async function runBackend(stub, opts) {
     await delay(1000);
 
     console.log('phase 2 — dead-frontend (missed heartbeats) + one queue per session');
-    const b2 = await runBackend(stub, { sessionsDir, cwdDir, hbIntervalMs: 500, hbMissedLimit: 8 });
+    const b2 = await runBackend(stub, {
+      rootDir: runRoot,
+      sessionsDir,
+      cwdDir,
+      hbIntervalMs: 500,
+      hbMissedLimit: 8,
+    });
     backends.push(b2);
 
     const dead = await sseClient(b2.port, { files: [FLOOD_FILE], label: 'dead' });

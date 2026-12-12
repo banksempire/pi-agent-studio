@@ -20,15 +20,26 @@ export interface ModelInfo {
   baseUrl?: string | null;
   input?: string[];
   maxTokens?: number;
+  hasAuth: boolean;
 }
 
 export interface ModelCatalogView {
   models: ModelInfo[];
+  allModels: ModelInfo[];
   default: ModelInfo | null;
   defaultSource?: 'settings' | 'latest-chat' | 'fallback';
   defaultThinkingLevel?: string | null;
   current: ModelInfo | null;
   currentThinkingLevel: string | null;
+}
+
+export interface AuthProviderEntry {
+  id: string;
+  hasKey: boolean;
+}
+
+export interface AuthProvidersView {
+  providers: AuthProviderEntry[];
 }
 
 export const LEVEL_DESCRIPTIONS: Record<string, string> = {
@@ -46,6 +57,13 @@ const SESSION_CACHE_MAX = 32;
 
 const globalCache: { at: number; data: ModelCatalogView | null } = { at: 0, data: null };
 let globalInflight: Promise<ModelCatalogView> | null = null;
+let globalCacheGen = 0;
+
+function storeGlobalCatalog(data: ModelCatalogView, gen: number) {
+  if (gen !== globalCacheGen) return;
+  globalCache.data = data;
+  globalCache.at = Date.now();
+}
 
 const sessionCache = new Map<string, { at: number; data: ModelCatalogView }>();
 const sessionInflight = new Map<string, Promise<ModelCatalogView>>();
@@ -54,30 +72,32 @@ export async function loadModelCatalog(force = false): Promise<ModelCatalogView>
   if (!force && globalCache.data && Date.now() - globalCache.at < CACHE_TTL_MS) {
     return globalCache.data;
   }
-  if (globalInflight) return globalInflight;
+  if (!force && globalInflight) return globalInflight;
+  const gen = force ? ++globalCacheGen : globalCacheGen;
   const p = (async () => {
     const data = await api<ModelCatalogView>('/api/models');
-    globalCache.data = data;
-    globalCache.at = Date.now();
+    storeGlobalCatalog(data, gen);
     return data;
   })();
+  if (force) return p;
   globalInflight = p;
   try {
     return await p;
   } finally {
-    globalInflight = null;
+    if (globalInflight === p) globalInflight = null;
   }
 }
 
 export async function loadSessionModels(file: string, force = false): Promise<ModelCatalogView> {
   const hit = sessionCache.get(file);
   if (!force && hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.data;
-  const pending = sessionInflight.get(file);
-  if (pending) return pending;
+  const inFlight = sessionInflight.get(file);
+  if (!force && inFlight) return inFlight;
+  const gen = force ? ++globalCacheGen : globalCacheGen;
   const p = (async () => {
     const data = await api<ModelCatalogView>(`/api/models?file=${encodeURIComponent(file)}`);
     const entry = { at: Date.now(), data };
-    sessionCache.set(file, entry);
+    if (gen === globalCacheGen) sessionCache.set(file, entry);
     if (sessionCache.size > SESSION_CACHE_MAX) {
       let oldestKey: string | null = null;
       let oldestAt = Infinity;
@@ -91,11 +111,12 @@ export async function loadSessionModels(file: string, force = false): Promise<Mo
     }
     return data;
   })();
+  if (force) return p;
   sessionInflight.set(file, p);
   try {
     return await p;
   } finally {
-    sessionInflight.delete(file);
+    if (sessionInflight.get(file) === p) sessionInflight.delete(file);
   }
 }
 
@@ -104,10 +125,30 @@ export async function refreshModelCatalog(): Promise<ModelCatalogView & { errors
     method: 'POST',
   });
   const normalized = { ...data, errors: data.errors ?? [] };
+  globalCacheGen += 1;
   globalCache.data = normalized;
   globalCache.at = Date.now();
   sessionCache.clear();
   return normalized;
+}
+
+export async function loadAuthProviders(): Promise<AuthProviderEntry[]> {
+  const j = await api<AuthProvidersView>('/api/auth');
+  return j.providers ?? [];
+}
+
+export async function addProviderKey(provider: string, apiKey: string): Promise<void> {
+  await api<{ ok: boolean; provider?: string }>('/api/auth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider, apiKey }),
+  });
+}
+
+export async function removeProviderKey(provider: string): Promise<void> {
+  await api<{ ok: boolean }>(`/api/auth/${encodeURIComponent(provider)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function setDefaultModel(
@@ -120,6 +161,7 @@ export async function setDefaultModel(
     body: JSON.stringify({ model, ...(thinkLevel ? { thinkLevel } : {}) }),
   });
   const normalized = { ...data, errors: data.errors ?? [] };
+  globalCacheGen += 1;
   globalCache.data = normalized;
   globalCache.at = Date.now();
   return normalized;

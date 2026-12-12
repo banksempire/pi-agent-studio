@@ -11,6 +11,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -218,24 +219,36 @@ function collectPageErrors(page, errors) {
     const backendEnv = {
       ...process.env,
       PI_STUDIO_PORT: String(backendPort),
-      PI_STUDIO_SESSIONS: SESSIONS_ROOT,
+      ...xdgIsolationEnv(RUN_ROOT),
       PI_STUDIO_DB_PATH: DB_PATH,
-      PI_STUDIO_STATES_PATH: path.join(RUN_ROOT, 'states.json'),
-      PI_STUDIO_CWD: TEST_CWD,
       PI_SDK_DIR: STUB_SDK,
       STUB_STATE_DIR: path.join(RUN_ROOT, 'stub-state'),
     };
 
     const spawnBackend = () =>
-      spawnStackProc(spawn, STACK_STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: backendEnv,
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/pinned-check-backend.log', 'a'),
-          fs.openSync('/tmp/pinned-check-backend.log', 'a'),
+      spawnStackProc(
+        spawn,
+        STACK_STAMP,
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          TEST_CWD,
+          '--states',
+          path.join(RUN_ROOT, 'states.json'),
         ],
-      });
+        {
+          cwd: PRODUCT_ROOT,
+          env: backendEnv,
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/pinned-check-backend.log', 'a'),
+            fs.openSync('/tmp/pinned-check-backend.log', 'a'),
+          ],
+        },
+      );
 
     let backend = spawnBackend();
     procs.push(backend);

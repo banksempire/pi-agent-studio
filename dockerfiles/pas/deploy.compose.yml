@@ -1,0 +1,42 @@
+services:
+  pas:
+    image: sf-pas-deploy:latest
+    container_name: pas-deploy
+    init: true
+    restart: unless-stopped
+    mem_limit: 8g
+    stop_grace_period: 90s
+    command:
+      - node
+      - bin/pi-agent-studio.mjs
+      - daemon
+    environment:
+      PI_STUDIO_APP_DIR: /app
+      PI_STUDIO_SERVE: dist
+    volumes:
+      - pas-deploy-config:/home/user/.config/pi-agent-studio
+      - pas-deploy-data:/home/user/.local/share/pi-agent-studio
+      - pas-deploy-state:/home/user/.local/state/pi-agent-studio
+      - pas-deploy-cache:/home/user/.cache/pi-agent-studio
+    ports:
+      - "17000:17000"
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - -sf
+        - http://127.0.0.1:17000/api/health
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  pas-deploy-config:
+    name: pas-deploy-config
+  pas-deploy-data:
+    name: pas-deploy-data
+  pas-deploy-state:
+    name: pas-deploy-state
+  pas-deploy-cache:
+    name: pas-deploy-cache

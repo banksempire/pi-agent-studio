@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const ISOLATED_ROOT = '/tmp/aux-check-sessions';
@@ -141,13 +142,19 @@ async function waitHttp(url, label) {
   procs.push(
     spawnBg(
       'node',
-      ['src/pi-studio/server/index.mjs'],
+      [
+        'src/pi-studio/server/index.mjs',
+        '--sessions',
+        ISOLATED_ROOT,
+        '--cwd',
+        TEST_CWD,
+        '--states',
+        TEST_STATES_PATH,
+      ],
       {
         PI_STUDIO_PORT: String(backend),
-        PI_STUDIO_SESSIONS: ISOLATED_ROOT,
+        ...xdgIsolationEnv(ISOLATED_ROOT),
         PI_STUDIO_DB_PATH: path.join(ISOLATED_ROOT, 'studio.db'),
-        PI_STUDIO_STATES_PATH: TEST_STATES_PATH,
-        PI_STUDIO_CWD: TEST_CWD,
       },
       BACKEND_LOG,
     ),

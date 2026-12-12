@@ -12,6 +12,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -126,23 +127,35 @@ function writeSessionFile(name) {
     writeSessionFile('job-dialog-check');
 
     procs.push(
-      spawnStackProc(spawn, 'check-job-editor:stack', 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(backendPort),
-          PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-          STUB_CONTROL_FILE: stub.controlPath,
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_STATES_PATH: STATES_PATH,
-          PI_STUDIO_CWD: RUN_ROOT,
-        },
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/job-editor-dialog-backend.log', 'a'),
-          fs.openSync('/tmp/job-editor-dialog-backend.log', 'a'),
+      spawnStackProc(
+        spawn,
+        'check-job-editor:stack',
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          RUN_ROOT,
+          '--states',
+          STATES_PATH,
         ],
-      }),
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(backendPort),
+            PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+            STUB_CONTROL_FILE: stub.controlPath,
+            ...xdgIsolationEnv(RUN_ROOT),
+          },
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/job-editor-dialog-backend.log', 'a'),
+            fs.openSync('/tmp/job-editor-dialog-backend.log', 'a'),
+          ],
+        },
+      ),
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
     procs.push(

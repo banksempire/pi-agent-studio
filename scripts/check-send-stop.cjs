@@ -7,6 +7,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const { chromium } = createRequire(path.join(__dirname, '..', 'package.json'))('playwright');
 const { writeStubClient } = require('./lib/stub-backend.cjs');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const RUN_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'send-stop-'));
@@ -119,24 +120,34 @@ function writeSessionFile(name) {
     fs.rmSync(ABORT_LOG, { force: true });
 
     procs.push(
-      spawn('node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(backendPort),
-          PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-          STUB_CONTROL_FILE: stub.controlPath,
-          STUB_ABORT_LOG: ABORT_LOG,
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_STATES_PATH: STATES_PATH,
-          PI_STUDIO_CWD: RUN_ROOT,
-        },
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/send-stop-backend.log', 'a'),
-          fs.openSync('/tmp/send-stop-backend.log', 'a'),
+      spawn(
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          RUN_ROOT,
+          '--states',
+          STATES_PATH,
         ],
-      }),
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(backendPort),
+            PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+            STUB_CONTROL_FILE: stub.controlPath,
+            STUB_ABORT_LOG: ABORT_LOG,
+            ...xdgIsolationEnv(RUN_ROOT),
+          },
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/send-stop-backend.log', 'a'),
+            fs.openSync('/tmp/send-stop-backend.log', 'a'),
+          ],
+        },
+      ),
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
     procs.push(

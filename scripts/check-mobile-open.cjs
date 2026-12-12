@@ -12,6 +12,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -167,24 +168,36 @@ const composerIsFocused = (page) =>
     writeSessions();
 
     procs.push(
-      spawnStackProc(spawn, STACK_STAMP, 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(ports.backend),
-          PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-          STUB_CONTROL_FILE: stub.controlPath,
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
-          PI_STUDIO_STATES_PATH: path.join(RUN_ROOT, 'states.json'),
-          PI_STUDIO_CWD: TEST_CWD,
-        },
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/mobopen-check-backend.log', 'a'),
-          fs.openSync('/tmp/mobopen-check-backend.log', 'a'),
+      spawnStackProc(
+        spawn,
+        STACK_STAMP,
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          TEST_CWD,
+          '--states',
+          path.join(RUN_ROOT, 'states.json'),
         ],
-      }),
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(ports.backend),
+            PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+            STUB_CONTROL_FILE: stub.controlPath,
+            ...xdgIsolationEnv(RUN_ROOT),
+            PI_STUDIO_DB_PATH: path.join(RUN_ROOT, 'studio.db'),
+          },
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/mobopen-check-backend.log', 'a'),
+            fs.openSync('/tmp/mobopen-check-backend.log', 'a'),
+          ],
+        },
+      ),
     );
     await waitHttp(`http://127.0.0.1:${ports.backend}/api/health`, 'backend');
     procs.push(

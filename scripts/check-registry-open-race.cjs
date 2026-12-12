@@ -2,6 +2,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const REGISTRY = path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'registry.mjs');
@@ -16,8 +17,7 @@ fs.mkdirSync(CWD, { recursive: true });
 fs.mkdirSync(STUB_STATE, { recursive: true });
 
 process.env.PI_SDK_DIR = STUB_SDK;
-process.env.PI_STUDIO_SESSIONS = SESSIONS;
-process.env.PI_STUDIO_CWD = CWD;
+Object.assign(process.env, xdgIsolationEnv(TMP));
 process.env.STUB_STATE_DIR = STUB_STATE;
 fs.writeFileSync(path.join(STUB_STATE, 'release'), 'go\n');
 

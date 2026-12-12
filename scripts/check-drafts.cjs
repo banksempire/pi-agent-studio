@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const ISOLATED_ROOT = '/tmp/drafts-check-sessions';
 const TEST_STATES_PATH = '/tmp/drafts-check-states.json';
@@ -148,13 +149,19 @@ function writeSession() {
     procs.push(
       spawnBg(
         'node',
-        ['src/pi-studio/server/index.mjs'],
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          ISOLATED_ROOT,
+          '--cwd',
+          TEST_CWD,
+          '--states',
+          TEST_STATES_PATH,
+        ],
         {
           PI_STUDIO_PORT: String(backend),
-          PI_STUDIO_SESSIONS: ISOLATED_ROOT,
+          ...xdgIsolationEnv(ISOLATED_ROOT),
           PI_STUDIO_DB_PATH: path.join(ISOLATED_ROOT, 'studio.db'),
-          PI_STUDIO_STATES_PATH: TEST_STATES_PATH,
-          PI_STUDIO_CWD: TEST_CWD,
         },
         '/tmp/drafts-check-backend.log',
       ),

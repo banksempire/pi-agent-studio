@@ -1,4 +1,5 @@
 const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -12,6 +13,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -87,23 +89,35 @@ function waitHttp(url, label, tries = 40) {
     const stub = writeStubClient(RUN_ROOT);
 
     procs.push(
-      spawnStackProc(spawn, 'check-docker-icons:stack', 'node', ['src/pi-studio/server/index.mjs'], {
-        cwd: PRODUCT_ROOT,
-        env: {
-          ...process.env,
-          PI_STUDIO_PORT: String(backendPort),
-          PI_STUDIO_CLIENT_MODULE: stub.stubPath,
-          STUB_CONTROL_FILE: stub.controlPath,
-          PI_STUDIO_SESSIONS: SESSIONS_ROOT,
-          PI_STUDIO_STATES_PATH: STATES_PATH,
-          PI_STUDIO_CWD: RUN_ROOT,
-        },
-        stdio: [
-          'ignore',
-          fs.openSync('/tmp/docker-icons-backend.log', 'a'),
-          fs.openSync('/tmp/docker-icons-backend.log', 'a'),
+      spawnStackProc(
+        spawn,
+        'check-docker-icons:stack',
+        'node',
+        [
+          'src/pi-studio/server/index.mjs',
+          '--sessions',
+          SESSIONS_ROOT,
+          '--cwd',
+          RUN_ROOT,
+          '--states',
+          STATES_PATH,
         ],
-      }),
+        {
+          cwd: PRODUCT_ROOT,
+          env: {
+            ...process.env,
+            PI_STUDIO_PORT: String(backendPort),
+            PI_STUDIO_CLIENT_MODULE: stub.stubPath,
+            STUB_CONTROL_FILE: stub.controlPath,
+            ...xdgIsolationEnv(RUN_ROOT),
+          },
+          stdio: [
+            'ignore',
+            fs.openSync('/tmp/docker-icons-backend.log', 'a'),
+            fs.openSync('/tmp/docker-icons-backend.log', 'a'),
+          ],
+        },
+      ),
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
     procs.push(
@@ -190,6 +204,42 @@ function waitHttp(url, label, tries = 40) {
 
       await page.close();
     }
+
+    const banner =
+      '[suite-stack] STUDIO_BOX=cockpit — suites belong in a sandbox (use the sandbox tool / env-managed dev box)';
+    const probe = async (box) => {
+      const saved = process.env.STUDIO_BOX;
+      if (box === undefined) delete process.env.STUDIO_BOX;
+      else process.env.STUDIO_BOX = box;
+      const orig = process.stderr.write.bind(process.stderr);
+      const lines = [];
+      process.stderr.write = (chunk, enc, cb) => {
+        lines.push(typeof chunk === 'string' ? chunk : String(chunk));
+        return orig(chunk, enc, cb);
+      };
+      try {
+        const child = spawnStackProc(spawn, 'check-docker-icons:banner-probe', 'node', ['-e', ''], {
+          cwd: PRODUCT_ROOT,
+          env: { ...process.env },
+          stdio: 'ignore',
+        });
+        await once(child, 'exit');
+      } finally {
+        process.stderr.write = orig;
+        if (saved === undefined) delete process.env.STUDIO_BOX;
+        else process.env.STUDIO_BOX = saved;
+      }
+      return lines.join('');
+    };
+    const count = (out) => out.split(banner).length - 1;
+    const cockpit = count(await probe('cockpit'));
+    const unset = count(await probe(undefined));
+    const devbox = count(await probe('devbox'));
+    report(
+      'STUDIO_BOX=cockpit prints the sandbox banner once per spawned stack, unset/devbox print none',
+      cockpit === 1 && unset === 0 && devbox === 0,
+      `cockpit=${cockpit} unset=${unset} devbox=${devbox}`,
+    );
 
     report('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
   } catch (e) {

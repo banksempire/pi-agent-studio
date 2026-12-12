@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { pidfilePath } from './instances.mjs';
+import { deployment, pidfilePath } from './deployment.mjs';
 import { readPidfile } from './proc.mjs';
 import { CliError, httpJson, pingBackend, postJson } from './stack.mjs';
 import { paint, printTable } from './ui.mjs';
@@ -56,13 +56,13 @@ function requestJson(port, method, p, body, timeoutMs = 8000) {
   });
 }
 
-async function backendPortFor(instance) {
-  const rec = readPidfile(pidfilePath(instance.id, 'backend'));
-  return Number(rec?.port ?? process.env.PI_STUDIO_PORT ?? instance.backendPort ?? 7494);
+async function backendPortFor() {
+  const rec = readPidfile(pidfilePath('backend'));
+  return Number(rec?.port ?? deployment().backendPort);
 }
 
-async function requireBackend(instance) {
-  const port = await backendPortFor(instance);
+async function requireBackend() {
+  const port = await backendPortFor();
   const ping = await pingBackend(port, 2500);
   if (!ping.ok) {
     throw new CliError(`backend not healthy on :${port} — start the stack first: pi-agent-studio up`, 3);
@@ -200,13 +200,13 @@ function requireId(rest) {
   return id;
 }
 
-export async function cmdPeakHours(out, instance, args) {
+export async function cmdPeakHours(out, args) {
   const { positional, flags } = parsePeakHoursArgs(args);
   const sub = positional[0] ?? 'list';
   const rest = positional.slice(1);
 
   if (sub === 'list' || sub === 'ls') {
-    const port = await requireBackend(instance);
+    const port = await requireBackend();
     let entries = await listEntries(port);
     if (flags.provider) entries = entries.filter((e) => e.provider === String(flags.provider));
     if (!entries.length) {
@@ -233,7 +233,7 @@ export async function cmdPeakHours(out, instance, args) {
   }
 
   if (sub === 'add') {
-    const port = await requireBackend(instance);
+    const port = await requireBackend();
     if (flags.start === undefined || flags.end === undefined) {
       throw new CliError(`--start and --end are required\n\n${ADD_USAGE}`, 2);
     }
@@ -289,7 +289,7 @@ export async function cmdPeakHours(out, instance, args) {
   }
 
   if (sub === 'rm' || sub === 'delete') {
-    const port = await requireBackend(instance);
+    const port = await requireBackend();
     const entries = await listEntries(port);
     const id = rest[0];
     let victims;
@@ -324,7 +324,7 @@ export async function cmdPeakHours(out, instance, args) {
 
   if (sub === 'enable' || sub === 'disable') {
     const id = requireId(rest);
-    const port = await requireBackend(instance);
+    const port = await requireBackend();
     const r = await requestJson(port, 'PATCH', `/api/peak-hours/${encodeURIComponent(id)}`, {
       enabled: sub === 'enable',
     });

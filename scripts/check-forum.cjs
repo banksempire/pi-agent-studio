@@ -4,10 +4,23 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { pathToFileURL } = require('node:url');
+const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const STORE_SRC = path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'forum-store.mjs');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'forum-check-'));
+const XDG_KEYS = [
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_STATE_HOME',
+  'XDG_CACHE_HOME',
+  'PI_STUDIO_APP_DIR',
+];
+
+const setXdgRoot = (root) => Object.assign(process.env, xdgIsolationEnv(root));
+const unsetXdgRoot = () => {
+  for (const key of XDG_KEYS) delete process.env[key];
+};
 
 let failed = false;
 const report = (name, ok, extra = '') => {
@@ -56,14 +69,11 @@ async function loadModule() {
 
 async function importTests() {
   console.log('import side effects');
-  const probeDir = path.join(TMP, 'import-probe');
   const probeRoot = path.join(TMP, 'import-probe-root');
-  process.env.PI_STUDIO_FORUM_DIR = probeDir;
-  process.env.FORUM_ROOT = probeRoot;
+  setXdgRoot(probeRoot);
   await loadModule();
-  delete process.env.PI_STUDIO_FORUM_DIR;
-  delete process.env.FORUM_ROOT;
-  report('import creates nothing on disk', !fs.existsSync(probeDir) && !fs.existsSync(probeRoot));
+  unsetXdgRoot();
+  report('import creates nothing on disk', !fs.existsSync(probeRoot));
   const source = fs.readFileSync(STORE_SRC, 'utf8');
   report('no process.argv coupling', !source.includes('process.argv'));
   report('no process.exit', !source.includes('process.exit'));
@@ -78,6 +88,7 @@ async function importTests() {
       BODY_LIMIT === 262144,
   );
   report('factory without dir throws', caughtSync(() => createForumStore({})) instanceof ForumError);
+  const probeDir = path.join(TMP, 'import-probe');
   const store = createForumStore({ dir: probeDir });
   report('factory alone creates nothing', !fs.existsSync(probeDir));
   await store.topics({});
@@ -91,12 +102,25 @@ async function importTests() {
 
 async function resolutionTests() {
   console.log('store dir resolution');
-  report(
-    'PI_STUDIO_FORUM_DIR wins over FORUM_ROOT',
-    resolveForumDir({ PI_STUDIO_FORUM_DIR: '/a', FORUM_ROOT: '/b' }) === '/a',
+  const { layoutPaths } = await import(
+    pathToFileURL(path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'layout.mjs')).href
   );
-  report('falls back to FORUM_ROOT', resolveForumDir({ FORUM_ROOT: '/b' }) === '/b');
-  report('unconfigured env resolves to null', resolveForumDir({}) === null);
+  const probeRoot = path.join(TMP, 'layout-root');
+  setXdgRoot(probeRoot);
+  const fromRoot = resolveForumDir();
+  unsetXdgRoot();
+  const homeDir = resolveForumDir();
+  report(
+    'the four XDG homes pin the forum into <data-home>/pi-agent-studio/forum (the layout forum path)',
+    fromRoot === path.join(probeRoot, 'data', 'pi-agent-studio', 'forum'),
+    fromRoot,
+  );
+  report(
+    'unset homes resolve to the default data layout forum dir (forum defaults into the XDG data home, never disabled)',
+    homeDir === layoutPaths().forumDir &&
+      homeDir === path.join(os.homedir(), '.local', 'share', 'pi-agent-studio', 'forum'),
+    homeDir,
+  );
 }
 
 async function roundtripTests() {

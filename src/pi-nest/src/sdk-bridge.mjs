@@ -1,14 +1,22 @@
-import { execSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { layoutPaths, setProfileEnv } from './layout.mjs';
+import { scrubProviderEnvKeys } from './provider-env-keys.mjs';
 
-export let SESSIONS_ROOT =
-  process.env.PI_STUDIO_SESSIONS ?? path.join(os.homedir(), '.pi', 'agent', 'sessions');
-export let NEW_CHAT_CWD = process.env.PI_STUDIO_CWD ?? '/workspace/sf';
+setProfileEnv();
+const scrubbedEnvKeys = scrubProviderEnvKeys();
+if (scrubbedEnvKeys.length > 0) {
+  console.error(
+    `[pi-nest] scrubbed ${scrubbedEnvKeys.length} provider env key(s) from the process: ${scrubbedEnvKeys.join(', ')}`,
+  );
+}
+
+export let SESSIONS_ROOT = layoutPaths().sessionsDir;
+export let NEW_CHAT_CWD = os.homedir();
 
 export function configureSessionPaths({ sessionsRoot, newChatCwd } = {}) {
   if (sessionsRoot) SESSIONS_ROOT = sessionsRoot;
@@ -23,10 +31,18 @@ export function findSdkDir() {
 export function findRealSdkDir() {
   if (process.env.PI_REAL_SDK_DIR && existsSync(process.env.PI_REAL_SDK_DIR))
     return process.env.PI_REAL_SDK_DIR;
+  const resolved = resolveDepEntry();
+  if (!resolved) return null;
+  const root = path.dirname(path.dirname(resolved));
+  return existsSync(path.join(root, 'dist', 'index.js')) ? root : null;
+}
+
+function resolveDepEntry() {
   try {
-    const root = execSync('npm root -g', { encoding: 'utf8' }).trim();
-    const p = path.join(root, '@earendil-works', 'pi-coding-agent');
-    if (existsSync(path.join(p, 'dist', 'index.js'))) return p;
+    return createRequire(import.meta.url).resolve('@earendil-works/pi-coding-agent');
+  } catch {}
+  try {
+    return fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'));
   } catch {}
   return null;
 }
@@ -53,11 +69,17 @@ const settingsSdk =
   realSdkDir && realSdkDir !== sdkDir
     ? await import(pathToFileURL(path.join(realSdkDir, 'dist', 'index.js')).href)
     : sdk;
-let settingsManagerMod = null;
-if (realSdkDir) {
-  settingsManagerMod = await import(
-    pathToFileURL(path.join(realSdkDir, 'dist', 'core', 'settings-manager.js')).href
-  ).catch(() => null);
+const settingsManagerSpecifier = path.join('dist', 'core', 'settings-manager.js');
+const settingsManagerMod = realSdkDir
+  ? await import(pathToFileURL(path.join(realSdkDir, settingsManagerSpecifier)).href).catch(() => null)
+  : null;
+if (!settingsManagerMod) {
+  const missingPath = realSdkDir
+    ? path.join(realSdkDir, settingsManagerSpecifier)
+    : `<resolved SDK dir>/${settingsManagerSpecifier}`;
+  console.error(
+    `[pi-nest] SDK internal module missing: ${missingPath} — model-default clearing is unavailable`,
+  );
 }
 
 export { sdk, sdkDir, settingsManagerMod, settingsSdk, typebox };

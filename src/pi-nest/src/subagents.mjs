@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { buildEnvTool, dockerCliAvailable } from './env-manager.mjs';
 import { SlotGovernor } from './governor.mjs';
+import { layoutPaths } from './layout.mjs';
 import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
+import { buildSandboxTool } from './sandbox-tool.mjs';
 import { sdk, supportedThinkingLevels, textOf, typebox } from './sdk-bridge.mjs';
-import { sweepRunServices } from './teardown.mjs';
+import { buildSessionResourceLoader, childLoaderOptions, productSkillsDir } from './skills-injection.mjs';
 import {
   applyItem,
   interpolatePrompt,
@@ -16,7 +19,7 @@ import {
 } from './workflow-engine.mjs';
 
 export const SUBAGENTS_DIRNAME = '_subagents';
-export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read'];
+export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read', 'sandbox'];
 export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
 export { FORUM_MAINTAINER_CAPABILITY };
 
@@ -181,7 +184,7 @@ export function truncate(text, cap = TOOL_RESULT_CAP, location = '') {
 const SHOW_RESULT_MAX_LINES = 2000;
 const SHOW_RESULT_MAX_BYTES = 50 * 1024;
 const FORUM_UNCONFIGURED =
-  'forum store is not configured on this backend (PI_STUDIO_FORUM_DIR / FORUM_ROOT unset) - the forum is unavailable, keep everything in your messages';
+  'forum store is not configured on this backend (stub client mode - no forum store attached) - the forum is unavailable, keep everything in your messages';
 
 function showPaged(rendered, offset, limit) {
   const all = String(rendered ?? '').split('\n');
@@ -332,31 +335,40 @@ export function createSubagentManager({
     return path.join(baseDir(run.parent), run.id, 'transcript.jsonl');
   }
 
-  function childSession(run, parentSession, modelRuntime, model, thinkingLevel) {
+  async function childSession(run, parentSession, modelRuntime, model, thinkingLevel) {
     const parent = parentSession ?? getSession(run.parent);
     const cwd = resolveRunCwd(run, parent);
     const dir = path.join(baseDir(run.parent), run.id);
     mkdirSync(dir, { recursive: true });
     const sm = new sdk.SessionManager(cwd, dir, path.join(dir, 'transcript.jsonl'), true);
-    const loader = new sdk.DefaultResourceLoader({
-      cwd,
-      agentDir: sdk.getAgentDir(),
-      appendSystemPromptOverride: (base) => [
-        ...base,
-        [run.mode === 'write' ? SUBAGENT_CONTRACT_WRITE : SUBAGENT_CONTRACT, run.roleContract]
-          .filter(Boolean)
-          .join(' '),
-      ],
-    });
+    const appendContract = (base) => [
+      ...base,
+      [run.mode === 'write' ? SUBAGENT_CONTRACT_WRITE : SUBAGENT_CONTRACT, run.roleContract]
+        .filter(Boolean)
+        .join(' '),
+    ];
+    const injectedLoader = await buildSessionResourceLoader(cwd, childLoaderOptions(appendContract));
+    const loader =
+      injectedLoader ??
+      new sdk.DefaultResourceLoader({
+        cwd,
+        agentDir: sdk.getAgentDir(),
+        additionalSkillPaths: [productSkillsDir()],
+        ...childLoaderOptions(appendContract),
+      });
     return sdk.createAgentSession({
       cwd,
       sessionManager: sm,
+      agentDir: layoutPaths().agentDir,
       resourceLoader: loader,
       modelRuntime: modelRuntime ?? parent?.modelRuntime,
       model: model ?? parent?.model ?? undefined,
       thinkingLevel: thinkingLevel ?? undefined,
       tools: run.mode === 'write' ? CHILD_TOOLS_WRITE : CHILD_TOOLS,
-      customTools: forumStore ? [buildForumReadTool()] : [],
+      customTools: [
+        ...(forumStore ? [buildForumReadTool()] : []),
+        ...(dockerCliAvailable() ? [buildSandboxTool(cwd)] : []),
+      ],
     });
   }
 
@@ -433,10 +445,6 @@ export function createSubagentManager({
           run.status = 'failed';
           run.timedOut = true;
           run.error = 'timed out';
-          const sweep = await sweepRunServices(resolveRunCwd(run, parentSession));
-          if (sweep.killed.length > 0) {
-            run.error += `; teardown killed ${sweep.killed.length} orphaned service process(es)`;
-          }
         } else {
           let answer = collected.answer();
           const providerError = collected.error();
@@ -1104,7 +1112,7 @@ export function createSubagentManager({
     });
   }
 
-  function toolsFor(agentId, { capability = null } = {}) {
+  function toolsFor(agentId, { capability = null, cwd = null } = {}) {
     void capability;
     const workflowTool = sdk.defineTool({
       name: 'workflow',
@@ -1190,7 +1198,12 @@ export function createSubagentManager({
       },
     });
 
-    return [workflowTool, buildForumReadTool(), buildForumWriteTool({ agentId })];
+    return [
+      workflowTool,
+      buildForumReadTool(),
+      buildForumWriteTool({ agentId }),
+      ...(dockerCliAvailable() ? [buildSandboxTool(cwd ?? process.cwd()), buildEnvTool()] : []),
+    ];
   }
 
   function readChildRow(parentId, childId) {

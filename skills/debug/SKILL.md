@@ -1,11 +1,11 @@
 ---
 name: debug
-description: "Structured debugging loop — Observe (capture & freeze state, reproduce), Hypothesis (falsifiable hypotheses in a ledger), Test (discriminating experiments on throwaway branches), Fix (root-cause fix via red-green-refactor), Verify (fresh-eyes write sub-agent: hotfix sweep, mutation check, machine gates). Use when the main agent judges the problem big — unknown root cause, cross-layer symptom, flaky test, performance or misbehavior diagnosis — or when the user explicitly asks for debug. Skip for known-cause small fixes (fix directly; the regression-test + mutation-check rule still applies), text/color tweaks, and planned features or refactors (the pdca skill)."
+description: "Structured debugging loop — Observe (capture & freeze state, reproduce), Hypothesis (falsifiable hypotheses in a ledger), Test (discriminating experiments on throwaway branches), Fix (root-cause fix via red-green-refactor), Verify (fresh-eyes sub-agent: hotfix sweep, mutation check, machine gates). Use when the main agent judges the problem big — unknown root cause, cross-layer symptom, flaky test, performance or misbehavior diagnosis — or when the user explicitly asks for debug. Skip for known-cause small fixes (fix directly; the regression-test + mutation-check rule still applies), text/color tweaks, and planned features or refactors (the pdca skill)."
 ---
 
 # Debug
 
-Five-phase loop for bugs the main agent judges big or the user explicitly names: Observe, Hypothesis, Test, Fix, Verify. The unit of progress is not a fix, it is one loop turn that eliminated uncertainty — the loop exits only when a single surviving hypothesis explains every observed fact and the fix falls out mechanically. Ends at stop-and-report; merges stay user-initiated. Cost shape: mid-tier sub-agents do the token-heavy work (exploration, reproduction, experiments, the fix loop); hypotheses and decisions stay with the coordinator; high tier only for the final verification.
+Five-phase loop for bugs the main agent judges big or the user explicitly names: Observe, Hypothesis, Test, Fix, Verify. The unit of progress is not a fix, it is one loop turn that eliminated uncertainty — the loop exits only when a single surviving hypothesis explains every observed fact and the fix falls out mechanically. Ends at stop-and-report; merges stay user-initiated. Sub-agents do the token-heavy work (exploration, reproduction, experiments, the fix loop, final verification); hypotheses and decisions stay with the coordinator.
 
 ## When
 
@@ -14,16 +14,16 @@ Five-phase loop for bugs the main agent judges big or the user explicitly names:
 - Not for: known cause + known fix → fix directly and satisfy the regression-test + mutation-check rule, no loop. Text/color tweaks. Planned features, refactors, multi-workstream work → the `pdca` skill.
 - Handoff: diagnosis reveals a big fix → stop, carry the ledger into PDCA's Plan. A small bug inside a big plan runs this loop for its diagnosis only.
 
-## Sub-agent map
+## Roles
 
-| Phase | Agent | Mode / tier |
-|---|---|---|
-| Observe / explore | `debug-explorer` | read, mid — optional |
-| Observe / reproduce | `debug-runner` | write, mid |
-| Hypothesis | coordinator only | never delegated |
-| Test | `debug-runner` | write, mid |
-| Fix | `debug-fixer` | write, mid |
-| Verify | `debug-verifier` | write, high — always |
+| Stage | Role |
+|---|---|
+| Observe / explore | `debug-explorer` (optional) |
+| Observe / reproduce | `debug-runner` |
+| Hypothesis | coordinator only — never delegated |
+| Test | `debug-runner` |
+| Fix | `debug-fixer` |
+| Verify | `debug-verifier` (always) |
 
 ## Observe
 
@@ -61,8 +61,8 @@ Five-phase loop for bugs the main agent judges big or the user explicitly names:
 
 ## Verify — always
 
-- Never conditional, never skipped. The verifier (role `debug-verifier`, high, **write** — the mutation check reverts and restores code) never saw the implementation; it gets the symptom, the reproducer (its content in the prompt — `/tmp` does not survive restarts), the hypothesis ledger, and the fix's file paths/diff.
-- It runs in its own fresh disposable git worktree off the dev branch — the mutation check's revert/restore blast radius is that disposable worktree, so the dev branch can never be left reverted. Remove the worktree and branch after verification.
+- Never conditional, never skipped. The verifier (role `debug-verifier`) never saw the implementation; it gets the symptom, the reproducer (its content in the prompt — `/tmp` does not survive restarts), the hypothesis ledger, and the fix's file paths/diff.
+- It runs in its own fresh disposable git worktree off the dev branch — the mutation check reverts and restores code, so isolating it in a disposable worktree ensures the dev branch can never be left reverted. Remove the worktree and branch after verification.
 - It trusts no claims. Four checks:
   1. **Fix ↔ cause** (hotfix sweep): name the cause in one sentence before judging the fix; if you cannot, or the change does not act at that cause's layer, flag it — "does this address why it broke, or only what we saw when it broke?", "if it comes back, is the failure louder or silent?" (a hotfix usually suppresses the signal along with the symptom).
   2. **Test ↔ bug** (mutation check, the proof the regression test guards): copy the fixed files aside, revert the fix, run the affected suite — the regression test must fail; restore from the pre-mutation copy and `cmp`-verify byte-identical immediately, before any further suite run or conclusion. Unexpected PASS → restore first, investigate second.
@@ -86,12 +86,3 @@ Five-phase loop for bugs the main agent judges big or the user explicitly names:
 ## Exit
 
 Regression test committed in a suite, affected suites and linter green, fix committed on the dev branch, experiment branches deleted → **stop and report**: root cause in one sentence, the ledger, the discriminating evidence, fix + test paths, mutation-check result, verifier findings, anything deferred. Merges stay user-initiated unless the project workflow says otherwise.
-
-## Tool facts
-
-| Fact | Value |
-|---|---|
-| children | read: `read`/`grep`/`find`/`ls` + `forum-read`; write: those + `edit`/`write`/`bash`; write children never commit, push, branch, or create worktrees — the coordinator owns version control; one writer per cwd (`writePerCwd` pinned to 1); a write node's `cwd` selects the worktree the child works in (AGENTS.md manuals load from the child's cwd upward); each child's final message is saved as `report.txt` next to its transcript |
-| `workflow` | the only delegation tool; blocking — the parent waits for the whole DAG; every node must resolve to an explicit model, tier, or registered role; `timeout` in seconds, absent = unbounded, still bounded by the operator caps `PI_STUDIO_SUBAGENT_TIMEOUT_MS`/`PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS` |
-| forum | children consult the board read-only via `forum-read`; child-surfaced friction rides the final message — the coordinator owns `forum-write` and surfaces or posts it per the workspace contract |
-| roles | this skill ships `roles.json` next to `SKILL.md`; registered names are namespaced `<skill>-<key>` — `debug-explorer`, `debug-runner` (shared by Reproduce and Test), `debug-fixer`, `debug-verifier`; registry re-read on every workflow call; unknown names fail validation listing the registered names |

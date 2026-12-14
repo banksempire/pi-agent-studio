@@ -300,7 +300,7 @@ function startH2Proxy(proxyPort, vitePort, keyPem, certPem) {
       if (headers['content-type']) fwdHeaders['Content-Type'] = headers['content-type'];
       if (reqChunks.length) fwdHeaders['Content-Length'] = Buffer.concat(reqChunks).length;
       const upReq = http.request(
-        { host: '127.0.0.1', port: vitePort, path: rawPath, method, headers: fwdHeaders },
+        { host: '127.0.0.1', port: vitePort, path: rawPath, method, headers: fwdHeaders, agent: false },
         (upRes) => {
           hit.status = upRes.statusCode ?? 0;
           const ctype = upRes.headers['content-type'];
@@ -384,6 +384,9 @@ function startH2Proxy(proxyPort, vitePort, keyPem, certPem) {
           stream.respond({ ':status': 502 });
           stream.end();
         } catch {}
+      });
+      stream.on('close', () => {
+        if (!upReq.destroyed) upReq.destroy();
       });
       if (reqChunks.length) upReq.write(Buffer.concat(reqChunks));
       upReq.end();
@@ -728,13 +731,19 @@ async function waitForChatHit(proxy, tries = 40) {
     fs.writeFileSync(RELEASE, '1');
     await waitStatus(backendPort, F2, 'idle', 40);
 
-    console.log('phase 3 — POST /api/retry is non-blocking');
+    console.log('phase 3 — POST /api/retry is non-blocking and reqId deduplicates');
     fs.rmSync(RELEASE, { force: true });
     const F3 = makeSession('idem-retry');
-    const c1 = await safePost(backendPort, '/api/retry', { file: F3 }, 3000, '/api/retry');
+    const c1 = await safePost(
+      backendPort,
+      '/api/retry',
+      { file: F3, reqId: 'retry-req-1' },
+      3000,
+      '/api/retry',
+    );
     report(
       'retry answers 200 within 3s while the retried run hangs',
-      c1.status === 200 && c1.body?.ok === true,
+      c1.status === 200 && c1.body?.ok === true && c1.body?.deduplicated !== true,
       `status:${c1.status} body:${JSON.stringify(c1.body)} ${c1.error ?? ''}`,
     );
     const f3p = await waitPromptsFor(F3, 1, 20);
@@ -744,6 +753,24 @@ async function waitForChatHit(proxy, tries = 40) {
       `prompts:${JSON.stringify(promptsFor(F3).map((p) => p.message))}`,
     );
     report('the retried session is running', await waitStatus(backendPort, F3, 'running', 20));
+    const c2 = await safePost(
+      backendPort,
+      '/api/retry',
+      { file: F3, reqId: 'retry-req-1' },
+      8000,
+      'duplicate /api/retry',
+    );
+    report(
+      'same (file, reqId) while running → 200 { ok, deduplicated }, not 409',
+      c2.status === 200 && c2.body?.ok === true && c2.body?.deduplicated === true,
+      `status:${c2.status} body:${JSON.stringify(c2.body)} ${c2.error ?? ''}`,
+    );
+    await delay(600);
+    report(
+      'the duplicate retry delivered no second prompt',
+      promptsFor(F3).length === 1,
+      `prompts:${JSON.stringify(promptsFor(F3).map((p) => p.message))}`,
+    );
     fs.writeFileSync(RELEASE, '1');
     await waitStatus(backendPort, F3, 'idle', 40);
 
@@ -809,6 +836,7 @@ async function waitForChatHit(proxy, tries = 40) {
       promptsFor(fileA).length === 1,
       `prompts:${promptsFor(fileA).length}`,
     );
+    report('no page errors on the dropped-socket page', errorsA.length === 0, errorsA.join(' | '));
     await pageA.close();
     proxy.end();
 
@@ -819,10 +847,15 @@ async function waitForChatHit(proxy, tries = 40) {
     const pageB = await openChatPage(browser, proxyPort, errorsB);
     const msgB = `h2 case five b ${Date.now()}`;
     await sendViaUi(pageB, msgB);
+    const hitsBReady = (h) =>
+      h.length >= 2 &&
+      h[0].status !== null &&
+      h[0].body !== null &&
+      h.slice(1).some((x) => x.status !== null && x.body !== null);
     let hitsB = [];
-    for (let i = 0; i < 60 && hitsB.length < 2; i++) {
+    for (let i = 0; i < 60 && !hitsBReady(hitsB); i++) {
       hitsB = proxy.chatHits();
-      if (hitsB.length < 2) await delay(250);
+      if (!hitsBReady(hitsB)) await delay(250);
     }
     report(
       'Chromium re-sent the POST on a fresh H2 connection after the TLS drop',

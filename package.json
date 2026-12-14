@@ -10,6 +10,7 @@
     "check:authapi": "node scripts/check-auth-api.cjs",
     "check:backend-restart": "node scripts/check-backend-restart.cjs",
     "check:bubble-anchor": "node scripts/check-bubble-anchor.cjs",
+    "check:chat-idempotency": "node scripts/check-chat-idempotency.cjs",
     "check:cli": "node scripts/check-cli.cjs",
     "check:composer-height": "node scripts/check-composer-height.cjs",
     "check:crosswin": "node scripts/check-cross-window.cjs",

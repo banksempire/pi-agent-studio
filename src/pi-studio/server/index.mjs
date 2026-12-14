@@ -52,6 +52,9 @@ const DIST_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const DIST_INDEX = path.join(DIST_DIR, 'index.html');
 const SERVE_DIST_FLAG = process.env.PI_STUDIO_SERVE_DIST;
 const SERVE_DIST = SERVE_DIST_FLAG === '1' || (SERVE_DIST_FLAG !== '0' && existsSync(DIST_INDEX));
+const CHAT_REQ_ID_TTL_MS = Number(process.env.PI_STUDIO_CHAT_REQ_ID_TTL_MS ?? 10 * 60_000);
+const CHAT_REQ_ID_MAX = 4096;
+const chatReqCache = new Map();
 
 configureSessionPaths({ sessionsRoot: SESSIONS_ROOT, newChatCwd: NEW_CHAT_CWD });
 
@@ -1721,7 +1724,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (p === '/api/chat' && req.method === 'POST') {
-      const { file, message, wait, reqId, images } = await readBody(req);
+      const { file, message, wait, reqId, images, interrupt: reqInterrupt } = await readBody(req);
       if (!file || typeof message !== 'string') {
         return sendJson(res, 400, { error: 'file and message required' });
       }
@@ -1738,7 +1741,7 @@ const server = createServer(async (req, res) => {
       if (!st?.state?.status && !existsSync(file)) {
         return sendJson(res, 404, { error: 'session file not found' });
       }
-      let interrupt = !wait;
+      let interrupt = !wait && reqInterrupt === true;
       let text = message;
       const waitMatch = message.match(/^\/wait\b\s*([\s\S]*)$/);
       if (waitMatch) {
@@ -1746,13 +1749,51 @@ const server = createServer(async (req, res) => {
         text = (waitMatch[1] ?? '').trim();
         if (!text) return sendJson(res, 400, { error: '/wait needs a message: /wait <message>' });
       }
+      const trimmedReqId = typeof reqId === 'string' ? reqId.trim() : '';
+      if (trimmedReqId) {
+        const nowMs = Date.now();
+        for (const [k, v] of chatReqCache) {
+          if (v.expiresAt <= nowMs) chatReqCache.delete(k);
+        }
+        const key = `${file}\0${trimmedReqId}`;
+        const existing = chatReqCache.get(key);
+        if (existing) {
+          await existing.promise;
+          return sendJson(res, 200, { ok: true, deduplicated: true });
+        }
+        while (chatReqCache.size >= CHAT_REQ_ID_MAX) {
+          chatReqCache.delete(chatReqCache.keys().next().value);
+        }
+        const entry = { promise: null, expiresAt: nowMs + CHAT_REQ_ID_TTL_MS };
+        chatReqCache.set(key, entry);
+        entry.promise = (async () => {
+          sessionStates.notePrompt(file);
+          await client.prompt({
+            agentId: file,
+            message: text,
+            interrupt,
+            reqId: trimmedReqId,
+            images: attachments,
+            waitForCompletion: false,
+          });
+        })();
+        try {
+          await entry.promise;
+        } catch (e) {
+          chatReqCache.delete(key);
+          throw e;
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
       sessionStates.notePrompt(file);
       await client.prompt({
         agentId: file,
         message: text,
         interrupt,
-        reqId: reqId ?? '',
+        reqId: trimmedReqId,
         images: attachments,
+        waitForCompletion: false,
       });
       sendJson(res, 200, { ok: true });
       return;
@@ -1771,7 +1812,13 @@ const server = createServer(async (req, res) => {
       const last = await lastUserTurn(file);
       if (!last) return sendJson(res, 400, { error: 'no user message to retry' });
       sessionStates.notePrompt(file);
-      await client.prompt({ agentId: file, message: last.message, images: last.images, interrupt: false });
+      await client.prompt({
+        agentId: file,
+        message: last.message,
+        images: last.images,
+        interrupt: false,
+        waitForCompletion: false,
+      });
       sendJson(res, 200, { ok: true });
       return;
     }

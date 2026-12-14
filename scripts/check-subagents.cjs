@@ -1035,15 +1035,18 @@ async function managerTests() {
       wfDef.description.includes('only when the user explicitly asks') &&
       wfDef.promptGuidelines.some(
         (g) => g.includes('pass only role for model/tier selection') && g.includes('user explicitly asks'),
-      ),
+      ) &&
+      wfDef.parameters.properties.spec.description.includes('pass role alone for model/tier by default'),
   );
   report(
-    'workflow description owns full usage facts (mode choice, child tools, governor, needs for refs/forEach)',
+    'workflow surface owns full usage facts (mode choice, child tools, governor, needs for refs/forEach)',
     wfDef.description.includes('mode defaults to "read"') &&
       wfDef.description.includes('Child tools:') &&
       wfDef.description.includes('writePerCwd is pinned to 1') &&
       wfDef.description.includes('{{nodeId}} (must be listed in needs)') &&
-      wfDef.description.includes('forEach (also listed in needs)'),
+      wfDef.description.includes('forEach (also listed in needs)') &&
+      wfDef.promptGuidelines.some((g) => g.includes('Choose node mode yourself')) &&
+      wfDef.parameters.properties.spec.description.includes('coordinator chooses per node'),
   );
   report(
     'workflow spec schema documents role as a registered name or custom',
@@ -1054,7 +1057,7 @@ async function managerTests() {
   );
   report(
     'workflow surface never names methodology-specific roles',
-    !/pdca|checker|coder|explorer/.test(
+    !/pdca|debug|checker|coder|explorer|runner|fixer|verifier/i.test(
       JSON.stringify([
         wfDef.description,
         wfDef.promptGuidelines,

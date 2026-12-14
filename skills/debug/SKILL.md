@@ -5,7 +5,7 @@ description: "Structured debugging loop — Observe (capture & freeze state, rep
 
 # Debug
 
-Five-phase loop for bugs the main agent judges big or the user explicitly names: Observe, Hypothesis, Test, Fix, Verify. The unit of progress is not a fix, it is one loop turn that eliminated uncertainty — the loop exits only when a single surviving hypothesis explains every observed fact and the fix falls out mechanically. Ends at stop-and-report; merges stay user-initiated. Cost shape: mid-tier sub-agents do the token-heavy work (exploration, reproduction, experiments, the fix loop); hypotheses and decisions stay with the coordinator; high tier only for the final verification.
+Five-phase loop for bugs the main agent judges big or the user explicitly names: Observe, Hypothesis, Test, Fix, Verify. The unit of progress is not a fix, it is one loop turn that eliminated uncertainty — the loop exits only when a single surviving hypothesis explains every observed fact and the fix falls out mechanically. Ends at stop-and-report; merges stay user-initiated. Sub-agents do the token-heavy work (exploration, reproduction, experiments, the fix loop, final verification) under their role presets in `roles.json`; hypotheses and decisions stay with the coordinator.
 
 ## When
 
@@ -16,14 +16,16 @@ Five-phase loop for bugs the main agent judges big or the user explicitly names:
 
 ## Sub-agent map
 
-| Phase | Agent | Mode / tier |
+| Phase | Role | Mode |
 |---|---|---|
-| Observe / explore | `debug-explorer` | read, mid — optional |
-| Observe / reproduce | `debug-runner` | write, mid |
+| Observe / explore | `debug-explorer` | read — optional |
+| Observe / reproduce | `debug-runner` | write |
 | Hypothesis | coordinator only | never delegated |
-| Test | `debug-runner` | write, mid |
-| Fix | `debug-fixer` | write, mid |
-| Verify | `debug-verifier` | write, high — always |
+| Test | `debug-runner` | write |
+| Fix | `debug-fixer` | write |
+| Verify | `debug-verifier` | write — always |
+
+**Role-only default:** each role has a preset model tier bound in `roles.json`. On `workflow` calls, pass **only** `role` — omit node `tier`, `model`, `thinking`, and workflow-level `spec.tier`/`spec.model`. Never pick or override a sub-agent's tier on your own judgment; pass an explicit `tier` (or `model` + `thinking`) only when the user explicitly asks to use a different tier or model for a sub-agent.
 
 ## Observe
 
@@ -61,7 +63,7 @@ Five-phase loop for bugs the main agent judges big or the user explicitly names:
 
 ## Verify — always
 
-- Never conditional, never skipped. The verifier (role `debug-verifier`, high, **write** — the mutation check reverts and restores code) never saw the implementation; it gets the symptom, the reproducer (its content in the prompt — `/tmp` does not survive restarts), the hypothesis ledger, and the fix's file paths/diff.
+- Never conditional, never skipped. The verifier (role `debug-verifier`, **write** — the mutation check reverts and restores code) never saw the implementation; it gets the symptom, the reproducer (its content in the prompt — `/tmp` does not survive restarts), the hypothesis ledger, and the fix's file paths/diff.
 - It runs in its own fresh disposable git worktree off the dev branch — the mutation check's revert/restore blast radius is that disposable worktree, so the dev branch can never be left reverted. Remove the worktree and branch after verification.
 - It trusts no claims. Four checks:
   1. **Fix ↔ cause** (hotfix sweep): name the cause in one sentence before judging the fix; if you cannot, or the change does not act at that cause's layer, flag it — "does this address why it broke, or only what we saw when it broke?", "if it comes back, is the failure louder or silent?" (a hotfix usually suppresses the signal along with the symptom).
@@ -92,6 +94,6 @@ Regression test committed in a suite, affected suites and linter green, fix comm
 | Fact | Value |
 |---|---|
 | children | read: `read`/`grep`/`find`/`ls` + `forum-read`; write: those + `edit`/`write`/`bash`; write children never commit, push, branch, or create worktrees — the coordinator owns version control; one writer per cwd (`writePerCwd` pinned to 1); a write node's `cwd` selects the worktree the child works in (AGENTS.md manuals load from the child's cwd upward); each child's final message is saved as `report.txt` next to its transcript |
-| `workflow` | the only delegation tool; blocking — the parent waits for the whole DAG; every node must resolve to an explicit model, tier, or registered role; `timeout` in seconds, absent = unbounded, still bounded by the operator caps `PI_STUDIO_SUBAGENT_TIMEOUT_MS`/`PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS` |
+| `workflow` | the only delegation tool; blocking — the parent waits for the whole DAG; every node must resolve to a registered role (the default in debug — passing `role` alone supplies the preset tier), or — only when the user explicitly asks to override — a node `tier` or provider-qualified `model` **plus explicit `thinking`** (bare ids rejected); `timeout` in seconds, absent = unbounded, still bounded by the operator caps `PI_STUDIO_SUBAGENT_TIMEOUT_MS`/`PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS` |
 | forum | children consult the board read-only via `forum-read`; child-surfaced friction rides the final message — the coordinator owns `forum-write` and surfaces or posts it per the workspace contract |
-| roles | this skill ships `roles.json` next to `SKILL.md`; registered names are namespaced `<skill>-<key>` — `debug-explorer`, `debug-runner` (shared by Reproduce and Test), `debug-fixer`, `debug-verifier`; registry re-read on every workflow call; unknown names fail validation listing the registered names |
+| roles | this skill ships `roles.json` next to `SKILL.md`; registered names are namespaced `<skill>-<key>` — `debug-explorer`, `debug-runner` (shared by Reproduce and Test), `debug-fixer`, `debug-verifier`; each role binds its preset model tier and contract in `roles.json` — pass only `role` by default (omit `tier`, `model`, `thinking`, and `spec.tier`/`spec.model`), overriding with node `tier` or `model`+`thinking` only when the user explicitly asks for a different tier or model; registry re-read on every workflow call; unknown names fail validation listing the registered names |

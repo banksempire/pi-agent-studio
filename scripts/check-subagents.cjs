@@ -1030,6 +1030,22 @@ async function managerTests() {
       wfDef.description.includes('"custom"'),
   );
   report(
+    'workflow surface documents role-only default for model/tier selection and explicit-user-only overrides',
+    wfDef.description.includes('Role-only default:') &&
+      wfDef.description.includes('only when the user explicitly asks') &&
+      wfDef.promptGuidelines.some(
+        (g) => g.includes('pass only role for model/tier selection') && g.includes('user explicitly asks'),
+      ),
+  );
+  report(
+    'workflow description owns full usage facts (mode choice, child tools, governor, needs for refs/forEach)',
+    wfDef.description.includes('mode defaults to "read"') &&
+      wfDef.description.includes('Child tools:') &&
+      wfDef.description.includes('writePerCwd is pinned to 1') &&
+      wfDef.description.includes('{{nodeId}} (must be listed in needs)') &&
+      wfDef.description.includes('forEach (also listed in needs)'),
+  );
+  report(
     'workflow spec schema documents role as a registered name or custom',
     wfDef.parameters.properties.spec.description.includes('role?') &&
       wfDef.parameters.properties.spec.description.includes('"<skill>-<key>"') &&

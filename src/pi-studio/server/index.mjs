@@ -52,6 +52,9 @@ const DIST_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const DIST_INDEX = path.join(DIST_DIR, 'index.html');
 const SERVE_DIST_FLAG = process.env.PI_STUDIO_SERVE_DIST;
 const SERVE_DIST = SERVE_DIST_FLAG === '1' || (SERVE_DIST_FLAG !== '0' && existsSync(DIST_INDEX));
+const CHAT_REQ_ID_TTL_MS = Number(process.env.PI_STUDIO_CHAT_REQ_ID_TTL_MS ?? 10 * 60_000);
+const CHAT_REQ_ID_MAX = 4096;
+const chatReqCache = new Map();
 
 configureSessionPaths({ sessionsRoot: SESSIONS_ROOT, newChatCwd: NEW_CHAT_CWD });
 
@@ -1393,6 +1396,37 @@ function readBody(req) {
   });
 }
 
+async function runDeduplicated(scope, file, reqId, fn) {
+  const trimmedReqId = typeof reqId === 'string' ? reqId.trim() : '';
+  if (!trimmedReqId) {
+    await fn();
+    return { deduplicated: false };
+  }
+  const nowMs = Date.now();
+  for (const [k, v] of chatReqCache) {
+    if (v.expiresAt <= nowMs) chatReqCache.delete(k);
+  }
+  const key = `${scope}\0${file}\0${trimmedReqId}`;
+  const existing = chatReqCache.get(key);
+  if (existing) {
+    await existing.promise;
+    return { deduplicated: true };
+  }
+  while (chatReqCache.size >= CHAT_REQ_ID_MAX) {
+    chatReqCache.delete(chatReqCache.keys().next().value);
+  }
+  const entry = { promise: null, expiresAt: nowMs + CHAT_REQ_ID_TTL_MS };
+  chatReqCache.set(key, entry);
+  entry.promise = fn();
+  try {
+    await entry.promise;
+  } catch (e) {
+    if (chatReqCache.get(key) === entry) chatReqCache.delete(key);
+    throw e;
+  }
+  return { deduplicated: false };
+}
+
 function forumRefOf(raw) {
   let ref = raw;
   try {
@@ -1721,7 +1755,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (p === '/api/chat' && req.method === 'POST') {
-      const { file, message, wait, reqId, images } = await readBody(req);
+      const { file, message, wait, reqId, images, interrupt: reqInterrupt } = await readBody(req);
       if (!file || typeof message !== 'string') {
         return sendJson(res, 400, { error: 'file and message required' });
       }
@@ -1738,7 +1772,7 @@ const server = createServer(async (req, res) => {
       if (!st?.state?.status && !existsSync(file)) {
         return sendJson(res, 404, { error: 'session file not found' });
       }
-      let interrupt = !wait;
+      let interrupt = !wait && reqInterrupt === true;
       let text = message;
       const waitMatch = message.match(/^\/wait\b\s*([\s\S]*)$/);
       if (waitMatch) {
@@ -1746,33 +1780,56 @@ const server = createServer(async (req, res) => {
         text = (waitMatch[1] ?? '').trim();
         if (!text) return sendJson(res, 400, { error: '/wait needs a message: /wait <message>' });
       }
-      sessionStates.notePrompt(file);
-      await client.prompt({
-        agentId: file,
-        message: text,
-        interrupt,
-        reqId: reqId ?? '',
-        images: attachments,
+      const trimmedReqId = typeof reqId === 'string' ? reqId.trim() : '';
+      const { deduplicated } = await runDeduplicated('chat', file, reqId, async () => {
+        sessionStates.notePrompt(file);
+        await client.prompt({
+          agentId: file,
+          message: text,
+          interrupt,
+          reqId: trimmedReqId,
+          images: attachments,
+          waitForCompletion: false,
+        });
       });
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, deduplicated ? { ok: true, deduplicated: true } : { ok: true });
       return;
     }
 
     if (p === '/api/retry' && req.method === 'POST') {
-      const { file } = await readBody(req);
+      const { file, reqId } = await readBody(req);
       if (!file) return sendJson(res, 400, { error: 'file required' });
       const st = await client.getAgentState({ agentId: file }).catch(() => null);
       if (!st?.state?.status && !existsSync(file)) {
         return sendJson(res, 404, { error: 'session file not found' });
       }
-      if (st?.state?.status === 'running') {
-        return sendJson(res, 409, { error: 'session is running' });
+      let outcome;
+      try {
+        outcome = await runDeduplicated('retry', file, reqId, async () => {
+          if (st?.state?.status === 'running') {
+            const err = new Error('session is running');
+            err.statusCode = 409;
+            throw err;
+          }
+          const last = await lastUserTurn(file);
+          if (!last) {
+            const err = new Error('no user message to retry');
+            err.statusCode = 400;
+            throw err;
+          }
+          sessionStates.notePrompt(file);
+          await client.prompt({
+            agentId: file,
+            message: last.message,
+            images: last.images,
+            interrupt: false,
+            waitForCompletion: false,
+          });
+        });
+      } catch (e) {
+        return sendJson(res, e?.statusCode ?? 500, { error: e?.message ?? String(e) });
       }
-      const last = await lastUserTurn(file);
-      if (!last) return sendJson(res, 400, { error: 'no user message to retry' });
-      sessionStates.notePrompt(file);
-      await client.prompt({ agentId: file, message: last.message, images: last.images, interrupt: false });
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, outcome.deduplicated ? { ok: true, deduplicated: true } : { ok: true });
       return;
     }
 

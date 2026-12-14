@@ -853,12 +853,14 @@ function uiQueueRows() {
       await delay(250);
     }
     report('stub compaction starts and holds', compactStarted);
-    const chatRun = postJson(backendPort, '/api/chat', { file: FD, message: 'sent during compaction' });
-    const settled = await Promise.race([chatRun.then(() => true), delay(1500).then(() => false)]);
+    const chatRes = await postJson(backendPort, '/api/chat', { file: FD, message: 'sent during compaction' });
+    await delay(1500);
     report(
-      'the send stays pending while compaction runs (no loss, no silent failure)',
-      !settled && readSdkPrompts().every((p) => p.file !== FD),
-      `settled:${settled} prompts:${JSON.stringify(readSdkPrompts().filter((p) => p.file === FD))}`,
+      'the send answers 200 immediately while compaction runs (queued behind it, no loss)',
+      chatRes.status === 200 && chatRes.body?.ok === true && readSdkPrompts().every((p) => p.file !== FD),
+      `status:${chatRes.status} body:${JSON.stringify(chatRes.body)} prompts:${JSON.stringify(
+        readSdkPrompts().filter((p) => p.file === FD),
+      )}`,
     );
     fs.rmSync(compactHold, { force: true });
     const slashRes = await slashRun;
@@ -878,7 +880,6 @@ function uiQueueRows() {
       !!compactionSent,
       JSON.stringify(readSdkPrompts().filter((p) => p.file === FD)),
     );
-    await chatRun;
     let persisted = false;
     try {
       persisted = fs.readFileSync(FD, 'utf8').includes('sent during compaction');

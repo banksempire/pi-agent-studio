@@ -46,10 +46,25 @@ export function createLocalClient(registry) {
       return registry.close(agentId);
     },
 
-    async prompt({ agentId, message, interrupt = true, reqId = '', images = [] }) {
-      registry.broadcast('ack', agentId ?? '', { reqId: reqId ?? '', kind: 'message' });
+    async prompt({ agentId, message, interrupt = false, reqId = '', images = [], waitForCompletion = true }) {
       const imgs = Array.isArray(images) && images.length > 0 ? images : parseImagesJson(images);
-      await registry.prompt(agentId, message, { interrupt: interrupt !== false, images: imgs });
+      if (waitForCompletion) {
+        registry.broadcast('ack', agentId ?? '', { reqId: reqId ?? '', kind: 'message' });
+        await registry.prompt(agentId, message, { interrupt: interrupt === true, images: imgs });
+        return { ok: true };
+      }
+      let queuedResolve;
+      const queued = new Promise((resolve) => {
+        queuedResolve = resolve;
+      });
+      const run = registry.prompt(agentId, message, {
+        interrupt: interrupt === true,
+        images: imgs,
+        onQueued: () => queuedResolve(),
+      });
+      run.catch(() => {});
+      await Promise.race([queued, run]);
+      registry.broadcast('ack', agentId ?? '', { reqId: reqId ?? '', kind: 'message' });
       return { ok: true };
     },
 

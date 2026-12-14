@@ -2261,10 +2261,11 @@ export async function retrySession(sessionId: string) {
   noteChatInteraction(sessionId);
   state.lastError = '';
   try {
+    const reqId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     await api('/api/retry', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ file: s.file }),
+      body: JSON.stringify({ file: s.file, reqId }),
     });
   } catch (e) {
     if (e instanceof TypeError) state.backend = 'offline';

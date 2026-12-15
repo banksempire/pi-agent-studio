@@ -17,7 +17,7 @@ Run via the CLI: `node pi-agent-studio/bin/pi-agent-studio.mjs <cmd>` from the p
   - **cache** `$XDG_CACHE_HOME/pi-agent-studio` (default `~/.cache/pi-agent-studio`): ephemera.
 - **The code base is a configured root**: `PI_STUDIO_APP_DIR` env > settings `appDir` > `~/.pi-agent-studio/app`, holding the product pair (`pi-agent-studio` + `StudioFramework`; web runs vite from source through the `@sf` alias). Restarts run the code as it lies on disk — the CLI never fetches or rebuilds.
 - **`settings.json` is the deployment config**: a malformed file is refused loudly (exit 2, stderr names the file and the parse error) — never silently ignored.
-- **Serve modes** — `PI_STUDIO_SERVE` env > settings `serve` > `source`: `source` = backend loopback + vite on the web port; `dist` = **backend-only** (the backend binds `0.0.0.0` on the web port and serves the built `dist/`; no vite exists — `status/restart/down web` refuse naming the mode).
+- **Serve modes** — `PI_STUDIO_SERVE` env > settings `serve` > `source`: `source` = backend loopback + vite on the web port; `dist` = **backend-only** (the backend binds `0.0.0.0` on the web port and serves the built `dist/`; no vite exists — `up/down/restart/kill/status/logs web` name the mode and exit 2).
 - Every CLI-initiated terminate is audited in the state home's `audit.log` (ts, reason, service, pid, caller) — check it first when a process died unexpectedly.
 - Only the web port is exposed beyond loopback; everything else binds loopback.
 - Dev branches run in sandbox containers (one deployment each) — never point test traffic or suites at a live deployment; suites boot their own isolated stacks.
@@ -25,7 +25,7 @@ Run via the CLI: `node pi-agent-studio/bin/pi-agent-studio.mjs <cmd>` from the p
 ## Golden rules
 
 - **A stop→start maintenance window is ONE command.** Chain it: `pi-agent-studio down backend --yes && <cleanup> && pi-agent-studio up --allow-host <host>`. Never leave the stack down across tool calls, turns, or runs — the most fragile moment of any release is "everything is stopped"; never end a turn there.
-- **Run lifecycle commands bare.** Never pipe them through `tail`/`head`: their output only appears at exit, and a swallowed result hides progress and can strand the sequence.
+- **Run lifecycle commands bare.** Never pipe them through `tail`/`head`.
 - **Announce downtime before causing it.** `down backend` cascades to web by design — the UI goes dark. Say so first. (In dist serve mode there is no web: the backend going down is the whole stack.)
 - **Prefer zero-downtime surgery.** Queue/journal fixes can usually go through the backend HTTP API while everything stays up. Reserve `down`/`restart backend` for changes that require process replacement — and then still obey rule one.
 - **Run the stack only via the CLI** — it owns pidfiles, ports, wiring, logs. Never start services by hand except through the manual-start fallback below, and only when the CLI itself is broken (`pi-agent-studio up` adopts afterwards). Prefer fixing the CLI.
@@ -54,7 +54,7 @@ Run via the CLI: `node pi-agent-studio/bin/pi-agent-studio.mjs <cmd>` from the p
 
 ## The deployment daemon
 
-Compose runs `pi-agent-studio daemon` as the container entrypoint (`init: true` above it, `restart: unless-stopped` supervising the daemon; `stop_grace_period: 90s` so its graceful drain survives `docker stop`). It bootstraps the layout, runs `npm ci` only when `node_modules` is missing (lockfile assembly — logged and audited), brings the stack up with `up` semantics, then **supervises liveness only**:
+Compose runs `pi-agent-studio daemon` as the container entrypoint (`init: true` above it, `restart: unless-stopped` supervising the daemon; `stop_grace_period: 90s` so its graceful drain survives `docker stop`). It bootstraps the layout, runs `npm ci` only when `node_modules/.bin/vite` is missing (lockfile assembly — logged and audited), brings the stack up with `up` semantics, then **supervises liveness only**:
 
 - polls pidfiles + `/api/health` every ~2s; a down service with no CLI lock held gets `up` semantics — at most **10 consecutive retries, 6s apart**;
 - past the budget it enters **gave-up**: retrying stops, a status file lands in the state home (`daemon-status.json`), the transition is audited, and the web healthcheck stays red in `docker ps`;
@@ -67,7 +67,7 @@ Compose runs `pi-agent-studio daemon` as the container entrypoint (`init: true` 
 ## Restart semantics
 
 - **Frontend/framework change → `restart web` only** (source serve mode). The backend does not serve frontend code; never restart it for frontend changes. Pass `--allow-host <host>` on every `up`/`restart web` (per the environment's allowed-hosts guidance). In dist serve mode there is no web service — the command refuses naming the mode; ship frontend changes as a new image.
-- **Backend change (`src/pi-nest/**`, `src/pi-studio/server/**`) → `restart backend`.** Refused with exit 5 when nothing under those paths changed since it started (`--yes` overrides). Live agents are drained (queue spill + journal restore), never silently discarded. It reuses the recorded backend port so the running web proxy keeps working, and completes via a detached `__finish-restart` helper even if its caller dies — load-bearing, since the requesting agent session lives inside the backend being restarted.
+- **Backend change (`src/pi-nest/**`, `src/pi-studio/server/**`) → `restart backend`.** Refused with exit 5 when nothing under those paths changed since it started (`--yes` overrides). Live agents are drained (queue spill + journal restore), never silently discarded. It reuses the recorded backend port so the running web proxy keeps working, and completes via a detached `__finish-restart` helper even if its caller dies.
 - **After merging into the main checkout and pulling:** `pi-agent-studio up --allow-host <host>` (re-adopts) **and** `pi-agent-studio restart web --allow-host <host>` — a long-running vite serves stale transformed modules. If backend code changed, `restart backend` too (guard permits it — the tree changed).
 - Adoption is pidfile + health on this deployment's own state home.
 
@@ -77,7 +77,7 @@ Compose runs `pi-agent-studio daemon` as the container entrypoint (`init: true` 
 
 ## Killing things safely
 
-- **Never pattern-kill** — `pkill -f "index.mjs"` / `pkill -f vite` match your own shell, and any pattern that appears in a managed service's command line kills that service in every deployment at once. Use `pi-agent-studio kill <svc>` / `pi-agent-studio doctor --fix`, or kill by PID from pidfiles.
+- **Never pattern-kill** (`pkill -f "index.mjs"`, `pkill -f vite`, …). Use `pi-agent-studio kill <svc>` / `pi-agent-studio doctor --fix`, or kill by PID from pidfiles.
 - Reparented (PPID-1) strays can resist `doctor --fix`. After suite sessions verify `pi-agent-studio status` is stray-free; `kill -9` leftovers by PID (find via `ps -eo pid,ppid,cmd | awk '$2==1'` or `/proc` cwd walk), then re-verify.
 - `status` reports per-service `stopped`/`up`/`degraded` for this deployment.
 

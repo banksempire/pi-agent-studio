@@ -199,7 +199,13 @@ async function main() {
   fs.writeFileSync(path.join(scratch, 'notes.md'), 'x\n');
   run('git', ['add', '.'], scratch);
   const g3 = run('git', ['commit', '-qm', 'docs'], scratch);
-  report('docs-only commits allowed on main', g3.status === 0, g3.stderr);
+  report(
+    'docs-only commit on main refused',
+    g3.status !== 0 && /refusing commit on main/.test(g3.stderr),
+    g3.stderr,
+  );
+  const g3a = run('git', ['commit', '-qm', 'docs'], scratch, { ...process.env, STUDIO_ALLOW_MAIN: '1' });
+  report('STUDIO_ALLOW_MAIN allows the docs-only commit on main', g3a.status === 0, g3a.stderr);
   run('git', ['checkout', '-q', '-b', 'feat'], scratch);
   fs.writeFileSync(path.join(scratch, 'feat.ts'), 'x\n');
   run('git', ['add', '.'], scratch);
@@ -737,6 +743,23 @@ async function main() {
       staleRow != null && staleRow.level === 'warn' && /stale/.test(`${staleRow.name} ${staleRow.detail}`),
       docStale.stdout.slice(0, 160),
     );
+    const guardPre = studio(['guard', 'install'], { expect: 0, label: 'guard install before doctor --fix' });
+    const guardWiredRepos = guardPre.stdout
+      .split('\n')
+      .filter((l) => l.includes('→ core.hooksPath '))
+      .map((l) =>
+        l
+          .split('→')[0]
+          .trim()
+          .replace(/^[^A-Za-z]+/, ''),
+      );
+    report(
+      'guard install wires four repositories (wep included)',
+      ['pi-agent-studio', 'StudioFramework', 'quant-studio', 'wep'].every((r) =>
+        guardWiredRepos.includes(r),
+      ) && guardWiredRepos.length === 4,
+      guardWiredRepos.join(', ') || guardPre.stderr.slice(0, 80),
+    );
     const docFix = studio(['doctor', '--fix'], { expect: 0, label: 'doctor --fix stale pidfile' });
     report(
       'doctor --fix clears the stale pidfile and nothing else',
@@ -884,6 +907,18 @@ async function main() {
       '',
     );
     report('tui appears in the CLI help command list', /^ {2}tui /m.test(helpRes.stdout), '');
+
+    const guardStatus = studio(['guard', 'status']);
+    const guardRepos = guardStatus.stdout
+      .split('\n')
+      .filter((l) => /^[A-Za-z-]+: /.test(l))
+      .map((l) => l.split(':')[0]);
+    report(
+      'guard status lists four repositories (wep included)',
+      guardStatus.status === 0 &&
+        ['pi-agent-studio', 'StudioFramework', 'quant-studio', 'wep'].every((r) => guardRepos.includes(r)),
+      guardRepos.join(', ') || guardStatus.stderr.slice(0, 80),
+    );
 
     const badPair = path.join(BASE, 'bad-pair');
     fs.mkdirSync(path.join(badPair, 'pi-agent-studio'), { recursive: true });

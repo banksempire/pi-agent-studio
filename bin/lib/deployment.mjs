@@ -7,6 +7,7 @@ import { CliError } from './cli-error.mjs';
 export const PRODUCT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const SF_ROOT = path.join(path.dirname(PRODUCT_ROOT), 'StudioFramework');
 export const QS_ROOT = path.join(path.dirname(PRODUCT_ROOT), 'quant-studio');
+export const WEP_ROOT = path.join(path.dirname(PRODUCT_ROOT), 'wep');
 export const SERVICE_NAMES = ['backend', 'web'];
 export const BACKEND_WATCH_PATHS = ['src/pi-nest', 'src/pi-studio/server'];
 export const DEFAULT_WEB_PORT = 17000;

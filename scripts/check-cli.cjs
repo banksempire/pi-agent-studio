@@ -755,7 +755,11 @@ async function main() {
       );
     report(
       'guard install wires every discovered repository (wep included)',
-      ['pi-agent-studio', 'StudioFramework', 'quant-studio', 'wep'].every((r) => guardWiredRepos.includes(r)),
+      ['pi-agent-studio', 'StudioFramework', 'quant-studio', 'wep'].every((r) =>
+        guardWiredRepos.includes(r),
+      ) &&
+        !guardWiredRepos.some((r) => r.startsWith('.') || r.startsWith('forum')) &&
+        !/\.(forum|forum-v1-archive)/.test(guardPre.stdout),
       guardWiredRepos.join(', ') || guardPre.stderr.slice(0, 80),
     );
     const docFix = studio(['doctor', '--fix'], { expect: 0, label: 'doctor --fix stale pidfile' });
@@ -914,7 +918,9 @@ async function main() {
     report(
       'guard status lists every discovered repository (wep included)',
       guardStatus.status === 0 &&
-        ['pi-agent-studio', 'StudioFramework', 'quant-studio', 'wep'].every((r) => guardRepos.includes(r)),
+        ['pi-agent-studio', 'StudioFramework', 'quant-studio', 'wep'].every((r) => guardRepos.includes(r)) &&
+        !/^[.]\S*: /m.test(guardStatus.stdout) &&
+        !guardStatus.stdout.includes('.forum'),
       guardRepos.join(', ') || guardStatus.stderr.slice(0, 80),
     );
 

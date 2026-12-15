@@ -15,7 +15,11 @@ function report(label, ok, detail = '') {
 
 async function main() {
   const m = await import(pathToFileURL(path.join(NEST, 'env-manager.mjs')));
-  const DEFAULT_IMAGE = 'sf-pas-dev:latest';
+  const PRODUCT_DIR = path.resolve(__dirname, '..');
+  const productSettings = JSON.parse(
+    fs.readFileSync(path.join(PRODUCT_DIR, '.pas', 'env-tool.json'), 'utf8'),
+  );
+  const DEFAULT_IMAGE = productSettings.sandbox.image;
   const sandbox = await import(pathToFileURL(path.join(NEST, 'sandbox-tool.mjs')));
 
   console.log('env-manager: repository discovery');
@@ -224,6 +228,13 @@ async function main() {
   report('malformed .pas/env-tool.json fails loud naming the file', threw, malformedError.split('\n')[0]);
   threw = false;
   try {
+    m.discoverRepositories(path.join(fixtureRoot, 'nowhere'));
+  } catch (e) {
+    threw = String(e).includes('cannot read the workspace root');
+  }
+  report('an unreadable or missing workspace root fails loud', threw);
+  threw = false;
+  try {
     m.planEnvAdd({ name: 'unit-x', repo: 'constructor' });
   } catch (e) {
     threw = String(e).includes("unknown repo 'constructor'");
@@ -243,9 +254,19 @@ async function main() {
     threw = true;
   }
   report('env ls survives a malformed .pas/env-tool.json in the workspace', !threw && Array.isArray(listed));
-  const productRoot = path.resolve(__dirname, '..');
+  const { workspaceRootDir } = await import(
+    pathToFileURL(path.join(PRODUCT_DIR, 'bin', 'lib', 'deployment.mjs'))
+  );
   for (const dir of ['pi-agent-studio', 'StudioFramework', 'quant-studio']) {
-    const file = path.join(productRoot, '..', dir, '.pas', 'env-tool.json');
+    const candidates = [
+      path.join(PRODUCT_DIR, '..', dir, '.pas', 'env-tool.json'),
+      path.join(workspaceRootDir(), dir, '.pas', 'env-tool.json'),
+    ];
+    const file = candidates.find((f) => fs.existsSync(f));
+    if (!file && dir !== 'pi-agent-studio') {
+      report(`${dir}/.pas/env-tool.json is not checked out here — skipped`, true);
+      continue;
+    }
     let parsed = null;
     let why = '';
     try {

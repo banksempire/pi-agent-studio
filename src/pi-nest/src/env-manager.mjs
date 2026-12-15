@@ -475,13 +475,22 @@ export function publishedPortsOf(raw, configuredRanges = []) {
   return ports.sort((a, b) => a.port - b.port);
 }
 
+let settingsWarnings = [];
+
+export function takeSettingsWarnings() {
+  const warnings = settingsWarnings;
+  settingsWarnings = [];
+  return warnings;
+}
+
 function configuredPortRanges(root, discovered) {
   const ranges = [];
   for (const dir of discovered) {
     let ports;
     try {
       ports = readRepoSettings(path.join(root, dir))?.ports;
-    } catch {
+    } catch (e) {
+      settingsWarnings.push(`${dir}: ${e?.message ?? e}`);
       continue;
     }
     for (const [app, range] of Object.entries(ports ?? {})) {
@@ -549,11 +558,11 @@ export function buildEnvTool() {
     label: 'Dev environments',
     description: [
       'Manage dev environments: one environment = a git branch + its worktrees under .branch/<name>/ + an optional sandbox container sf-dev-<name>.',
-      'Repositories are discovered, not a fixed list: every direct subdirectory of the workspace root containing .git is one (sorted by name).',
+      'Repositories are discovered, not a fixed list: every direct, non-hidden subdirectory of the workspace root containing .git is one (sorted by name).',
       'repo (add) selects them by directory name — a string or a list; pair is the alias for pi-agent-studio + StudioFramework and is the default; pas, sf and qs stay as aliases; an unknown name fails loud listing the discovered repositories.',
       'Each repository may carry .pas/env-tool.json (all fields optional): {"sandbox": {"image": "<tag>", "memory": "<docker syntax>"}, "nodeModules": true, "ports": {"<app>": [lo, hi]}} — a missing file means no settings, malformed JSON fails loud naming the file.',
       'add creates the branch and the worktrees (a repository without commits gets an orphan worktree via git worktree add --orphan -b), copies node_modules into the worktrees whose settings declare nodeModules:true, then docker runs the sandbox with the workspace mount and STUDIO_BOX=devbox.',
-      'The container image comes from the first repository setting that declares one and the memory from the first that declares one or the tool default — the image and memory arguments override; no repository declares an image → no container; the sandbox argument overrides that default (false → no container, no mount resolution, no docker call; the result carries container: null and ports: []).',
+      'The container image comes from the first repository setting that declares one and the memory from the first that declares one, else the tool default (8g) — the image and memory arguments override; no repository declares an image → no container; the sandbox argument overrides that default (false → no container, no mount resolution, no docker call; the result carries container: null and ports: []).',
       'Ports come from the settings of the selected repositories (union across the set; duplicate app names are an error) — add publishes one review port per app, the lowest of its range the engine accepts (-p p:p, same number inside and outside); publish:false publishes nothing.',
       'The /workspace mount source resolves as WORKSPACE_HOST_DIR, else the /workspace mount of the running pas container — add fails loud when neither resolves (container adds only).',
       'rm (docker rm -f the container, remove the worktrees, git branch -d — git refuses unmerged refs; a branch without a ref, e.g. an orphan worktree never committed, is a note),',
@@ -617,7 +626,9 @@ export function buildEnvTool() {
             content: [{ type: 'text', text: JSON.stringify(executeEnvRm(planEnvRm(params.name)), null, 2) }],
           };
         }
-        return { content: [{ type: 'text', text: JSON.stringify(envList(), null, 2) }] };
+        const text = JSON.stringify(envList(), null, 2);
+        const warnings = takeSettingsWarnings().map((w) => `warning: ${w}`);
+        return { content: [{ type: 'text', text: [text, ...warnings].join('\n') }] };
       } catch (e) {
         throw new Error(`env ${params.command} failed: ${e?.message ?? e}`);
       }

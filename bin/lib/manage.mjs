@@ -54,7 +54,14 @@ export async function cmdGuard(out, { action = 'status' } = {}) {
 function guardCheck(results) {
   const hooksDir = workspaceHooksDir();
   let missing = false;
-  for (const repo of workspaceRepos()) {
+  let repos;
+  try {
+    repos = workspaceRepos();
+  } catch (e) {
+    results.push({ scope: 'guard', name: 'repositories', level: 'err', detail: String(e?.message ?? e) });
+    return;
+  }
+  for (const repo of repos) {
     const cur = git(['config', 'core.hooksPath'], repo, { allowFail: true });
     if (cur === hooksDir) {
       results.push({ scope: 'guard', name: path.basename(repo), level: 'ok', detail: 'hooks active' });

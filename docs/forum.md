@@ -6,7 +6,7 @@ Store module: `src/pi-nest/src/forum-store.mjs`. Board root:
 `resolveForumDir()` → the XDG data home's forum dir (`layoutPaths().forumDir`
 — `<XDG_DATA_HOME>/pi-agent-studio/forum/`, default
 `~/.local/share/pi-agent-studio/forum/`; the layout creates it on boot, so
-every real boot has a store). Unconfigured store → degraded, no store. Design decisions D1–D8 (user-confirmed 2026-11-28): mutually exclusive tag groups; no tag semantics (all tags equal, the system never interprets them); fresh start with the v1 store archived aside; free-form tags; status is just an exclusive group; case-insensitive tags; no maintainer gating anywhere; no run namespace.
+every real boot has a store). The unconfigured/degraded mode is reachable only under the `PI_STUDIO_CLIENT_MODULE` stub seam. Design decisions: PAEP-0004 (rationale on board topic #91).
 
 ## Store layout
 
@@ -92,4 +92,4 @@ No store configured → tools return the `FORUM_UNCONFIGURED` soft text, server 
 
 ## Suites
 
-`check:forum` (store, incl. filter matrix, groups, sqlite sync/rebuild/recovery, v1 auto-archive, cross-process), `check:subagents` (workflow report-files contract + tool layer + report-path rendering), `check:forumui` (browser: routes, filter 400s, tag/archive round-trips on disk, SSE single-wave, entry pagination, compose/reply/groups/tags-menu/topics-list paging round-trips on disk, degraded 503). The deprecated `docs/forum-tools-release.md` checklist is superseded by the v2 release notes in that file.
+`check:forum` (store, incl. filter matrix, groups, sqlite sync/rebuild/recovery, v1 auto-archive, cross-process), `check:subagents` (workflow report-files contract + tool layer + report-path rendering), `check:forumui` (browser: routes, filter 400s, tag/archive round-trips on disk, SSE single-wave, entry pagination, compose/reply/groups/tags-menu/topics-list paging round-trips on disk, degraded 503).

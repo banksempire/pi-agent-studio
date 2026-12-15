@@ -52,6 +52,18 @@ Run via the CLI: `node pi-agent-studio/bin/pi-agent-studio.mjs <cmd>` from the p
 | `migrate-from-pi [--source <dir>] [--dry-run] [--yes]` | one-time copy migration from an old pi agent dir (default `~/.pi/agent`) into the layout homes: profile files + dirs (`settings.json`, `models.json`, `models-store.json`, `trust.json`, `auth.json`, `bin/`, `tools/`, `prompts/`, `themes/`) → the config home's `agent/`; `sessions/` → the data home's `sessions/`; journal + session states → the data home; a forum store under the source → the data home's `forum/`; copy-only and idempotent (the journal never overwritten, the source untouched), env-injected keys not migrated; `--dry-run` prints the manifest and exits 0, without `--yes` prints and exits 1 asking consent |
 | `daemon` | the container entrypoint (below) |
 
+## Exit codes
+
+`0` ok · `1` runtime failure · `2` usage error (unknown command/service; dist-mode `web` commands) · `3` startup or health failure (service exited during startup / not healthy after the timeout / backend unreachable) · `4` foreign pidfile or port held · `5` restart guard: no backend code change since start (`--yes` overrides) · `130` SIGINT.
+
+## Service-side config surface
+
+Backend tunables resolve argv > env > default: `--port` (7494) / `PI_STUDIO_PORT`; `--host` (127.0.0.1) / `PI_STUDIO_HOST` (loopback — the web /api proxy is the only intended entry); `--sessions` (data home `sessions/`); `--cwd` (home; the deployment pins it via settings `cwd`); `--db` (data home `studio.db`) / `PI_STUDIO_DB_PATH`; `--spill` (legacy spill import) / `PI_STUDIO_SPILL_PATH`; `--states` (legacy states import / stub-mode persist); `PI_API_PROXY` (web proxy target, default `http://127.0.0.1:7494`; CLI-spawned webs read the pid-matched pidfile record instead); `PI_STUDIO_CACHE_MAX_BYTES` (128 MB session-parse cache, LRU whole-file eviction); `PI_STUDIO_DRAIN_MS` (45000 SIGTERM drain deadline; CLI stop grace = deadline + 20 s); web bind via `PI_STUDIO_WEB_HOST`/`PI_STUDIO_WEB_PORT` beneath args, above settings. Test seams (`PI_STUDIO_CLIENT_MODULE`, `PI_SDK_DIR`/`PI_REAL_SDK_DIR`/`STUB_*`) are inherited, never injected.
+
+## doctor checks
+
+Node major ≥ expected (err); web port free or owned by us (err if foreign); tracked PIDs alive (warn); stale pidfiles (warn, `--fix`); backend `/api/health` — err unreachable, warn heap ≥ 85% or RSS ≥ 1.7 GiB; live agent count (info); heap snapshot files present (warn, `clean`); pair integrity — `../StudioFramework/src` resolvable + `node_modules` present (err). `--fix` also installs the git guard hooks and runs a `deployment repo` check.
+
 ## The deployment daemon
 
 Compose runs `pi-agent-studio daemon` as the container entrypoint (`init: true` above it, `restart: unless-stopped` supervising the daemon; `stop_grace_period: 90s` so its graceful drain survives `docker stop`). It bootstraps the layout, runs `npm ci` only when `node_modules/.bin/vite` is missing (lockfile assembly — logged and audited), brings the stack up with `up` semantics, then **supervises liveness only**:

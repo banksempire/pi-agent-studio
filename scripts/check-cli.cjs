@@ -754,10 +754,8 @@ async function main() {
           .replace(/^[^A-Za-z]+/, ''),
       );
     report(
-      'guard install wires four repositories (wep included)',
-      ['pi-agent-studio', 'StudioFramework', 'quant-studio', 'wep'].every((r) =>
-        guardWiredRepos.includes(r),
-      ) && guardWiredRepos.length === 4,
+      'guard install wires every discovered repository (wep included)',
+      ['pi-agent-studio', 'StudioFramework', 'quant-studio', 'wep'].every((r) => guardWiredRepos.includes(r)),
       guardWiredRepos.join(', ') || guardPre.stderr.slice(0, 80),
     );
     const docFix = studio(['doctor', '--fix'], { expect: 0, label: 'doctor --fix stale pidfile' });
@@ -914,7 +912,7 @@ async function main() {
       .filter((l) => /^[A-Za-z-]+: /.test(l))
       .map((l) => l.split(':')[0]);
     report(
-      'guard status lists four repositories (wep included)',
+      'guard status lists every discovered repository (wep included)',
       guardStatus.status === 0 &&
         ['pi-agent-studio', 'StudioFramework', 'quant-studio', 'wep'].every((r) => guardRepos.includes(r)),
       guardRepos.join(', ') || guardStatus.stderr.slice(0, 80),

@@ -6,12 +6,10 @@ import {
   deployment,
   PRODUCT_ROOT,
   pidfilePath,
-  QS_ROOT,
   SERVICE_NAMES,
-  SF_ROOT,
   serviceNamesFor,
-  WEP_ROOT,
   workspaceHooksDir,
+  workspaceRepos,
 } from './deployment.mjs';
 import { alive, clearPidfile, readPidfile } from './proc.mjs';
 import { CliError, httpJson, listStatesSafe, pingBackend, portHeld } from './stack.mjs';
@@ -41,13 +39,13 @@ export async function cmdGuard(out, { action = 'status' } = {}) {
       const p = path.join(hooksDir, f);
       if (fs.existsSync(p)) fs.chmodSync(p, 0o755);
     }
-    for (const repo of [PRODUCT_ROOT, SF_ROOT, QS_ROOT, WEP_ROOT]) {
+    for (const repo of workspaceRepos()) {
       git(['config', 'core.hooksPath', hooksDir], repo);
       out.line(`${okSym} ${path.basename(repo)} → core.hooksPath ${hooksDir}`);
     }
     return;
   }
-  for (const repo of [PRODUCT_ROOT, SF_ROOT, QS_ROOT, WEP_ROOT]) {
+  for (const repo of workspaceRepos()) {
     const cur = git(['config', 'core.hooksPath'], repo, { allowFail: true });
     out.line(`${path.basename(repo)}: ${cur ?? '(not set) — pi-agent-studio guard install'}`);
   }
@@ -56,7 +54,7 @@ export async function cmdGuard(out, { action = 'status' } = {}) {
 function guardCheck(results) {
   const hooksDir = workspaceHooksDir();
   let missing = false;
-  for (const repo of [PRODUCT_ROOT, SF_ROOT, QS_ROOT, WEP_ROOT]) {
+  for (const repo of workspaceRepos()) {
     const cur = git(['config', 'core.hooksPath'], repo, { allowFail: true });
     if (cur === hooksDir) {
       results.push({ scope: 'guard', name: path.basename(repo), level: 'ok', detail: 'hooks active' });

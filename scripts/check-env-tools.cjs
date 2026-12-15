@@ -15,6 +15,7 @@ function report(label, ok, detail = '') {
 
 async function main() {
   const m = await import(pathToFileURL(path.join(NEST, 'env-manager.mjs')));
+  const DEFAULT_IMAGE = 'sf-pas-dev:latest';
   const sandbox = await import(pathToFileURL(path.join(NEST, 'sandbox-tool.mjs')));
 
   console.log('env-manager: repository discovery');
@@ -60,9 +61,10 @@ async function main() {
   fixtureRepo('e');
   fs.mkdirSync(path.join(fixtureRoot, 'e', '.pas'), { recursive: true });
   fs.writeFileSync(path.join(fixtureRoot, 'e', '.pas', 'env-tool.json'), '{"sandbox": {');
+  fixtureRepo('.archive');
   m.setEnvWorkspaceRoot(fixtureRoot);
   report(
-    'discovery finds the direct subdirectories holding .git (dir or file), sorted by name',
+    'discovery finds the direct, non-hidden subdirectories holding .git (dir or file), sorted by name',
     JSON.stringify(m.discoverRepositories(fixtureRoot)) ===
       JSON.stringify(['StudioFramework', 'a', 'b', 'd', 'e', 'pi-agent-studio', 'quant-studio']),
     JSON.stringify(m.discoverRepositories(fixtureRoot)),
@@ -220,6 +222,46 @@ async function main() {
     threw = malformedError.includes(path.join(fixtureRoot, 'e', '.pas', 'env-tool.json'));
   }
   report('malformed .pas/env-tool.json fails loud naming the file', threw, malformedError.split('\n')[0]);
+  threw = false;
+  try {
+    m.planEnvAdd({ name: 'unit-x', repo: 'constructor' });
+  } catch (e) {
+    threw = String(e).includes("unknown repo 'constructor'");
+  }
+  report('a repo name that collides with an Object prototype key is an unknown repo, not a TypeError', threw);
+  const defaultMemory = m.planEnvAdd({ name: 'unit-x', repo: 'b', image: 'img-b:1' });
+  report(
+    'a container whose settings declare no memory gets the tool default cap',
+    defaultMemory.container?.memory === '8g',
+    JSON.stringify(defaultMemory.container?.memory),
+  );
+  let listed = null;
+  threw = false;
+  try {
+    listed = m.envList();
+  } catch {
+    threw = true;
+  }
+  report('env ls survives a malformed .pas/env-tool.json in the workspace', !threw && Array.isArray(listed));
+  const productRoot = path.resolve(__dirname, '..');
+  for (const dir of ['pi-agent-studio', 'StudioFramework', 'quant-studio']) {
+    const file = path.join(productRoot, '..', dir, '.pas', 'env-tool.json');
+    let parsed = null;
+    let why = '';
+    try {
+      parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (e) {
+      why = String(e);
+    }
+    const ports = Object.values(parsed?.ports ?? {});
+    report(
+      `${dir}/.pas/env-tool.json parses with a sandbox image, a memory and well-formed port ranges`,
+      typeof parsed?.sandbox?.image === 'string' &&
+        typeof parsed?.sandbox?.memory === 'string' &&
+        ports.every((r) => Array.isArray(r) && r.length === 2 && r[0] <= r[1]),
+      why,
+    );
+  }
 
   console.log('env-manager: published-port parsing');
   const configuredRanges = [
@@ -498,7 +540,7 @@ async function main() {
   }
   const imageOk = await (async () => {
     const { spawnSync } = require('node:child_process');
-    const r = spawnSync('docker', ['image', 'inspect', m.DEFAULT_IMAGE], { encoding: 'utf8' });
+    const r = spawnSync('docker', ['image', 'inspect', DEFAULT_IMAGE], { encoding: 'utf8' });
     return r.status === 0;
   })();
   if (!m.dockerCliAvailable() || !imageOk) {
@@ -529,9 +571,7 @@ async function main() {
       const name = `envtools-e2e-${Date.now()}`;
       let ok = false;
       try {
-        const add = m.executeEnvAdd(
-          m.planEnvAdd({ name, repo: 'sf', memory: '512m', image: m.DEFAULT_IMAGE }),
-        );
+        const add = m.executeEnvAdd(m.planEnvAdd({ name, repo: 'sf', memory: '512m', image: DEFAULT_IMAGE }));
         ok = add.container === `sf-dev-${name}` && fs.existsSync(add.repos[0].worktree);
         report('live: env add creates worktree + container', ok, JSON.stringify(add.repos[0].worktree));
         const r = require('node:child_process').spawnSync(
@@ -722,7 +762,7 @@ async function main() {
           const holder = `envtools-e2e-holder-${p}`;
           require('node:child_process').spawnSync(
             'docker',
-            ['run', '-d', '--name', holder, '-p', `${p}:${p}`, m.DEFAULT_IMAGE, 'sleep', 'infinity'],
+            ['run', '-d', '--name', holder, '-p', `${p}:${p}`, DEFAULT_IMAGE, 'sleep', 'infinity'],
             { encoding: 'utf8' },
           );
           holders.push(holder);
@@ -765,7 +805,7 @@ async function main() {
       const ghostContainer = `sf-dev-${ghostName}`;
       const holder = require('node:child_process').spawnSync(
         'docker',
-        ['run', '-d', '--name', ghostContainer, m.DEFAULT_IMAGE, 'sleep', 'infinity'],
+        ['run', '-d', '--name', ghostContainer, DEFAULT_IMAGE, 'sleep', 'infinity'],
         { encoding: 'utf8' },
       );
       let ghostError = '';
@@ -777,7 +817,7 @@ async function main() {
         } else {
           try {
             m.executeEnvAdd(
-              m.planEnvAdd({ name: ghostName, repo: 'sf', memory: '512m', image: m.DEFAULT_IMAGE }),
+              m.planEnvAdd({ name: ghostName, repo: 'sf', memory: '512m', image: DEFAULT_IMAGE }),
             );
             ghostError = 'executeEnvAdd unexpectedly succeeded';
           } catch (e) {
@@ -1002,7 +1042,7 @@ async function main() {
     process.env.WORKSPACE_HOST_DIR = '/host/ghost-ws';
     process.env.PATH = `${path.join(ghostStubRoot, 'rec')}:${savedGhostPath}`;
     try {
-      m.executeEnvAdd(m.planEnvAdd({ name: ghostName, repo: 'sf', memory: '512m', image: m.DEFAULT_IMAGE }));
+      m.executeEnvAdd(m.planEnvAdd({ name: ghostName, repo: 'sf', memory: '512m', image: DEFAULT_IMAGE }));
       ghostError = 'executeEnvAdd unexpectedly succeeded';
     } catch (e) {
       ghostError = String(e);

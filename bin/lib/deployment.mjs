@@ -5,19 +5,30 @@ import { appDir, layoutPaths } from '../../src/pi-nest/src/layout.mjs';
 import { CliError } from './cli-error.mjs';
 
 export const PRODUCT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-export const SF_ROOT = path.join(path.dirname(PRODUCT_ROOT), 'StudioFramework');
-export const QS_ROOT = path.join(path.dirname(PRODUCT_ROOT), 'quant-studio');
-export const WEP_ROOT = path.join(path.dirname(PRODUCT_ROOT), 'wep');
 export const SERVICE_NAMES = ['backend', 'web'];
 export const BACKEND_WATCH_PATHS = ['src/pi-nest', 'src/pi-studio/server'];
 export const DEFAULT_WEB_PORT = 17000;
 export const DEFAULT_BACKEND_PORT = 7494;
 
-export function workspaceHooksDir() {
+export function workspaceRootDir() {
   const segs = PRODUCT_ROOT.split(path.sep);
   const bi = segs.indexOf('.branch');
-  const wsRoot = bi > 0 ? segs.slice(0, bi).join(path.sep) : path.dirname(PRODUCT_ROOT);
-  return path.join(wsRoot, 'hooks');
+  return bi > 0 ? segs.slice(0, bi).join(path.sep) : path.dirname(PRODUCT_ROOT);
+}
+
+export function workspaceHooksDir() {
+  return path.join(workspaceRootDir(), 'hooks');
+}
+
+export function workspaceRepos() {
+  const root = workspaceRootDir();
+  return fs
+    .readdirSync(root, { withFileTypes: true })
+    .filter(
+      (d) => d.isDirectory() && !d.name.startsWith('.') && fs.existsSync(path.join(root, d.name, '.git')),
+    )
+    .map((d) => path.join(root, d.name))
+    .sort();
 }
 
 export function readSettings() {

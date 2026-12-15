@@ -44,7 +44,7 @@ export function noWorkspaceError() {
   return 'no workspace root resolved — boot the backend with --cwd <sf workspace> or run from a checkout inside it';
 }
 
-export const DEFAULT_IMAGE = 'sf-pas-dev:latest';
+const DEFAULT_MEMORY = '8g';
 
 const REPO_ALIASES = {
   pair: ['pi-agent-studio', 'StudioFramework'],
@@ -73,11 +73,11 @@ export function discoverRepositories(root) {
   let entries;
   try {
     entries = readdirSync(root, { withFileTypes: true });
-  } catch {
-    return [];
+  } catch (e) {
+    throw new Error(`cannot read the workspace root ${root}: ${e?.message ?? e}`);
   }
   return entries
-    .filter((d) => d.isDirectory() && existsSync(path.join(root, d.name, '.git')))
+    .filter((d) => d.isDirectory() && !d.name.startsWith('.') && existsSync(path.join(root, d.name, '.git')))
     .map((d) => d.name)
     .sort();
 }
@@ -136,7 +136,7 @@ function resolveRepoSelection(repo, discovered) {
   if (wanted.length === 0) throw new Error('repo selection is empty');
   const selected = [];
   for (const entry of wanted) {
-    for (const dir of REPO_ALIASES[entry] ?? [entry]) {
+    for (const dir of Object.hasOwn(REPO_ALIASES, entry) ? REPO_ALIASES[entry] : [entry]) {
       if (!discovered.includes(dir)) {
         throw new Error(`unknown repo '${entry}' (discovered repositories: ${discovered.join(', ')})`);
       }
@@ -198,7 +198,7 @@ export function planEnvAdd({ name, repo = 'pair', sandbox, memory, image, publis
     return undefined;
   };
   const resolvedImage = image ?? firstDeclared('image');
-  const resolvedMemory = memory ?? firstDeclared('memory');
+  const resolvedMemory = memory ?? firstDeclared('memory') ?? DEFAULT_MEMORY;
   const wantContainer = sandbox === undefined ? resolvedImage !== undefined : sandbox === true;
   if (wantContainer && !resolvedImage) {
     throw new Error(
@@ -214,7 +214,7 @@ export function planEnvAdd({ name, repo = 'pair', sandbox, memory, image, publis
       env: { STUDIO_BOX: 'devbox' },
       ports,
     };
-    if (resolvedMemory !== undefined) container.memory = resolvedMemory;
+    container.memory = resolvedMemory;
   }
   return { name, repos: workspaces, container };
 }
@@ -478,7 +478,12 @@ export function publishedPortsOf(raw, configuredRanges = []) {
 function configuredPortRanges(root, discovered) {
   const ranges = [];
   for (const dir of discovered) {
-    const ports = readRepoSettings(path.join(root, dir))?.ports;
+    let ports;
+    try {
+      ports = readRepoSettings(path.join(root, dir))?.ports;
+    } catch {
+      continue;
+    }
     for (const [app, range] of Object.entries(ports ?? {})) {
       ranges.push({ app, range: [range[0], range[1]] });
     }
@@ -548,7 +553,7 @@ export function buildEnvTool() {
       'repo (add) selects them by directory name — a string or a list; pair is the alias for pi-agent-studio + StudioFramework and is the default; pas, sf and qs stay as aliases; an unknown name fails loud listing the discovered repositories.',
       'Each repository may carry .pas/env-tool.json (all fields optional): {"sandbox": {"image": "<tag>", "memory": "<docker syntax>"}, "nodeModules": true, "ports": {"<app>": [lo, hi]}} — a missing file means no settings, malformed JSON fails loud naming the file.',
       'add creates the branch and the worktrees (a repository without commits gets an orphan worktree via git worktree add --orphan -b), copies node_modules into the worktrees whose settings declare nodeModules:true, then docker runs the sandbox with the workspace mount and STUDIO_BOX=devbox.',
-      'The container image and memory come from the first repository setting that declares one — the image and memory arguments override; no repository declares an image → no container; the sandbox argument overrides that default (false → no container, no mount resolution, no docker call; the result carries container: null and ports: []).',
+      'The container image comes from the first repository setting that declares one and the memory from the first that declares one or the tool default — the image and memory arguments override; no repository declares an image → no container; the sandbox argument overrides that default (false → no container, no mount resolution, no docker call; the result carries container: null and ports: []).',
       'Ports come from the settings of the selected repositories (union across the set; duplicate app names are an error) — add publishes one review port per app, the lowest of its range the engine accepts (-p p:p, same number inside and outside); publish:false publishes nothing.',
       'The /workspace mount source resolves as WORKSPACE_HOST_DIR, else the /workspace mount of the running pas container — add fails loud when neither resolves (container adds only).',
       'rm (docker rm -f the container, remove the worktrees, git branch -d — git refuses unmerged refs; a branch without a ref, e.g. an orphan worktree never committed, is a note),',

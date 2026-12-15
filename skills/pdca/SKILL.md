@@ -39,7 +39,7 @@ Structure for work too big for ad-hoc delegation. PDCA covers branch + develop a
 
 Two layers, both mandatory:
 
-1. **Machine**: the project's typecheck, linter, and relevant test/check suites — plus, for bug fixes, a regression test verified by mutation check. One suite per command, never piped through `head`. Mutation-check procedure: revert the fix, run the affected suite (the test must fail), then restore from the pre-mutation copy and `cmp`-verify byte-identical immediately — before any further suite run, diagnosis, or conclusion; treat an unexpected PASS as "restore first, investigate second" (suite runs against a mutation-reverted build manufacture false failure theories).
+1. **Machine**: the project's typecheck, linter, and relevant test/check suites — plus, for bug fixes, a regression test verified by mutation check (procedure: the `debug` skill's Verify — revert the fix, the test must fail, restore byte-identical before anything else). Workspace check-suite safety rules apply.
 2. **Fresh eyes**: new sub-agents that never saw the implementation, using role `pdca-checker`.
    - Give each: the user request, the plan, the acceptance criteria, and the merged diff (inlined in the prompt or via absolute file paths).
    - Instruct them: do not trust the implementer's claims; check code↔plan, plan↔request (plans drift from intent), and diff↔cause (a fix can satisfy both and still be a hotfix).

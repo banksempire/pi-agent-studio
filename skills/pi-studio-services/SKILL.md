@@ -49,6 +49,7 @@ Run via the CLI: `node pi-agent-studio/bin/pi-agent-studio.mjs <cmd>` from the p
 | `clean [--snapshots]` | snapshots land in the start CWD (`--heapsnapshot-near-heap-limit=2`) |
 | `tui [args…]` | the bundled pi TUI against the config home's agent profile — the emergency fallback when the web stack is down |
 | `migrate-layout [--source <dir>] [--dry-run] [--yes]` | one-time carrier from a legacy `~/.pi-agent-studio` bundle (or a dev `.studio` root via `--source`) to the XDG homes: copy-only-if-absent (the journal is never overwritten), idempotent, marker + audit; `--dry-run` prints the manifest and exits 0, without `--yes` it prints and exits 1 |
+| `migrate-from-pi [--source <dir>] [--dry-run] [--yes]` | one-time copy migration from an old pi agent dir (default `~/.pi/agent`) into the layout homes: profile files + dirs (`settings.json`, `models.json`, `models-store.json`, `trust.json`, `auth.json`, `bin/`, `tools/`, `prompts/`, `themes/`) → the config home's `agent/`; `sessions/` → the data home's `sessions/`; journal + session states → the data home; a forum store under the source → the data home's `forum/`; copy-only and idempotent (the journal never overwritten, the source untouched), env-injected keys not migrated; `--dry-run` prints the manifest and exits 0, without `--yes` prints and exits 1 asking consent |
 | `daemon` | the container entrypoint (below) |
 
 ## The deployment daemon

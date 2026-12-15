@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sdk, typebox } from './sdk-bridge.mjs';
@@ -45,17 +45,12 @@ export function noWorkspaceError() {
 }
 
 export const DEFAULT_IMAGE = 'sf-pas-dev:latest';
-export const DEFAULT_MEMORY = '8g';
 
-const REPOS = {
-  pas: { repo: 'pi-agent-studio', dir: 'pi-agent-studio', copyNodeModules: true },
-  sf: { repo: 'StudioFramework', dir: 'StudioFramework' },
-  qs: { repo: 'quant-studio', dir: 'quant-studio' },
-};
-
-const APP_PORTS = {
-  'pi-agent-studio': { app: 'pas', range: [17002, 17009] },
-  'quant-studio': { app: 'qs', range: [17012, 17019] },
+const REPO_ALIASES = {
+  pair: ['pi-agent-studio', 'StudioFramework'],
+  pas: ['pi-agent-studio'],
+  sf: ['StudioFramework'],
+  qs: ['quant-studio'],
 };
 
 let dockerCache;
@@ -74,11 +69,81 @@ function run(cmd, args, opts = {}) {
   return (r.stdout || '').trim();
 }
 
-function reposOf(repo) {
-  if (repo === 'pair') return [REPOS.pas, REPOS.sf];
-  const hit = REPOS[repo];
-  if (!hit) throw new Error(`unknown repo '${repo}' (pair | pas | sf | qs)`);
-  return [hit];
+export function discoverRepositories(root) {
+  let entries;
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((d) => d.isDirectory() && existsSync(path.join(root, d.name, '.git')))
+    .map((d) => d.name)
+    .sort();
+}
+
+function settingsError(file, why) {
+  return new Error(`malformed env-tool settings: ${file} (${why})`);
+}
+
+function readRepoSettings(repoDir) {
+  const file = path.join(repoDir, '.pas', 'env-tool.json');
+  if (!existsSync(file)) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    throw settingsError(file, e?.message ?? e);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw settingsError(file, 'expected a JSON object');
+  }
+  const sandbox = parsed.sandbox;
+  if (sandbox !== undefined && (typeof sandbox !== 'object' || sandbox === null || Array.isArray(sandbox))) {
+    throw settingsError(file, 'sandbox must be an object');
+  }
+  if (sandbox?.image !== undefined && typeof sandbox.image !== 'string') {
+    throw settingsError(file, 'sandbox.image must be a string');
+  }
+  if (sandbox?.memory !== undefined && typeof sandbox.memory !== 'string') {
+    throw settingsError(file, 'sandbox.memory must be a string');
+  }
+  if (parsed.nodeModules !== undefined && typeof parsed.nodeModules !== 'boolean') {
+    throw settingsError(file, 'nodeModules must be a boolean');
+  }
+  if (parsed.ports !== undefined) {
+    if (typeof parsed.ports !== 'object' || parsed.ports === null || Array.isArray(parsed.ports)) {
+      throw settingsError(file, 'ports must be an object mapping app names to [lo, hi]');
+    }
+    for (const [app, range] of Object.entries(parsed.ports)) {
+      if (
+        !Array.isArray(range) ||
+        range.length !== 2 ||
+        !Number.isInteger(range[0]) ||
+        !Number.isInteger(range[1]) ||
+        range[0] < 1 ||
+        range[0] > range[1]
+      ) {
+        throw settingsError(file, `ports.${app} must be [lo, hi] with 1 <= lo <= hi`);
+      }
+    }
+  }
+  return parsed;
+}
+
+function resolveRepoSelection(repo, discovered) {
+  const wanted = Array.isArray(repo) ? repo : [repo];
+  if (wanted.length === 0) throw new Error('repo selection is empty');
+  const selected = [];
+  for (const entry of wanted) {
+    for (const dir of REPO_ALIASES[entry] ?? [entry]) {
+      if (!discovered.includes(dir)) {
+        throw new Error(`unknown repo '${entry}' (discovered repositories: ${discovered.join(', ')})`);
+      }
+      if (!selected.includes(dir)) selected.push(dir);
+    }
+  }
+  return selected;
 }
 
 export function envWorktreePath(name, repoDir) {
@@ -91,55 +156,76 @@ export function containerOf(name) {
   return `sf-dev-${name}`;
 }
 
-function plannedPorts(repo, publish) {
+function plannedPorts(selected, settingsByRepo, publish) {
   if (!publish) return [];
-  return reposOf(repo)
-    .map((r) => APP_PORTS[r.repo])
-    .filter(Boolean)
-    .map((p) => ({ app: p.app, range: [...p.range] }));
+  const ports = [];
+  const owners = new Map();
+  for (const dir of selected) {
+    for (const [app, range] of Object.entries(settingsByRepo.get(dir)?.ports ?? {})) {
+      if (owners.has(app)) {
+        throw new Error(
+          `duplicate app '${app}' in the env-tool port settings of ${owners.get(app)} and ${dir}`,
+        );
+      }
+      owners.set(app, dir);
+      ports.push({ app, range: [range[0], range[1]] });
+    }
+  }
+  return ports;
 }
 
-export function planEnvAdd({
-  name,
-  repo = 'pair',
-  memory = DEFAULT_MEMORY,
-  image = DEFAULT_IMAGE,
-  publish = true,
-}) {
+export function planEnvAdd({ name, repo = 'pair', sandbox, memory, image, publish = true }) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name || '')) {
     throw new Error(`env name '${name}' is invalid (letters, digits, - and _)`);
   }
   const root = workspaceRoot();
   if (!root) throw new Error(noWorkspaceError());
-  const repos = reposOf(repo);
-  const workspaces = repos.map((r) => ({
-    repo: r.repo,
+  const selected = resolveRepoSelection(repo, discoverRepositories(root));
+  const settingsByRepo = new Map(selected.map((dir) => [dir, readRepoSettings(path.join(root, dir))]));
+  const workspaces = selected.map((dir) => ({
+    repo: dir,
     branch: name,
-    worktree: envWorktreePath(name, r.dir),
-    sourceRepo: path.join(root, r.repo),
-    copyNodeModules: !!r.copyNodeModules,
+    worktree: envWorktreePath(name, dir),
+    sourceRepo: path.join(root, dir),
+    copyNodeModules: settingsByRepo.get(dir).nodeModules === true,
   }));
-  return {
-    name,
-    repos: workspaces,
-    container: {
+  const ports = plannedPorts(selected, settingsByRepo, publish);
+  const firstDeclared = (key) => {
+    for (const dir of selected) {
+      const value = settingsByRepo.get(dir)?.sandbox?.[key];
+      if (value !== undefined) return value;
+    }
+    return undefined;
+  };
+  const resolvedImage = image ?? firstDeclared('image');
+  const resolvedMemory = memory ?? firstDeclared('memory');
+  const wantContainer = sandbox === undefined ? resolvedImage !== undefined : sandbox === true;
+  if (wantContainer && !resolvedImage) {
+    throw new Error(
+      `no sandbox image declared for ${selected.join(', ')} — set sandbox.image in <repo>/.pas/env-tool.json or pass the image argument`,
+    );
+  }
+  let container = null;
+  if (wantContainer) {
+    container = {
       name: containerOf(name),
-      image,
-      memory,
+      image: resolvedImage,
       mount: `${root}:/workspace`,
       env: { STUDIO_BOX: 'devbox' },
-      ports: plannedPorts(repo, publish),
-    },
-  };
+      ports,
+    };
+    if (resolvedMemory !== undefined) container.memory = resolvedMemory;
+  }
+  return { name, repos: workspaces, container };
 }
 
 export function planEnvRm(name) {
   const root = workspaceRoot();
   if (!root) throw new Error(noWorkspaceError());
-  const repos = Object.values(REPOS).map((r) => ({
-    repo: r.repo,
-    worktree: envWorktreePath(name, r.dir),
-    sourceRepo: path.join(root, r.repo),
+  const repos = discoverRepositories(root).map((dir) => ({
+    repo: dir,
+    worktree: envWorktreePath(name, dir),
+    sourceRepo: path.join(root, dir),
     branch: name,
   }));
   return { name, repos, container: containerOf(name) };
@@ -182,15 +268,8 @@ function containerExists(name) {
 function dockerRunArgs(container, mountSource, ports) {
   const args = ['run', '-d', '--name', container.name, '-v', `${mountSource}:/workspace`];
   for (const port of ports) args.push('-p', `${port}:${port}`);
-  args.push(
-    '--memory',
-    container.memory,
-    '-e',
-    `STUDIO_BOX=${container.env.STUDIO_BOX}`,
-    container.image,
-    'sleep',
-    'infinity',
-  );
+  if (container.memory) args.push('--memory', container.memory);
+  args.push('-e', `STUDIO_BOX=${container.env.STUDIO_BOX}`, container.image, 'sleep', 'infinity');
   return args;
 }
 
@@ -230,8 +309,15 @@ function runContainer(container, mountSource) {
   }
 }
 
+function gitVerify(sourceRepo, ref) {
+  return (
+    spawnSync('git', ['-C', sourceRepo, 'rev-parse', '-q', '--verify', ref], { encoding: 'utf8' }).status ===
+    0
+  );
+}
+
 export function executeEnvAdd(plan) {
-  if (containerExists(plan.container.name)) {
+  if (plan.container && containerExists(plan.container.name)) {
     throw new Error(
       `a container named ${plan.container.name} already exists — env rm ${plan.name} first, or pick another name`,
     );
@@ -240,9 +326,13 @@ export function executeEnvAdd(plan) {
   let ranContainer = false;
   try {
     for (const w of plan.repos) {
-      run('git', ['-C', w.sourceRepo, 'branch', plan.name]);
-      done.push({ kind: 'branch', repo: w.repo });
-      run('git', ['-C', w.sourceRepo, 'worktree', 'add', w.worktree, plan.name]);
+      if (gitVerify(w.sourceRepo, 'HEAD')) {
+        run('git', ['-C', w.sourceRepo, 'branch', plan.name]);
+        done.push({ kind: 'branch', repo: w.repo });
+        run('git', ['-C', w.sourceRepo, 'worktree', 'add', w.worktree, plan.name]);
+      } else {
+        run('git', ['-C', w.sourceRepo, 'worktree', 'add', '--orphan', '-b', plan.name, w.worktree]);
+      }
       done.push({ kind: 'worktree', repo: w.repo, path: w.worktree, sourceRepo: w.sourceRepo });
       if (w.copyNodeModules) {
         const src = path.join(w.sourceRepo, 'node_modules');
@@ -251,6 +341,14 @@ export function executeEnvAdd(plan) {
           done.push({ kind: 'node_modules', repo: w.repo });
         }
       }
+    }
+    if (!plan.container) {
+      return {
+        name: plan.name,
+        repos: plan.repos.map((w) => ({ repo: w.repo, branch: w.branch, worktree: w.worktree })),
+        container: null,
+        ports: [],
+      };
     }
     const c = plan.container;
     const mountSource = resolveMountSource();
@@ -321,11 +419,15 @@ export function executeEnvRm(plan) {
     } else {
       notes.push(`worktree ${w.worktree} absent`);
     }
-    try {
-      run('git', ['-C', w.sourceRepo, 'branch', '-d', plan.name]);
-      removed.push(`${w.repo}:${plan.name}`);
-    } catch (e) {
-      notes.push(`${w.repo} branch -d: ${(e?.message ?? e).trim()}`);
+    if (gitVerify(w.sourceRepo, `refs/heads/${plan.name}`)) {
+      try {
+        run('git', ['-C', w.sourceRepo, 'branch', '-d', plan.name]);
+        removed.push(`${w.repo}:${plan.name}`);
+      } catch (e) {
+        notes.push(`${w.repo} branch -d: ${(e?.message ?? e).trim()}`);
+      }
+    } else {
+      notes.push(`${w.repo} branch ${plan.name} has no ref (nothing to delete)`);
     }
   }
   const root = envsRoot();
@@ -344,7 +446,7 @@ export function executeEnvRm(plan) {
   return { name: plan.name, removed, notes };
 }
 
-export function publishedPortsOf(raw) {
+export function publishedPortsOf(raw, configuredRanges = []) {
   let map;
   try {
     map = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -361,32 +463,51 @@ export function publishedPortsOf(raw) {
     }
   }
   const ports = [];
-  for (const { app, range } of Object.values(APP_PORTS)) {
-    for (const port of published) {
-      if (port >= range[0] && port <= range[1]) ports.push({ app, port });
+  const seen = new Set();
+  for (const port of published) {
+    for (const { app, range } of configuredRanges) {
+      if (port >= range[0] && port <= range[1] && !seen.has(`${app}:${port}`)) {
+        seen.add(`${app}:${port}`);
+        ports.push({ app, port });
+      }
     }
   }
   return ports.sort((a, b) => a.port - b.port);
 }
 
-function containerPorts(name) {
+function configuredPortRanges(root, discovered) {
+  const ranges = [];
+  for (const dir of discovered) {
+    const ports = readRepoSettings(path.join(root, dir))?.ports;
+    for (const [app, range] of Object.entries(ports ?? {})) {
+      ranges.push({ app, range: [range[0], range[1]] });
+    }
+  }
+  return ranges;
+}
+
+function containerPorts(name, configuredRanges) {
   try {
     const r = spawnSync('docker', ['inspect', '-f', '{{json .NetworkSettings.Ports}}', containerOf(name)], {
       encoding: 'utf8',
     });
     if (r.status !== 0) return [];
-    return publishedPortsOf(r.stdout);
+    return publishedPortsOf(r.stdout, configuredRanges);
   } catch {
     return [];
   }
 }
 
 export function envList() {
-  let names = [];
-  const root = envsRoot();
+  const root = workspaceRoot();
   if (!root) return [];
+  const discovered = discoverRepositories(root);
+  const configuredRanges = configuredPortRanges(root, discovered);
+  const branchRoot = envsRoot();
+  if (!branchRoot) return [];
+  let names = [];
   try {
-    names = readdirSync(root, { withFileTypes: true })
+    names = readdirSync(branchRoot, { withFileTypes: true })
       .filter((d) => d.isDirectory())
       .map((d) => d.name)
       .sort();
@@ -401,12 +522,19 @@ export function envList() {
           encoding: 'utf8',
         }).stdout?.trim() || 'absent';
     } catch {}
-    const repos = Object.values(REPOS).map((r) => ({
-      repo: r.repo,
-      worktree: envWorktreePath(name, r.dir),
-      exists: existsSync(envWorktreePath(name, r.dir)),
-    }));
-    return { name, container: containerOf(name), containerState, ports: containerPorts(name), repos };
+    const repos = discovered
+      .map((dir) => {
+        const worktree = envWorktreePath(name, dir);
+        return { repo: dir, worktree, exists: existsSync(worktree) };
+      })
+      .filter((w) => w.exists);
+    return {
+      name,
+      container: containerOf(name),
+      containerState,
+      ports: containerPorts(name, configuredRanges),
+      repos,
+    };
   });
 }
 
@@ -415,12 +543,16 @@ export function buildEnvTool() {
     name: 'env',
     label: 'Dev environments',
     description: [
-      'Manage dev environments: one environment = a git branch + its worktrees under .branch/<name>/ + a sandbox container sf-dev-<name>.',
-      'Commands: add (create branch, worktrees (pair: pi-agent-studio + StudioFramework; repo pas|sf|qs selects one), node_modules copied for the PAS worktree, then docker run the sandbox with the workspace mount, a memory cap and STUDIO_BOX=devbox),',
-      'add publishes one review port per app in the box (pas 17002-17009, qs 17012-17019) — the lowest port of its range the engine accepts, same number inside and outside; publish:false opts out and a StudioFramework-only box publishes none,',
-      'the /workspace mount source resolves as WORKSPACE_HOST_DIR, else the /workspace mount of the running pas container — add fails loud when neither resolves,',
-      'rm (docker rm -f the container, remove the worktrees, git branch -d — git refuses unmerged refs),',
-      'ls (each .branch dir with container state, published ports and worktree paths).',
+      'Manage dev environments: one environment = a git branch + its worktrees under .branch/<name>/ + an optional sandbox container sf-dev-<name>.',
+      'Repositories are discovered, not a fixed list: every direct subdirectory of the workspace root containing .git is one (sorted by name).',
+      'repo (add) selects them by directory name — a string or a list; pair is the alias for pi-agent-studio + StudioFramework and is the default; pas, sf and qs stay as aliases; an unknown name fails loud listing the discovered repositories.',
+      'Each repository may carry .pas/env-tool.json (all fields optional): {"sandbox": {"image": "<tag>", "memory": "<docker syntax>"}, "nodeModules": true, "ports": {"<app>": [lo, hi]}} — a missing file means no settings, malformed JSON fails loud naming the file.',
+      'add creates the branch and the worktrees (a repository without commits gets an orphan worktree via git worktree add --orphan -b), copies node_modules into the worktrees whose settings declare nodeModules:true, then docker runs the sandbox with the workspace mount and STUDIO_BOX=devbox.',
+      'The container image and memory come from the first repository setting that declares one — the image and memory arguments override; no repository declares an image → no container; the sandbox argument overrides that default (false → no container, no mount resolution, no docker call; the result carries container: null and ports: []).',
+      'Ports come from the settings of the selected repositories (union across the set; duplicate app names are an error) — add publishes one review port per app, the lowest of its range the engine accepts (-p p:p, same number inside and outside); publish:false publishes nothing.',
+      'The /workspace mount source resolves as WORKSPACE_HOST_DIR, else the /workspace mount of the running pas container — add fails loud when neither resolves (container adds only).',
+      'rm (docker rm -f the container, remove the worktrees, git branch -d — git refuses unmerged refs; a branch without a ref, e.g. an orphan worktree never committed, is a note),',
+      'ls (each .branch dir with container state, its existing worktrees and the published ports classified against the configured ranges).',
       'The coordinator owns environments as it owns merges: create before delegating work on a branch, remove on merge-back or when the user says clean your leftovers.',
     ].join(' '),
     promptSnippet: 'env: create/list/remove dev environments (branch + worktrees + sandbox container)',
@@ -433,16 +565,28 @@ export function buildEnvTool() {
       name: typebox.Type.Optional(typebox.Type.String({ description: 'environment/branch name (add, rm)' })),
       repo: typebox.Type.Optional(
         typebox.Type.Union([
-          typebox.Type.Literal('pair'),
-          typebox.Type.Literal('pas'),
-          typebox.Type.Literal('sf'),
-          typebox.Type.Literal('qs'),
+          typebox.Type.String({
+            description: 'repository directory name under the workspace root (pair, pas, sf, qs are aliases)',
+          }),
+          typebox.Type.Array(typebox.Type.String(), {
+            description: 'several repository directory names',
+          }),
         ]),
       ),
-      memory: typebox.Type.Optional(
-        typebox.Type.String({ description: 'container memory cap, docker syntax (add)' }),
+      sandbox: typebox.Type.Optional(
+        typebox.Type.Boolean({
+          description:
+            'create the sandbox container (add; default follows the env-tool settings — container iff an image is declared; false means no container and no docker call)',
+        }),
       ),
-      image: typebox.Type.Optional(typebox.Type.String({ description: 'sandbox image tag (add)' })),
+      memory: typebox.Type.Optional(
+        typebox.Type.String({
+          description: 'container memory cap, docker syntax (add, overrides the env-tool settings)',
+        }),
+      ),
+      image: typebox.Type.Optional(
+        typebox.Type.String({ description: 'sandbox image tag (add, overrides the env-tool settings)' }),
+      ),
       publish: typebox.Type.Optional(
         typebox.Type.Boolean({
           description: 'publish review ports for the apps in the box (add, default true)',
@@ -455,8 +599,9 @@ export function buildEnvTool() {
           const plan = planEnvAdd({
             name: params.name,
             repo: params.repo ?? 'pair',
-            memory: params.memory ?? DEFAULT_MEMORY,
-            image: params.image ?? DEFAULT_IMAGE,
+            sandbox: params.sandbox,
+            memory: params.memory,
+            image: params.image,
             publish: params.publish ?? true,
           });
           return { content: [{ type: 'text', text: JSON.stringify(executeEnvAdd(plan), null, 2) }] };

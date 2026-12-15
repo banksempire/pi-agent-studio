@@ -1,0 +1,5 @@
+{
+  "sandbox": { "image": "sf-pas-dev:latest", "memory": "8g" },
+  "nodeModules": true,
+  "ports": { "pas": [17002, 17009] }
+}

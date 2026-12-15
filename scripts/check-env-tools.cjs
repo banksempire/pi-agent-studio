@@ -17,6 +17,68 @@ async function main() {
   const m = await import(pathToFileURL(path.join(NEST, 'env-manager.mjs')));
   const sandbox = await import(pathToFileURL(path.join(NEST, 'sandbox-tool.mjs')));
 
+  console.log('env-manager: repository discovery');
+  const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'envtools-ws-'));
+  const fixtureRepo = (dir, gitFile = false) => {
+    fs.mkdirSync(path.join(fixtureRoot, dir), { recursive: true });
+    if (gitFile) fs.writeFileSync(path.join(fixtureRoot, dir, '.git'), '');
+    else fs.mkdirSync(path.join(fixtureRoot, dir, '.git'), { recursive: true });
+  };
+  const fixtureSettings = (dir, content) => {
+    fs.mkdirSync(path.join(fixtureRoot, dir, '.pas'), { recursive: true });
+    fs.writeFileSync(path.join(fixtureRoot, dir, '.pas', 'env-tool.json'), content);
+  };
+  fs.mkdirSync(path.join(fixtureRoot, '.branch'), { recursive: true });
+  fs.mkdirSync(path.join(fixtureRoot, 'c'));
+  fixtureRepo('pi-agent-studio');
+  fixtureSettings(
+    'pi-agent-studio',
+    JSON.stringify({
+      sandbox: { image: 'sf-pas-dev:latest', memory: '8g' },
+      nodeModules: true,
+      ports: { pas: [17002, 17009] },
+    }),
+  );
+  fixtureRepo('StudioFramework', true);
+  fixtureRepo('quant-studio');
+  fixtureSettings(
+    'quant-studio',
+    JSON.stringify({ sandbox: { image: 'sf-pas-dev:latest', memory: '8g' }, ports: { qs: [17012, 17019] } }),
+  );
+  fixtureRepo('a');
+  fixtureSettings(
+    'a',
+    JSON.stringify({
+      sandbox: { image: 'img-a:1', memory: '3g' },
+      nodeModules: true,
+      ports: { alpha: [18000, 18009] },
+    }),
+  );
+  fixtureRepo('b', true);
+  fixtureRepo('d');
+  fixtureSettings('d', JSON.stringify({ ports: { alpha: [19000, 19009] } }));
+  fixtureRepo('e');
+  fs.mkdirSync(path.join(fixtureRoot, 'e', '.pas'), { recursive: true });
+  fs.writeFileSync(path.join(fixtureRoot, 'e', '.pas', 'env-tool.json'), '{"sandbox": {');
+  m.setEnvWorkspaceRoot(fixtureRoot);
+  report(
+    'discovery finds the direct subdirectories holding .git (dir or file), sorted by name',
+    JSON.stringify(m.discoverRepositories(fixtureRoot)) ===
+      JSON.stringify(['StudioFramework', 'a', 'b', 'd', 'e', 'pi-agent-studio', 'quant-studio']),
+    JSON.stringify(m.discoverRepositories(fixtureRoot)),
+  );
+  let unknownError = '';
+  try {
+    m.planEnvAdd({ name: 'unit-x', repo: 'c' });
+  } catch (e) {
+    unknownError = String(e);
+  }
+  report(
+    "repo 'c' without .git is unknown — the error lists the discovered repositories",
+    unknownError.includes("unknown repo 'c'") && unknownError.includes('a, b'),
+    unknownError.split('\n')[0],
+  );
+
   console.log('env-manager: plan shapes');
   const plan = m.planEnvAdd({ name: 'unit-x', repo: 'pair', memory: '4g', image: 'img:tag' });
   report(
@@ -73,34 +135,256 @@ async function main() {
       JSON.stringify([{ app: 'qs', range: [17012, 17019] }]),
   );
   report(
-    'sf-only plan publishes nothing',
-    JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: 'sf' }).container.ports) === '[]',
+    'sf-only plan without settings carries no container',
+    m.planEnvAdd({ name: 'unit-x', repo: 'sf' }).container === null,
   );
   report(
-    'publish:false publishes nothing',
-    JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: 'pair', publish: false }).container.ports) === '[]',
+    'publish:false publishes nothing but keeps the container',
+    JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: 'pair', publish: false }).container.ports) === '[]' &&
+      m.planEnvAdd({ name: 'unit-x', repo: 'pair', publish: false }).container !== null,
   );
 
+  console.log('env-manager: per-repo env-tool settings');
+  const aPlan = m.planEnvAdd({ name: 'unit-x', repo: 'a' });
+  report(
+    "repo 'a' plan: one workspace with the configured image, memory, ports and node_modules copy",
+    aPlan.repos.length === 1 &&
+      aPlan.repos[0].sourceRepo === path.join(fixtureRoot, 'a') &&
+      aPlan.repos[0].copyNodeModules === true &&
+      aPlan.container.image === 'img-a:1' &&
+      aPlan.container.memory === '3g' &&
+      JSON.stringify(aPlan.container.ports) === JSON.stringify([{ app: 'alpha', range: [18000, 18009] }]),
+    JSON.stringify(aPlan.container),
+  );
+  const bPlan = m.planEnvAdd({ name: 'unit-x', repo: 'b' });
+  report(
+    "repo 'b' without settings: no image declared → no container, no node_modules copy",
+    bPlan.container === null && bPlan.repos[0].copyNodeModules === false,
+  );
+  const pasSettingsPlan = m.planEnvAdd({ name: 'unit-x', repo: 'pas' });
+  report(
+    'the pas plan takes image and memory from .pas/env-tool.json',
+    pasSettingsPlan.container.image === 'sf-pas-dev:latest' && pasSettingsPlan.container.memory === '8g',
+    JSON.stringify(pasSettingsPlan.container),
+  );
+  const overridden = m.planEnvAdd({ name: 'unit-x', repo: 'a', image: 'override:1', memory: '9g' });
+  report(
+    'the image and memory arguments override the env-tool settings',
+    overridden.container.image === 'override:1' && overridden.container.memory === '9g',
+  );
+  const pairFirst = m.planEnvAdd({ name: 'unit-x', repo: ['pi-agent-studio', 'a'] });
+  const aFirst = m.planEnvAdd({ name: 'unit-x', repo: ['a', 'pi-agent-studio'] });
+  report(
+    'multi-repo plan: first declared image/memory wins in selection order, ports are the union',
+    pairFirst.container.image === 'sf-pas-dev:latest' &&
+      pairFirst.container.memory === '8g' &&
+      JSON.stringify(pairFirst.container.ports) ===
+        JSON.stringify([
+          { app: 'pas', range: [17002, 17009] },
+          { app: 'alpha', range: [18000, 18009] },
+        ]) &&
+      aFirst.container.image === 'img-a:1' &&
+      aFirst.container.memory === '3g' &&
+      JSON.stringify(aFirst.container.ports) ===
+        JSON.stringify([
+          { app: 'alpha', range: [18000, 18009] },
+          { app: 'pas', range: [17002, 17009] },
+        ]),
+    JSON.stringify([pairFirst.container.ports, aFirst.container.ports]),
+  );
+  threw = false;
+  try {
+    m.planEnvAdd({ name: 'unit-x', repo: ['a', 'd'] });
+  } catch (e) {
+    threw = String(e).includes("duplicate app 'alpha'");
+  }
+  report('duplicate app names across the selected repositories are an error', threw);
+  const noSandbox = m.planEnvAdd({ name: 'unit-x', repo: 'a', sandbox: false });
+  report(
+    'sandbox:false carries no container even when the settings declare an image',
+    noSandbox.container === null,
+  );
+  threw = false;
+  try {
+    m.planEnvAdd({ name: 'unit-x', repo: 'b', sandbox: true });
+  } catch (e) {
+    threw = String(e).includes('sandbox.image');
+  }
+  report('sandbox:true without any declared image fails loud naming the settings seam', threw);
+  threw = false;
+  let malformedError = '';
+  try {
+    m.planEnvAdd({ name: 'unit-x', repo: 'e' });
+  } catch (e) {
+    malformedError = String(e);
+    threw = malformedError.includes(path.join(fixtureRoot, 'e', '.pas', 'env-tool.json'));
+  }
+  report('malformed .pas/env-tool.json fails loud naming the file', threw, malformedError.split('\n')[0]);
+
   console.log('env-manager: published-port parsing');
+  const configuredRanges = [
+    { app: 'pas', range: [17002, 17009] },
+    { app: 'qs', range: [17012, 17019] },
+  ];
   const portsFixture =
     '{"17002/tcp":[{"HostIp":"0.0.0.0","HostPort":"17002"},{"HostIp":"::","HostPort":"17002"}],"22/tcp":null,"17010/tcp":[{"HostIp":"127.0.0.1","HostPort":"17010"}]}';
   report(
     'publishedPortsOf reads a compose-style inspect map: pas for 17002, other ports ignored',
-    JSON.stringify(m.publishedPortsOf(portsFixture)) === JSON.stringify([{ app: 'pas', port: 17002 }]),
-    JSON.stringify(m.publishedPortsOf(portsFixture)),
+    JSON.stringify(m.publishedPortsOf(portsFixture, configuredRanges)) ===
+      JSON.stringify([{ app: 'pas', port: 17002 }]),
+    JSON.stringify(m.publishedPortsOf(portsFixture, configuredRanges)),
   );
   report(
     'publishedPortsOf names the qs app for a 17012 binding',
-    JSON.stringify(m.publishedPortsOf('{"17012/tcp":[{"HostIp":"0.0.0.0","HostPort":"17012"}]}')) ===
-      JSON.stringify([{ app: 'qs', port: 17012 }]),
+    JSON.stringify(
+      m.publishedPortsOf('{"17012/tcp":[{"HostIp":"0.0.0.0","HostPort":"17012"}]}', configuredRanges),
+    ) === JSON.stringify([{ app: 'qs', port: 17012 }]),
   );
   report(
     'publishedPortsOf returns none for unparseable, unpublished or missing maps',
-    m.publishedPortsOf('not-json').length === 0 &&
-      m.publishedPortsOf('{"22/tcp":null,"5901/tcp":[{"HostIp":"0.0.0.0","HostPort":"5901"}]}').length ===
-        0 &&
-      m.publishedPortsOf(null).length === 0,
+    m.publishedPortsOf('not-json', configuredRanges).length === 0 &&
+      m.publishedPortsOf(
+        '{"22/tcp":null,"5901/tcp":[{"HostIp":"0.0.0.0","HostPort":"5901"}]}',
+        configuredRanges,
+      ).length === 0 &&
+      m.publishedPortsOf(null, configuredRanges).length === 0,
   );
+
+  console.log('env-manager: sandbox-less add and the orphan worktree (failing docker stub on PATH)');
+  const orphanRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'envtools-orphan-'));
+  const orphanStub = fs.mkdtempSync(path.join(os.tmpdir(), 'envtools-orphan-stub-'));
+  const orphanLog = path.join(orphanStub, 'fail', 'argv.log');
+  const savedOrphanPath = process.env.PATH;
+  const fixtureGit = (args, cwd) =>
+    require('node:child_process').spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+      cwd,
+      encoding: 'utf8',
+    });
+  try {
+    for (const dir of ['pi-agent-studio', 'StudioFramework']) {
+      fs.mkdirSync(path.join(orphanRoot, dir), { recursive: true });
+    }
+    fs.mkdirSync(path.join(orphanRoot, '.branch'), { recursive: true });
+    fixtureGit(['init', '-q'], path.join(orphanRoot, 'pi-agent-studio'));
+    fixtureGit(['commit', '--allow-empty', '-q', '-m', 'init'], path.join(orphanRoot, 'pi-agent-studio'));
+    fixtureGit(['init', '-q'], path.join(orphanRoot, 'StudioFramework'));
+    writeDockerStub(orphanStub, 'fail', undefined, orphanLog);
+    m.setEnvWorkspaceRoot(orphanRoot);
+    process.env.PATH = `${path.join(orphanStub, 'fail')}:${savedOrphanPath}`;
+    const normalName = `sandboxless-${Date.now()}`;
+    const normalResult = m.executeEnvAdd(m.planEnvAdd({ name: normalName, repo: 'pas', sandbox: false }));
+    report(
+      'sandbox:false add succeeds with a docker stub that fails on any call and creates branch + worktree',
+      normalResult.container === null &&
+        JSON.stringify(normalResult.ports) === '[]' &&
+        fs.existsSync(normalResult.repos[0].worktree) &&
+        !fs.existsSync(orphanLog),
+      JSON.stringify(normalResult),
+    );
+    report(
+      'sandbox:false add created the branch in the source repository',
+      fixtureGit(
+        ['rev-parse', '-q', '--verify', `refs/heads/${normalName}`],
+        path.join(orphanRoot, 'pi-agent-studio'),
+      ).status === 0,
+    );
+    const orphanName = `orphan-${Date.now()}`;
+    const orphanResult = m.executeEnvAdd(m.planEnvAdd({ name: orphanName, repo: 'sf', sandbox: false }));
+    report(
+      'a repository without commits gets an orphan worktree on the new branch',
+      fs.existsSync(orphanResult.repos[0].worktree) &&
+        fixtureGit(['branch', '--show-current'], orphanResult.repos[0].worktree).stdout.trim() ===
+          orphanName &&
+        fixtureGit(['rev-parse', '-q', '--verify', 'HEAD'], orphanResult.repos[0].worktree).status !== 0 &&
+        fixtureGit(
+          ['branch', '--list', orphanName],
+          path.join(orphanRoot, 'StudioFramework'),
+        ).stdout.trim() === '',
+      JSON.stringify(orphanResult),
+    );
+    const orphanRm = m.executeEnvRm(m.planEnvRm(orphanName));
+    report(
+      'env rm removes the orphan worktree and treats the missing branch ref as a note',
+      !fs.existsSync(path.join(orphanRoot, '.branch', orphanName)) &&
+        orphanRm.removed.includes(orphanResult.repos[0].worktree) &&
+        orphanRm.notes.some((n) => n.includes('has no ref')) &&
+        fixtureGit(
+          ['branch', '--list', orphanName],
+          path.join(orphanRoot, 'StudioFramework'),
+        ).stdout.trim() === '',
+      JSON.stringify({ removed: orphanRm.removed, notes: orphanRm.notes }),
+    );
+  } finally {
+    process.env.PATH = savedOrphanPath;
+    m.setEnvWorkspaceRoot(PRODUCT_ROOT);
+    fs.rmSync(orphanRoot, { recursive: true, force: true });
+    fs.rmSync(orphanStub, { recursive: true, force: true });
+  }
+
+  console.log('env-manager: rm and ls over a generic repository worktree (docker stub)');
+  const manualRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'envtools-manual-'));
+  const manualStub = fs.mkdtempSync(path.join(os.tmpdir(), 'envtools-manual-stub-'));
+  const manualLog = path.join(manualStub, 'rec', 'argv.log');
+  const savedManualPath = process.env.PATH;
+  try {
+    for (const dir of ['pi-agent-studio', 'StudioFramework']) {
+      fs.mkdirSync(path.join(manualRoot, dir), { recursive: true });
+    }
+    fs.mkdirSync(path.join(manualRoot, '.branch', 'empty'), { recursive: true });
+    const gRepo = path.join(manualRoot, 'g');
+    fs.mkdirSync(gRepo, { recursive: true });
+    fixtureGit(['init', '-q'], gRepo);
+    fixtureGit(['commit', '--allow-empty', '-q', '-m', 'init'], gRepo);
+    fs.mkdirSync(path.join(manualStub, 'rec'), { recursive: true });
+    const manualStubBody = [
+      '#!/bin/sh',
+      `printf '%s\\n' "$*" >> ${JSON.stringify(manualLog)}`,
+      'case "$1" in',
+      '  inspect) exit 1 ;;',
+      '  *) exit 0 ;;',
+      'esac',
+    ].join('\n');
+    fs.writeFileSync(path.join(manualStub, 'rec', 'docker'), `${manualStubBody}\n`, { mode: 0o755 });
+    fixtureGit(['branch', 'manual'], gRepo);
+    fixtureGit(['worktree', 'add', path.join(manualRoot, '.branch', 'manual', 'g'), 'manual'], gRepo);
+    m.setEnvWorkspaceRoot(manualRoot);
+    process.env.PATH = `${path.join(manualStub, 'rec')}:${savedManualPath}`;
+    const listedEnvs = m.envList();
+    const listed = listedEnvs.find((e) => e.name === 'manual');
+    report(
+      'env ls lists a generic repository worktree with exists:true',
+      Boolean(listed) &&
+        listed.containerState === 'absent' &&
+        JSON.stringify(listed.ports) === '[]' &&
+        JSON.stringify(listed.repos) ===
+          JSON.stringify([
+            { repo: 'g', worktree: path.join(manualRoot, '.branch', 'manual', 'g'), exists: true },
+          ]),
+      JSON.stringify(listed),
+    );
+    const emptyListed = listedEnvs.find((e) => e.name === 'empty');
+    report(
+      'a .branch dir with no repository worktree is listed with repos: []',
+      Boolean(emptyListed) &&
+        JSON.stringify(emptyListed.repos) === '[]' &&
+        emptyListed.containerState === 'absent',
+      JSON.stringify(emptyListed),
+    );
+    const manualRm = m.executeEnvRm(m.planEnvRm('manual'));
+    report(
+      'env rm removes the generic worktree, its merged branch and the env dir',
+      !fs.existsSync(path.join(manualRoot, '.branch', 'manual')) &&
+        manualRm.removed.includes(path.join(manualRoot, '.branch', 'manual', 'g')) &&
+        manualRm.removed.includes('g:manual') &&
+        fixtureGit(['rev-parse', '-q', '--verify', 'refs/heads/manual'], gRepo).status !== 0,
+      JSON.stringify({ removed: manualRm.removed, notes: manualRm.notes }),
+    );
+  } finally {
+    process.env.PATH = savedManualPath;
+    m.setEnvWorkspaceRoot(PRODUCT_ROOT);
+    fs.rmSync(manualRoot, { recursive: true, force: true });
+    fs.rmSync(manualStub, { recursive: true, force: true });
+  }
 
   console.log('sandbox: resolution rule');
   report(
@@ -224,291 +508,317 @@ async function main() {
       `docker=${m.dockerCliAvailable()} image=${imageOk}`,
     );
   } else {
-    const name = `envtools-e2e-${Date.now()}`;
-    let ok = false;
+    const liveRoot = path.join(m.envsRoot(), `envtools-live-${Date.now()}`);
     try {
-      const add = m.executeEnvAdd(m.planEnvAdd({ name, repo: 'sf', memory: '512m' }));
-      ok = add.container === `sf-dev-${name}` && fs.existsSync(add.repos[0].worktree);
-      report('live: env add creates worktree + container', ok, JSON.stringify(add.repos[0].worktree));
-      const r = require('node:child_process').spawnSync(
-        'docker',
-        ['exec', '-w', add.repos[0].worktree, `sf-dev-${name}`, 'bash', '-lc', 'git branch --show-current'],
-        { encoding: 'utf8' },
+      fs.mkdirSync(path.join(liveRoot, '.branch'), { recursive: true });
+      for (const dir of ['pi-agent-studio', 'StudioFramework']) {
+        fs.mkdirSync(path.join(liveRoot, dir), { recursive: true });
+        fixtureGit(['init', '-q'], path.join(liveRoot, dir));
+        fixtureGit(['commit', '--allow-empty', '-q', '-m', 'init'], path.join(liveRoot, dir));
+      }
+      fs.mkdirSync(path.join(liveRoot, 'pi-agent-studio', '.pas'), { recursive: true });
+      fs.writeFileSync(
+        path.join(liveRoot, 'pi-agent-studio', '.pas', 'env-tool.json'),
+        JSON.stringify({
+          sandbox: { image: 'sf-pas-dev:latest', memory: '8g' },
+          nodeModules: true,
+          ports: { pas: [17002, 17009] },
+        }),
       );
-      report(
-        'live: sandbox exec lands on the branch',
-        r.status === 0 && r.stdout.trim() === name,
-        r.stdout.trim(),
-      );
-      const env = require('node:child_process').spawnSync(
-        'docker',
-        ['exec', `sf-dev-${name}`, 'printenv', 'STUDIO_BOX'],
-        { encoding: 'utf8' },
-      );
-      report('live: sandbox carries STUDIO_BOX=devbox', env.stdout.trim() === 'devbox');
-
-      const liveTool = sandbox.buildSandboxTool(add.repos[0].worktree);
-      const liveUpdates = [];
-      let liveTimeoutError = '';
+      m.setEnvWorkspaceRoot(liveRoot);
+      const name = `envtools-e2e-${Date.now()}`;
+      let ok = false;
       try {
-        await liveTool.execute(
-          'live-timeout',
-          { command: 'echo READY; sleep 20 & wait', timeout: 1 },
-          undefined,
-          (u) => liveUpdates.push(u),
+        const add = m.executeEnvAdd(
+          m.planEnvAdd({ name, repo: 'sf', memory: '512m', image: m.DEFAULT_IMAGE }),
         );
-        liveTimeoutError = 'unexpectedly succeeded';
-      } catch (e) {
-        liveTimeoutError = String(e?.message || e);
-      }
-      report(
-        'live: sandbox timeout(1s) rejects naming the duration',
-        /Command timed out after 1 seconds/.test(liveTimeoutError),
-        liveTimeoutError.split('\n')[0],
-      );
-      report(
-        'live: timeout kills the remote process group (zero live sleep 20)',
-        await zeroSurvivors(`sf-dev-${name}`, 'sleep 20'),
-        '',
-      );
-
-      const trapSignal = new AbortController();
-      const trapUpdates = [];
-      const trapRun = liveTool.execute(
-        'live-abort',
-        { command: "trap '' TERM; echo READY; sleep 20 & wait" },
-        trapSignal.signal,
-        (u) => trapUpdates.push(u),
-      );
-      let sawReady = false;
-      for (let i = 0; i < 120 && !sawReady; i++) {
-        await new Promise((r) => setTimeout(r, 100));
-        sawReady = trapUpdates.some((u) => String(u?.content?.[0]?.text ?? '').includes('READY'));
-      }
-      if (sawReady) trapSignal.abort();
-      let trapError = '';
-      try {
-        await trapRun;
-        trapError = 'unexpectedly succeeded';
-      } catch (e) {
-        trapError = String(e?.message || e);
-      }
-      report(
-        'live: abort after streamed READY rejects with Command aborted',
-        sawReady && /Command aborted/.test(trapError),
-        `${sawReady} ${trapError.split('\n')[0]}`,
-      );
-      report(
-        'live: SIGKILL escalation kills the TERM-immune group (zero live sleep 20)',
-        await zeroSurvivors(`sf-dev-${name}`, 'sleep 20'),
-        '',
-      );
-
-      const manySignal = new AbortController();
-      const manyUpdates = [];
-      const manyStartedAt = Date.now();
-      const manyRun = liveTool.execute(
-        'live-abort-many',
-        { command: "trap '' TERM; for i in $(seq 1 100); do sleep 20 & done; echo READY; wait" },
-        manySignal.signal,
-        (u) => manyUpdates.push(u),
-      );
-      let manyReady = false;
-      for (let i = 0; i < 120 && !manyReady; i++) {
-        await new Promise((r) => setTimeout(r, 100));
-        manyReady = manyUpdates.some((u) => String(u?.content?.[0]?.text ?? '').includes('READY'));
-      }
-      if (manyReady) manySignal.abort();
-      let manyError = '';
-      try {
-        await manyRun;
-        manyError = 'unexpectedly succeeded';
-      } catch (e) {
-        manyError = String(e?.message || e);
-      }
-      const manyDuration = Date.now() - manyStartedAt;
-      report(
-        'live: abort with 100 TERM-immune children rejects with Command aborted',
-        manyReady && /Command aborted/.test(manyError),
-        `${manyReady} ${manyError.split('\n')[0]}`,
-      );
-      report(
-        'live: 100-process abort settles via the SIGKILL beat, not the dead-daemon fallback',
-        manyDuration < 2000,
-        `${manyDuration}ms`,
-      );
-      report(
-        'live: SIGKILL escalation leaves zero of the 100 TERM-immune children alive',
-        await zeroSurvivors(`sf-dev-${name}`, 'sleep 20'),
-        '',
-      );
-
-      const liveNoNlUpdates = [];
-      let liveNoNlText = '';
-      try {
-        const r = await liveTool.execute(
-          'live-nonewline',
-          { command: "printf working; sleep 1; printf '\\rdone\\n'" },
-          undefined,
-          (u) => liveNoNlUpdates.push(u),
-        );
-        liveNoNlText = String(r?.content?.[0]?.text ?? '');
-      } catch (e) {
-        liveNoNlText = `unexpected throw: ${String(e?.message || e)}`;
-      }
-      report(
-        'live: onUpdate carries the no-newline partial before completion',
-        liveNoNlUpdates.some((u) => String(u?.content?.[0]?.text ?? '').includes('working')),
-        `updates=${liveNoNlUpdates.length}`,
-      );
-      report(
-        'live: no-newline output lands as one clean line in the result',
-        liveNoNlText.endsWith('done'),
-        JSON.stringify(liveNoNlText),
-      );
-    } finally {
-      const rm = m.executeEnvRm(m.planEnvRm(name));
-      report(
-        'live: env rm removes container + worktree + ref + env dir',
-        !fs.existsSync(path.join(m.envsRoot(), name)),
-        JSON.stringify(rm.removed),
-      );
-    }
-
-    const pasName = `envtools-e2e-pas-${Date.now()}`;
-    let pasPlan = null;
-    try {
-      pasPlan = m.planEnvAdd({ name: pasName, repo: 'pas', memory: '512m' });
-      report(
-        'live: pas plan carries the pas port range',
-        JSON.stringify(pasPlan.container.ports) === JSON.stringify([{ app: 'pas', range: [17002, 17009] }]),
-        JSON.stringify(pasPlan.container.ports),
-      );
-      const add = m.executeEnvAdd(pasPlan);
-      const published = add.ports ?? [];
-      report(
-        'live: pas box publishes one port in 17002-17009 and the add result lists it',
-        published.length === 1 &&
-          published[0].app === 'pas' &&
-          published[0].port >= 17002 &&
-          published[0].port <= 17009,
-        JSON.stringify(published),
-      );
-      const listed = m.envList().find((e) => e.name === pasName);
-      report(
-        'live: env ls lists the published port',
-        JSON.stringify(listed?.ports) === JSON.stringify(published),
-        JSON.stringify(listed?.ports),
-      );
-    } finally {
-      if (pasPlan) {
-        const rm = m.executeEnvRm(m.planEnvRm(pasName));
-        report(
-          'live: env rm removes the pas box (container + worktree + ref)',
-          !fs.existsSync(path.join(m.envsRoot(), pasName)),
-          JSON.stringify(rm.notes),
-        );
-      }
-    }
-
-    const exName = `envtools-e2e-exhaust-${Date.now()}`;
-    const holders = [];
-    try {
-      for (let p = 17012; p <= 17019; p++) {
-        const holder = `envtools-e2e-holder-${p}`;
-        require('node:child_process').spawnSync(
+        ok = add.container === `sf-dev-${name}` && fs.existsSync(add.repos[0].worktree);
+        report('live: env add creates worktree + container', ok, JSON.stringify(add.repos[0].worktree));
+        const r = require('node:child_process').spawnSync(
           'docker',
-          ['run', '-d', '--name', holder, '-p', `${p}:${p}`, m.DEFAULT_IMAGE, 'sleep', 'infinity'],
+          ['exec', '-w', add.repos[0].worktree, `sf-dev-${name}`, 'bash', '-lc', 'git branch --show-current'],
           { encoding: 'utf8' },
         );
-        holders.push(holder);
+        report(
+          'live: sandbox exec lands on the branch',
+          r.status === 0 && r.stdout.trim() === name,
+          r.stdout.trim(),
+        );
+        const env = require('node:child_process').spawnSync(
+          'docker',
+          ['exec', `sf-dev-${name}`, 'printenv', 'STUDIO_BOX'],
+          { encoding: 'utf8' },
+        );
+        report('live: sandbox carries STUDIO_BOX=devbox', env.stdout.trim() === 'devbox');
+
+        const liveTool = sandbox.buildSandboxTool(add.repos[0].worktree);
+        const liveUpdates = [];
+        let liveTimeoutError = '';
+        try {
+          await liveTool.execute(
+            'live-timeout',
+            { command: 'echo READY; sleep 20 & wait', timeout: 1 },
+            undefined,
+            (u) => liveUpdates.push(u),
+          );
+          liveTimeoutError = 'unexpectedly succeeded';
+        } catch (e) {
+          liveTimeoutError = String(e?.message || e);
+        }
+        report(
+          'live: sandbox timeout(1s) rejects naming the duration',
+          /Command timed out after 1 seconds/.test(liveTimeoutError),
+          liveTimeoutError.split('\n')[0],
+        );
+        report(
+          'live: timeout kills the remote process group (zero live sleep 20)',
+          await zeroSurvivors(`sf-dev-${name}`, 'sleep 20'),
+          '',
+        );
+
+        const trapSignal = new AbortController();
+        const trapUpdates = [];
+        const trapRun = liveTool.execute(
+          'live-abort',
+          { command: "trap '' TERM; echo READY; sleep 20 & wait" },
+          trapSignal.signal,
+          (u) => trapUpdates.push(u),
+        );
+        let sawReady = false;
+        for (let i = 0; i < 120 && !sawReady; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+          sawReady = trapUpdates.some((u) => String(u?.content?.[0]?.text ?? '').includes('READY'));
+        }
+        if (sawReady) trapSignal.abort();
+        let trapError = '';
+        try {
+          await trapRun;
+          trapError = 'unexpectedly succeeded';
+        } catch (e) {
+          trapError = String(e?.message || e);
+        }
+        report(
+          'live: abort after streamed READY rejects with Command aborted',
+          sawReady && /Command aborted/.test(trapError),
+          `${sawReady} ${trapError.split('\n')[0]}`,
+        );
+        report(
+          'live: SIGKILL escalation kills the TERM-immune group (zero live sleep 20)',
+          await zeroSurvivors(`sf-dev-${name}`, 'sleep 20'),
+          '',
+        );
+
+        const manySignal = new AbortController();
+        const manyUpdates = [];
+        const manyStartedAt = Date.now();
+        const manyRun = liveTool.execute(
+          'live-abort-many',
+          { command: "trap '' TERM; for i in $(seq 1 100); do sleep 20 & done; echo READY; wait" },
+          manySignal.signal,
+          (u) => manyUpdates.push(u),
+        );
+        let manyReady = false;
+        for (let i = 0; i < 120 && !manyReady; i++) {
+          await new Promise((r) => setTimeout(r, 100));
+          manyReady = manyUpdates.some((u) => String(u?.content?.[0]?.text ?? '').includes('READY'));
+        }
+        if (manyReady) manySignal.abort();
+        let manyError = '';
+        try {
+          await manyRun;
+          manyError = 'unexpectedly succeeded';
+        } catch (e) {
+          manyError = String(e?.message || e);
+        }
+        const manyDuration = Date.now() - manyStartedAt;
+        report(
+          'live: abort with 100 TERM-immune children rejects with Command aborted',
+          manyReady && /Command aborted/.test(manyError),
+          `${manyReady} ${manyError.split('\n')[0]}`,
+        );
+        report(
+          'live: 100-process abort settles via the SIGKILL beat, not the dead-daemon fallback',
+          manyDuration < 2000,
+          `${manyDuration}ms`,
+        );
+        report(
+          'live: SIGKILL escalation leaves zero of the 100 TERM-immune children alive',
+          await zeroSurvivors(`sf-dev-${name}`, 'sleep 20'),
+          '',
+        );
+
+        const liveNoNlUpdates = [];
+        let liveNoNlText = '';
+        try {
+          const r = await liveTool.execute(
+            'live-nonewline',
+            { command: "printf working; sleep 1; printf '\\rdone\\n'" },
+            undefined,
+            (u) => liveNoNlUpdates.push(u),
+          );
+          liveNoNlText = String(r?.content?.[0]?.text ?? '');
+        } catch (e) {
+          liveNoNlText = `unexpected throw: ${String(e?.message || e)}`;
+        }
+        report(
+          'live: onUpdate carries the no-newline partial before completion',
+          liveNoNlUpdates.some((u) => String(u?.content?.[0]?.text ?? '').includes('working')),
+          `updates=${liveNoNlUpdates.length}`,
+        );
+        report(
+          'live: no-newline output lands as one clean line in the result',
+          liveNoNlText.endsWith('done'),
+          JSON.stringify(liveNoNlText),
+        );
+      } finally {
+        const rm = m.executeEnvRm(m.planEnvRm(name));
+        report(
+          'live: env rm removes container + worktree + ref + env dir',
+          !fs.existsSync(path.join(m.envsRoot(), name)),
+          JSON.stringify(rm.removed),
+        );
       }
-      let exhaustError = '';
+
+      const pasName = `envtools-e2e-pas-${Date.now()}`;
+      let pasPlan = null;
       try {
-        m.executeEnvAdd(m.planEnvAdd({ name: exName, repo: 'qs', memory: '512m' }));
-      } catch (e) {
-        exhaustError = String(e);
+        pasPlan = m.planEnvAdd({ name: pasName, repo: 'pas', memory: '512m' });
+        report(
+          'live: pas plan carries the pas port range',
+          JSON.stringify(pasPlan.container.ports) === JSON.stringify([{ app: 'pas', range: [17002, 17009] }]),
+          JSON.stringify(pasPlan.container.ports),
+        );
+        const add = m.executeEnvAdd(pasPlan);
+        const published = add.ports ?? [];
+        report(
+          'live: pas box publishes one port in 17002-17009 and the add result lists it',
+          published.length === 1 &&
+            published[0].app === 'pas' &&
+            published[0].port >= 17002 &&
+            published[0].port <= 17009,
+          JSON.stringify(published),
+        );
+        const listed = m.envList().find((e) => e.name === pasName);
+        report(
+          'live: env ls lists the published port',
+          JSON.stringify(listed?.ports) === JSON.stringify(published),
+          JSON.stringify(listed?.ports),
+        );
+      } finally {
+        if (pasPlan) {
+          const rm = m.executeEnvRm(m.planEnvRm(pasName));
+          report(
+            'live: env rm removes the pas box (container + worktree + ref)',
+            !fs.existsSync(path.join(m.envsRoot(), pasName)),
+            JSON.stringify(rm.notes),
+          );
+        }
       }
-      report(
-        'live: exhausted qs range fails loud naming the range and rolls back clean',
-        exhaustError.includes('no free port in 17012-17019') &&
-          exhaustError.includes('rolled back') &&
-          !fs.existsSync(path.join(m.envsRoot(), exName)) &&
-          require('node:child_process').spawnSync('docker', ['inspect', `sf-dev-${exName}`], {
-            encoding: 'utf8',
-          }).status !== 0 &&
-          require('node:child_process')
+
+      const exName = `envtools-e2e-exhaust-${Date.now()}`;
+      const holders = [];
+      try {
+        for (let p = 17002; p <= 17009; p++) {
+          const holder = `envtools-e2e-holder-${p}`;
+          require('node:child_process').spawnSync(
+            'docker',
+            ['run', '-d', '--name', holder, '-p', `${p}:${p}`, m.DEFAULT_IMAGE, 'sleep', 'infinity'],
+            { encoding: 'utf8' },
+          );
+          holders.push(holder);
+        }
+        let exhaustError = '';
+        try {
+          m.executeEnvAdd(m.planEnvAdd({ name: exName, repo: 'pas', memory: '512m' }));
+        } catch (e) {
+          exhaustError = String(e);
+        }
+        report(
+          'live: exhausted pas range fails loud naming the range and rolls back clean',
+          exhaustError.includes('no free port in 17002-17009') &&
+            exhaustError.includes('rolled back') &&
+            !fs.existsSync(path.join(m.envsRoot(), exName)) &&
+            require('node:child_process').spawnSync('docker', ['inspect', `sf-dev-${exName}`], {
+              encoding: 'utf8',
+            }).status !== 0 &&
+            require('node:child_process')
+              .spawnSync(
+                'git',
+                ['-C', path.join(m.workspaceRoot(), 'pi-agent-studio'), 'branch', '--list', exName],
+                {
+                  encoding: 'utf8',
+                },
+              )
+              .stdout.trim() === '',
+          exhaustError.split('\n')[0],
+        );
+      } finally {
+        for (const h of holders) {
+          require('node:child_process').spawnSync('docker', ['rm', '-f', h], { encoding: 'utf8' });
+        }
+        try {
+          m.executeEnvRm(m.planEnvRm(exName));
+        } catch {}
+      }
+
+      const ghostName = `envtools-e2e-ghost-${Date.now()}`;
+      const ghostContainer = `sf-dev-${ghostName}`;
+      const holder = require('node:child_process').spawnSync(
+        'docker',
+        ['run', '-d', '--name', ghostContainer, m.DEFAULT_IMAGE, 'sleep', 'infinity'],
+        { encoding: 'utf8' },
+      );
+      let ghostError = '';
+      let holderRunning = false;
+      let nothingCreated = false;
+      try {
+        if (holder.status !== 0) {
+          ghostError = `holder container failed to start: ${(holder.stderr || holder.stdout || '').trim()}`;
+        } else {
+          try {
+            m.executeEnvAdd(
+              m.planEnvAdd({ name: ghostName, repo: 'sf', memory: '512m', image: m.DEFAULT_IMAGE }),
+            );
+            ghostError = 'executeEnvAdd unexpectedly succeeded';
+          } catch (e) {
+            ghostError = String(e);
+          }
+          const state = require('node:child_process').spawnSync(
+            'docker',
+            ['inspect', '-f', '{{.State.Running}}', ghostContainer],
+            { encoding: 'utf8' },
+          );
+          holderRunning = state.status === 0 && state.stdout.trim() === 'true';
+          const branchListed = require('node:child_process')
             .spawnSync(
               'git',
-              ['-C', path.join(m.workspaceRoot(), 'quant-studio'), 'branch', '--list', exName],
-              {
-                encoding: 'utf8',
-              },
+              ['-C', path.join(m.workspaceRoot(), 'StudioFramework'), 'branch', '--list', ghostName],
+              { encoding: 'utf8' },
             )
-            .stdout.trim() === '',
-        exhaustError.split('\n')[0],
+            .stdout.trim();
+          nothingCreated =
+            !fs.existsSync(path.join(m.envsRoot(), ghostName)) &&
+            branchListed === '' &&
+            !fs.existsSync(m.envWorktreePath(ghostName, 'StudioFramework'));
+        }
+      } finally {
+        try {
+          m.executeEnvRm(m.planEnvRm(ghostName));
+        } catch {}
+      }
+      report(
+        'live: pre-existing container blocks env add — pre-flight fails loud, holder untouched, nothing created',
+        holder.status === 0 &&
+          ghostError.includes(`a container named ${ghostContainer} already exists`) &&
+          ghostError.includes(`env rm ${ghostName} first`) &&
+          holderRunning &&
+          nothingCreated,
+        ghostError.split('\n')[0],
       );
     } finally {
-      for (const h of holders) {
-        require('node:child_process').spawnSync('docker', ['rm', '-f', h], { encoding: 'utf8' });
-      }
-      try {
-        m.executeEnvRm(m.planEnvRm(exName));
-      } catch {}
+      m.setEnvWorkspaceRoot(PRODUCT_ROOT);
+      fs.rmSync(liveRoot, { recursive: true, force: true });
     }
-
-    const ghostName = `envtools-e2e-ghost-${Date.now()}`;
-    const ghostContainer = `sf-dev-${ghostName}`;
-    const holder = require('node:child_process').spawnSync(
-      'docker',
-      ['run', '-d', '--name', ghostContainer, m.DEFAULT_IMAGE, 'sleep', 'infinity'],
-      { encoding: 'utf8' },
-    );
-    let ghostError = '';
-    let holderRunning = false;
-    let nothingCreated = false;
-    try {
-      if (holder.status !== 0) {
-        ghostError = `holder container failed to start: ${(holder.stderr || holder.stdout || '').trim()}`;
-      } else {
-        try {
-          m.executeEnvAdd(m.planEnvAdd({ name: ghostName, repo: 'sf', memory: '512m' }));
-          ghostError = 'executeEnvAdd unexpectedly succeeded';
-        } catch (e) {
-          ghostError = String(e);
-        }
-        const state = require('node:child_process').spawnSync(
-          'docker',
-          ['inspect', '-f', '{{.State.Running}}', ghostContainer],
-          { encoding: 'utf8' },
-        );
-        holderRunning = state.status === 0 && state.stdout.trim() === 'true';
-        const branchListed = require('node:child_process')
-          .spawnSync(
-            'git',
-            ['-C', path.join(m.workspaceRoot(), 'StudioFramework'), 'branch', '--list', ghostName],
-            { encoding: 'utf8' },
-          )
-          .stdout.trim();
-        nothingCreated =
-          !fs.existsSync(path.join(m.envsRoot(), ghostName)) &&
-          branchListed === '' &&
-          !fs.existsSync(m.envWorktreePath(ghostName, 'StudioFramework'));
-      }
-    } finally {
-      try {
-        m.executeEnvRm(m.planEnvRm(ghostName));
-      } catch {}
-    }
-    report(
-      'live: pre-existing container blocks env add — pre-flight fails loud, holder untouched, nothing created',
-      holder.status === 0 &&
-        ghostError.includes(`a container named ${ghostContainer} already exists`) &&
-        ghostError.includes(`env rm ${ghostName} first`) &&
-        holderRunning &&
-        nothingCreated,
-      ghostError.split('\n')[0],
-    );
   }
 
   console.log('mount-source resolver (fake docker on PATH)');
@@ -603,8 +913,10 @@ async function main() {
   console.log('workspace root resolution');
   const fakeWs = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-'));
   for (const d of ['pi-agent-studio', 'StudioFramework', '.branch']) {
-    fs.mkdirSync(path.join(fakeWs, d));
+    fs.mkdirSync(path.join(fakeWs, d), { recursive: true });
   }
+  fs.mkdirSync(path.join(fakeWs, 'pi-agent-studio', '.git'), { recursive: true });
+  fs.mkdirSync(path.join(fakeWs, 'StudioFramework', '.git'), { recursive: true });
   m.setEnvWorkspaceRoot(fakeWs);
   report(
     'setEnvWorkspaceRoot accepts a valid workspace and pins the root',
@@ -690,7 +1002,7 @@ async function main() {
     process.env.WORKSPACE_HOST_DIR = '/host/ghost-ws';
     process.env.PATH = `${path.join(ghostStubRoot, 'rec')}:${savedGhostPath}`;
     try {
-      m.executeEnvAdd(m.planEnvAdd({ name: ghostName, repo: 'sf', memory: '512m' }));
+      m.executeEnvAdd(m.planEnvAdd({ name: ghostName, repo: 'sf', memory: '512m', image: m.DEFAULT_IMAGE }));
       ghostError = 'executeEnvAdd unexpectedly succeeded';
     } catch (e) {
       ghostError = String(e);
@@ -1289,6 +1601,7 @@ probe();
     fs.rmSync(sbStubRoot, { recursive: true, force: true });
   }
 
+  fs.rmSync(fixtureRoot, { recursive: true, force: true });
   console.log(fail === 0 ? `check:envtools PASSED (${pass} ✓)` : `check:envtools FAILED (${fail} ✗)`);
   process.exitCode = fail === 0 ? 0 : 1;
 }

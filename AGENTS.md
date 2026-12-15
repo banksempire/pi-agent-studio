@@ -46,13 +46,14 @@ Suites: `npm run check:<name>` — full list in `package.json`; the script name 
 ## Product behaviors (the suites are the spec — read the `check:*` sources for exact semantics)
 
 - Composer action button is four-state (Send / Queue / Stop / Retry); typing never interrupts a running session — Stop is the only UI interrupt path (PAEP-0001 §II.4/4a).
-- Action-group flash semantics: a group's border flashes exactly once when the group truly completes — green, or red when any bubble failed; never mid-run (EP candidate; pinned by the chat check suites).
+- Action-group flash semantics: a group's border flashes exactly once when the group truly completes — green, or red when any bubble failed; never mid-run (pinned by `check:flash`).
 - The message queue is gateway-side and durable (PAEP-0001 §II.5): FIFO flushed on session-idle, edit-hold gate, drag reorder, queued compact and model changes, error pause cleared by retry.
-- New Chat shows the effective default model/thinking in the Session panel's Model section; Change Model on a never-sent chat stores a client-side choice applied to the pending session between `/api/new-chat` and the first prompt (`check:modelapi`; EP candidate).
+- New Chat shows the effective default model/thinking in the Session panel's Model section; Change Model on a never-sent chat stores a client-side choice applied to the pending session between `/api/new-chat` and the first prompt (`check:modelapi`).
 - Sub-agents: read-only child sessions by default; `mode: "write"` children get edit/write/bash (conduct law: PAEP-0002/0003). `workflow` is the delegation tool — full usage lives in the tool's description and guidelines (`src/pi-nest/src/subagents.mjs`). Children have `forum-read` only; findings ride `report.txt` and coordinators curate the board (PAEP-0003/0004); failure isolation and timeout cleanup are law (PAEP-0002). Child artifacts land under `<SESSIONS_ROOT>/_subagents/` (hidden from the chat list, cleanable via `pi-agent-studio subagents ls|gc`). Tool names carried by children must be listed in `CHILD_TOOLS`/`CHILD_TOOLS_WRITE` — the SDK allowlist silently drops unlisted custom tools.
-- Per-tool usage telemetry is journaled and the forum skill's `stats`/`digest` join it read-only (EP candidate; pinned by `check:toolusage`).
+- Task worktrees for write children (the product pair): plain git worktrees branched off the parent dev branch under `.branch/<parent>/tasks/<task>/`, flat ref name `<parent>-task-<task>` (git forbids nesting a branch under an existing leaf name); `node_modules` is copied from the parent pair worktree and StudioFramework is sibling-symlinked — without both, vite/tsc fail in the child. The coordinator creates and merges them (the CLI ships no scaffolding).
+- Per-tool usage telemetry is journaled and the forum skill's `stats`/`digest` join it read-only (pinned by `check:toolusage`).
 - Forum: the web Forum app reads and triages the board over `/api/forum/*` (the v2 contract: PAEP-0004; store + HTTP design: `docs/forum.md`; pinned by `check:forum`/`check:forumui`).
-- No TUI lock (PAEP-0001 §I.2): the web UI can prompt any session, including one live in the pi TUI.
+- No TUI lock (PAEP-0001 §I.2): the web UI can prompt any session, including one live in the bundled TUI.
 
 ## SDK contract (the engine-upgrade gate)
 
@@ -60,7 +61,7 @@ The SDK surface the code actually leans on — check every item when the pinned 
 
 - `sdk.createAgentSession(options)` accepts `cwd`, `agentDir` (auth/models paths derive from it), `resourceLoader` (a custom `DefaultResourceLoader` is allowed), `sessionManager`, `model`, `tools` — PAS always passes `agentDir` explicitly.
 - `SessionManager` — `new SessionManager(cwd, dir, agentId, …)` / `SessionManager.open(agentId)` / `.getCwd()`.
-- `SettingsManager` is public (`SettingsManager.create(cwd, agentDir)`) but cannot delete settings keys — deleting `defaultModel`/`defaultProvider` under the storage lock needs the one deliberate internal-path dependency: `dist/core/settings-manager.js` (`FileSettingsStorage.withLock`). Absence is loud — a one-time boot `console.error` in sdk-bridge plus the call-site throw (`Settings unavailable`) — never a silent null (decision + rationale: the W4 report on the board).
+- `SettingsManager` is public (`SettingsManager.create(cwd, agentDir)`) but cannot delete settings keys — deleting `defaultModel`/`defaultProvider` under the storage lock needs the one deliberate internal-path dependency: `dist/core/settings-manager.js` (`FileSettingsStorage.withLock`). Absence is loud — a one-time boot `console.error` in sdk-bridge plus the call-site throw (`Settings unavailable`) — never a silent null (the law: PAEP-0007 §I.3).
 - typebox instance identity: resolved via `createRequire` from the SDK's own `dist/index.js`, so PAS and the engine share one instance.
 - `getAgentDir()` — the SDK caches nothing at module load for it, but the profile envs must be set before the SDK import (internals construct paths during module init in some paths); `setProfileEnv()` at the top of sdk-bridge's module body guarantees it for every entry point.
 - `DefaultResourceLoader` with `additionalSkillPaths` + `reload()` — the skills-injection seam (see Product skills).

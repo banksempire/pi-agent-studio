@@ -62,7 +62,7 @@ Compose runs `pi-agent-studio daemon` as the container entrypoint (`init: true` 
 - it never fights an in-flight CLI operation (the state lock is respected) and never orchestrates restarts — the CLI is the only restart surface;
 - SIGTERM/SIGINT → graceful `down` (the backend drain covenant), exit 0.
 
-**Hot restart is the CLI, from inside the container** — `pi-agent-studio restart backend|web`. Pattern-kill hot-reboot procedures (`docker exec … pkill -f`) are retired and forbidden (pattern-kills match your own shell and every service at once).
+**Hot restart is the CLI, from inside the container** — `pi-agent-studio restart backend|web`. Pattern-kill hot-reboot procedures (`docker exec … pkill -f`) are retired and forbidden.
 
 ## Restart semantics
 

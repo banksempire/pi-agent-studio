@@ -31,7 +31,7 @@ Structure for work too big for ad-hoc delegation. PDCA covers branch + develop a
 ## Do
 
 - Branch + task worktrees first (one git worktree per implementation task); sub-agents never commit — the coordinator owns VCS.
-- Bug fix, root cause unknown → diagnose before touching code: reproduce/measure, then enumerate every code path that can produce the symptom before any patching. On small fixes the diagnosis is where the cost sits — Check discipline moved to the front; serial speculative code-reading is the failure mode this replaces.
+- Bug fix, root cause unknown → diagnose before touching code: reproduce/measure, then enumerate every code path that can produce the symptom before any patching.
 - Delegate implementation tasks with `workflow` using role `pdca-coder` (one sub-agent per task worktree; independent tasks in parallel, dependent tasks chained). Work that must overlap with user turns runs in the foreground instead.
 - Stay orchestrator + integrator: merge task branches sequentially, verify after each merge, read the actual diffs before committing — never just the sub-agents' summaries.
 

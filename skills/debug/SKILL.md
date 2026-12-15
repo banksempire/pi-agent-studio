@@ -36,7 +36,7 @@ Five-phase loop for bugs the main agent judges big or the user explicitly names:
 ## Hypothesis
 
 - Convert evidence into **≥2 competing falsifiable hypotheses** ("stale cache entry returned before TTL expiry", "off-by-one slice index on empty input"), each predicting a different observable outcome — one hypothesis is a guess; two that predict differently is a test.
-- Keep a **hypothesis ledger** — hypothesis × discriminating experiment × outcome. Discarded hypotheses stay recorded with the evidence that killed them; the ledger lands in the final report. It is the audit trail that the loop converged on truth rather than got tired.
+- Keep a **hypothesis ledger** — hypothesis × discriminating experiment × outcome. Discarded hypotheses stay recorded with the evidence that killed them; the ledger lands in the final report.
 - Never delegated: hypothesis formation needs the full evidence picture only the coordinator holds, and it costs a few tokens.
 - Read the actual code path at the failing revision — the file, the branch actually taken — not memory of it.
 - Two experiments in a row surprise you → the mental model is wrong: rebuild hypotheses before a third experiment.

@@ -1,6 +1,3 @@
-// check:subagents — workflow runner contract: model/thinking resolution (session
-// inheritance, provider-qualified overrides), seconds timeouts (unbounded default), provider-error
-// surfacing, timed-out child cleanup semantics, feed, governor lanes, gc, http surface.
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -112,19 +109,31 @@ function childPrompts() {
     .map((l) => JSON.parse(l));
 }
 
-function subagentDirs(parent) {
+function subagentRunIds(parent) {
   const dir = path.join(SESSIONS_ROOT, '_subagents', parent);
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((e) => fs.existsSync(path.join(dir, e, 'result.json')));
+  const ids = new Set();
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.isDirectory()) {
+      if (fs.existsSync(path.join(dir, e.name, 'result.json'))) ids.add(e.name);
+    } else if (e.name.startsWith('work.')) {
+      if (e.name.endsWith('.jsonl')) ids.add(e.name.slice(0, -6));
+      else if (e.name.endsWith('.result.json')) ids.add(e.name.slice(0, -12));
+    }
+  }
+  return [...ids];
 }
 
 function readChildResults(parent) {
   const dir = path.join(SESSIONS_ROOT, '_subagents', parent);
   if (!fs.existsSync(dir)) return [];
   const out = [];
-  for (const e of fs.readdirSync(dir)) {
-    const f = path.join(dir, e, 'result.json');
-    if (!fs.existsSync(f)) continue;
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    let f = null;
+    if (e.isDirectory()) f = path.join(dir, e.name, 'result.json');
+    else if (e.isFile() && e.name.startsWith('work.') && e.name.endsWith('.result.json'))
+      f = path.join(dir, e.name);
+    if (!f || !fs.existsSync(f)) continue;
     try {
       out.push(JSON.parse(fs.readFileSync(f, 'utf8')));
     } catch {}
@@ -412,9 +421,7 @@ async function engineTests() {
   okColl.push({ role: 'assistant', content: [{ type: 'text', text: 'fine' }], stopReason: 'stop' });
   report('collector clean when no error stop', okColl.error() === null, String(okColl.error()));
 
-  console.log(
-    'spec contract (explicit model or tier per node, provider-qualified overrides, seconds timeouts)',
-  );
+  console.log('spec contract (explicit model or tier per node, provider-qualified overrides)');
   const vSpecDefaults = engine.validateSpec({
     name: 'inh',
     model: 'prov/model-x',
@@ -461,34 +468,25 @@ async function engineTests() {
     !vThinkOnly.ok && vThinkOnly.error.includes('a tier, or a registered role'),
     vThinkOnly.error,
   );
-  const vTo = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
+  const vToGone = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
   report(
-    'timeout in seconds flows to node',
-    vTo.ok && vTo.normalized.nodes[0].timeout === 5,
-    vTo.error ?? '',
+    'timeout rejected with the no-PAS-level-timeouts contract error',
+    !vToGone.ok &&
+      vToGone.error ===
+        "node 'a': timeout is no longer part of the contract - no PAS-level timeouts; Stop is the interrupt",
+    vToGone.error ?? 'accepted',
   );
-  const vToAbsent = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x' }] });
+  const vToZeroGone = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 0 }] });
   report(
-    'timeout absent means unbounded (null)',
-    vToAbsent.ok && vToAbsent.normalized.nodes[0].timeout === null,
+    'any timeout value rejects with the same contract error',
+    !vToZeroGone.ok && vToZeroGone.error === vToGone.error,
+    vToZeroGone.error ?? 'accepted',
   );
-  const vToZero = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 0 }] });
+  const vToNoField = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x' }] });
   report(
-    'timeout zero rejected',
-    !vToZero.ok && vToZero.error.includes('positive number of seconds'),
-    vToZero.error,
-  );
-  const vToNeg = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: -2 }] });
-  report(
-    'timeout negative rejected',
-    !vToNeg.ok && vToNeg.error.includes('positive number of seconds'),
-    vToNeg.error,
-  );
-  const vToNone = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 'none' }] });
-  report(
-    "timeout 'none' no longer part of the contract",
-    !vToNone.ok && vToNone.error.includes('positive number of seconds'),
-    vToNone.error,
+    'timeout is gone from the contract: normalization carries no timeout field',
+    vToNoField.ok && !('timeout' in vToNoField.normalized.nodes[0]),
+    vToNoField.error ?? JSON.stringify(vToNoField.normalized?.nodes?.[0]),
   );
   const vDefaults = engine.validateSpec({
     defaults: { model: 'prov/m' },
@@ -1126,12 +1124,18 @@ async function managerTests() {
     readChildResults('parent-1').find((r) => r.prompt === 'audit the config file')?.result ===
       'stub sub-agent result: audit the config file',
   );
-  const dirs = subagentDirs('parent-1');
-  report('result.json written per child', dirs.length === 2, String(dirs.length));
-  const transcriptOk = dirs.every((d) =>
-    fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1', d, 'transcript.jsonl')),
+  const runIds = subagentRunIds('parent-1');
+  report('result.json written per child (flat run files)', runIds.length === 2, String(runIds.length));
+  const parentRunDir = path.join(SESSIONS_ROOT, '_subagents', 'parent-1');
+  report(
+    'flat runs carry work.<node>.<run>.jsonl + .result.json + .report.txt with no per-run directory',
+    runIds.every((id) =>
+      ['.jsonl', '.result.json', '.report.txt'].every((sfx) =>
+        fs.existsSync(path.join(parentRunDir, `${id}${sfx}`)),
+      ),
+    ) && fs.readdirSync(parentRunDir, { withFileTypes: true }).every((e) => e.isFile()),
+    JSON.stringify(fs.readdirSync(parentRunDir).sort()),
   );
-  report('transcript.jsonl written per child', transcriptOk);
   const listed = manager.list({});
   report('list() finds runs', listed.length === 2, String(listed.length));
   report(
@@ -1475,7 +1479,7 @@ async function managerTests() {
   report('different-cwd write nodes run in parallel', diffCwd.ok && diffCwdMs < 380, `${diffCwdMs}ms`);
 
   const badModeSessions = childSessionRecords().length;
-  const badModeDirs = subagentDirs('parent-1').length;
+  const badModeDirs = subagentRunIds('parent-1').length;
   let badSpecErr = '';
   try {
     await manager.runWorkflow(parentId, {
@@ -1489,7 +1493,7 @@ async function managerTests() {
     'workflow rejects invalid node mode without spawning or writing',
     /mode must be/.test(badSpecErr) &&
       childSessionRecords().length === badModeSessions &&
-      subagentDirs('parent-1').length === badModeDirs,
+      subagentRunIds('parent-1').length === badModeDirs,
     badSpecErr,
   );
 
@@ -1680,11 +1684,9 @@ async function managerTests() {
   });
   const truncText = truncCall?.content?.[0]?.text ?? '';
   const truncMetas = readChildResults('parent-1');
-  const truncDirs = subagentDirs('parent-1');
-  const truncIdx = truncMetas.findIndex((r) => r.prompt === 'truncate probe');
-  const truncMeta = truncIdx >= 0 ? truncMetas[truncIdx] : null;
-  const truncPath = truncDirs[truncIdx]
-    ? path.join(SESSIONS_ROOT, '_subagents', 'parent-1', truncDirs[truncIdx], 'result.json')
+  const truncMeta = truncMetas.find((r) => r.prompt === 'truncate probe');
+  const truncPath = truncMeta
+    ? path.join(SESSIONS_ROOT, '_subagents', 'parent-1', `${truncMeta.id}.result.json`)
     : '';
   const truncMarker = truncText.match(/\[truncated - full result: ([^\]]+)\]/);
   report(
@@ -1746,19 +1748,19 @@ async function managerTests() {
   );
 
   const dry = manager.gc({ session: parentId, dryRun: true });
-  const totalDisk = subagentDirs('parent-1').length;
+  const totalDisk = subagentRunIds('parent-1').length;
   report(
     'gc dry-run counts all terminal runs',
     dry.ok && dry.removed.length === totalDisk,
     `${dry.removed.length}/${totalDisk}`,
   );
-  report('gc dry-run leaves files', subagentDirs('parent-1').length === totalDisk);
+  report('gc dry-run leaves files', subagentRunIds('parent-1').length === totalDisk);
   const wipe = manager.gc({ session: parentId });
   report('gc removes session subtree', wipe.ok && wipe.removed.length === dry.removed.length);
   report(
-    'gc actually freed the dirs',
-    subagentDirs('parent-1').length === 0,
-    String(subagentDirs('parent-1').length),
+    'gc actually freed the runs',
+    subagentRunIds('parent-1').length === 0,
+    String(subagentRunIds('parent-1').length),
   );
   report('journal-free list after gc', manager.list({}).length === 0);
 
@@ -2418,104 +2420,6 @@ async function managerTests() {
   );
   manager.gc({ session: parentId });
 
-  console.log('per-node timeout (seconds; default unbounded)');
-  appendChildRule({ match: 'hang tight', behavior: 'hang' });
-  const killStart = Date.now();
-  const wfTimeout = await manager.runWorkflow(parentId, {
-    name: 'quickkill',
-    nodes: [
-      { id: 'a', prompt: 'hang tight but bounded', model: 'stub/stub-pro', thinking: 'off', timeout: 0.3 },
-    ],
-  });
-  const killMs = Date.now() - killStart;
-  report(
-    'explicit timeout in seconds kills a hung child quickly',
-    !wfTimeout.ok && wfTimeout.error.includes('a: timed out') && killMs < 2000,
-    `${wfTimeout.error} (${killMs}ms)`,
-  );
-  const toMeta = readChildResults('parent-1').find((r) => r.label === 'quickkill:a');
-  report(
-    'result.json flags timedOut + requested seconds + effective ms',
-    toMeta?.timedOut === true && toMeta?.timeoutSec === 0.3 && toMeta?.timeoutMs === 300,
-    JSON.stringify([toMeta?.timedOut, toMeta?.timeoutSec, toMeta?.timeoutMs]),
-  );
-  report(
-    'timed-out node carries the transcript path',
-    typeof toMeta?.transcript === 'string' && fs.existsSync(toMeta.transcript),
-    String(toMeta?.transcript),
-  );
-  const noneStart = Date.now();
-  const releaseTimer = setTimeout(() => {
-    fs.writeFileSync(path.join(STUB_STATE_DIR, 'release'), 'go');
-  }, 400);
-  const wfUnbounded = await manager.runWorkflow(parentId, {
-    name: 'unbounded',
-    nodes: [{ id: 'a', prompt: 'hang tight but released', model: 'stub/stub-pro', thinking: 'off' }],
-  });
-  clearTimeout(releaseTimer);
-  try {
-    fs.rmSync(path.join(STUB_STATE_DIR, 'release'));
-  } catch {}
-  const noneMs = Date.now() - noneStart;
-  const unbMeta = readChildResults('parent-1').find((r) => r.label === 'unbounded:a');
-  report(
-    'no timeout means no kill timer (child settles on its own)',
-    wfUnbounded.ok && noneMs >= 380 && unbMeta?.timeoutMs === null && unbMeta?.timedOut === false,
-    `${wfUnbounded.error} (${noneMs}ms) ${JSON.stringify([unbMeta?.timeoutMs, unbMeta?.timedOut])}`,
-  );
-  const badTo = await manager
-    .runWorkflow(parentId, {
-      name: 'badto',
-      nodes: [{ id: 'a', prompt: 'x', model: 'stub/stub-pro', thinking: 'off', timeout: -1 }],
-    })
-    .then(
-      (v) => v,
-      (e) => e,
-    );
-  report(
-    'invalid timeout rejected',
-    badTo instanceof Error && String(badTo.message).includes('positive number of seconds'),
-    String(badTo.message).slice(0, 100),
-  );
-  {
-    const pidsDir = path.join(TMP, '.studio', 'state', 'instances', 'tk', 'pids');
-    fs.mkdirSync(pidsDir, { recursive: true });
-    const sh = spawn('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], {
-      cwd: TMP,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    let out = '';
-    sh.stdout.on('data', (c) => (out += c));
-    const orphanPid = await new Promise((resolve) => sh.on('close', () => resolve(Number(out.trim()))));
-    await delay(150);
-    const orphanPidFile = path.join(pidsDir, 'backend.json');
-    fs.writeFileSync(
-      orphanPidFile,
-      `${JSON.stringify({ pid: orphanPid, pgid: sh.pid, service: 'backend', instance: 'tk', cwd: TMP })}\n`,
-    );
-    appendChildRule({ match: 'hang tight', behavior: 'hang' });
-    const wfTimeout = await manager.runWorkflow(parentId, {
-      name: 'quickkill2',
-      nodes: [
-        { id: 'a', prompt: 'hang tight with orphan', model: 'stub/stub-pro', thinking: 'off', timeout: 0.3 },
-      ],
-    });
-    report(
-      'a timed-out child fails with the bare timeout error (no service sweep — orphan cleanup is doctor/daemon territory)',
-      !wfTimeout.ok && wfTimeout.error.includes('timed out') && !wfTimeout.error.includes('teardown'),
-      wfTimeout.error,
-    );
-    report(
-      'a legacy-shape pidfile under the run cwd is left untouched by the timeout path',
-      fs.existsSync(orphanPidFile),
-      orphanPidFile,
-    );
-    try {
-      process.kill(orphanPid, 'SIGKILL');
-    } catch {}
-  }
-
   console.log('abort signal wiring');
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
   {
@@ -2840,33 +2744,110 @@ async function managerTests() {
     JSON.stringify([fanSpared.ok, fanSpared.error, fanSpared.nodes]),
   );
 
-  {
-    process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS = '250';
-    const fresh = await import(`${pathToFileURL(path.join(NEST, 'subagents.mjs')).href}?cap-test`);
-    report(
-      'env cap parsed at module scope (null when unset, ms when set)',
-      fresh.CHILD_TIMEOUT_MS === 250 && fresh.CHILD_WRITE_TIMEOUT_MS === null,
-      JSON.stringify([fresh.CHILD_TIMEOUT_MS, fresh.CHILD_WRITE_TIMEOUT_MS]),
-    );
-    const cappedManager = fresh.createSubagentManager({
-      sessionsRoot: SESSIONS_ROOT,
-      getSession: (id) => (id === parentId ? parentSession : null),
-      limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
-    });
-    const capStart = Date.now();
-    const cappedWf = await cappedManager.runWorkflow(parentId, {
-      name: 'envcap',
-      nodes: [{ id: 'a', prompt: 'hang tight under env cap', model: 'stub/stub-pro', thinking: 'off' }],
-    });
-    const capMs = Date.now() - capStart;
-    report(
-      'env cap bounds a run without explicit timeout',
-      !cappedWf.ok && cappedWf.error.startsWith('a: envcap:a: timed out') && capMs < 2000,
-      `${cappedWf.error} (${capMs}ms)`,
-    );
-    delete process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS;
-  }
   manager.gc({ session: parentId });
+
+  console.log('flat storage (work.<node>.<run> files under one parent folder, legacy dirs stay listable)');
+  const flatParentFile = path.join(SESSIONS_ROOT, '--tmp--', 'parent-flat.jsonl');
+  fs.mkdirSync(path.dirname(flatParentFile), { recursive: true });
+  fs.writeFileSync(
+    flatParentFile,
+    `${JSON.stringify({ type: 'session', id: 'flatparent-header', timestamp: new Date().toISOString(), cwd: TMP })}\n`,
+  );
+  const flatManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === flatParentFile ? parentSession : null),
+    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
+  });
+  appendChildRule({ match: 'flat storage probe', behavior: 'reply', reply: 'flat done' });
+  const flatWf = await flatManager.runWorkflow(flatParentFile, {
+    name: 'flatwf',
+    nodes: [{ id: 'a', prompt: 'flat storage probe', model: 'stub/stub-pro', thinking: 'off' }],
+  });
+  const flatDir = path.join(SESSIONS_ROOT, '_subagents', 'flatparent-header');
+  const flatEntries = fs.readdirSync(flatDir, { withFileTypes: true });
+  const flatNames = flatEntries.map((e) => e.name).sort();
+  const flatStem = flatNames.find((n) => n.endsWith('.result.json'))?.slice(0, -'.result.json'.length) ?? '';
+  report(
+    'a run from a header-id parent writes work.<node>.<run>.jsonl + .result.json + .report.txt flat under _subagents/<parentSessionId> (no per-run directory)',
+    flatWf.ok &&
+      fs.existsSync(flatDir) &&
+      flatEntries.every((e) => e.isFile()) &&
+      flatStem.startsWith('work.a.') &&
+      flatNames.join(',') ===
+        [`${flatStem}.jsonl`, `${flatStem}.report.txt`, `${flatStem}.result.json`].join(','),
+    flatNames.join(','),
+  );
+  fs.mkdirSync(path.join(flatDir, 'legacy-child'), { recursive: true });
+  fs.writeFileSync(path.join(flatDir, 'legacy-child', 'transcript.jsonl'), '{}\n');
+  fs.writeFileSync(
+    path.join(flatDir, 'legacy-child', 'result.json'),
+    `${JSON.stringify({
+      id: 'legacy-child',
+      status: 'completed',
+      label: 'legacy-run',
+      role: 'legacy-role',
+      result: 'legacy result',
+      prompt: 'p',
+      startedAt: 1,
+      finishedAt: 2,
+    })}\n`,
+  );
+  const compFile = path.join(flatDir, 'comp.demo.jsonl');
+  fs.writeFileSync(compFile, '{}\n');
+  const flatRows = flatManager.list({ session: flatParentFile });
+  const rowOf = (id) => flatRows.find((r) => r.id === id);
+  report(
+    'list({ session }) matches the header-id folder and shows the flat run and the legacy directory run',
+    rowOf(flatStem)?.kind === 'subagent' &&
+      rowOf(flatStem)?.status === 'completed' &&
+      rowOf('legacy-child')?.label === 'legacy-run' &&
+      rowOf('legacy-child')?.status === 'completed' &&
+      rowOf('legacy-child')?.role === 'legacy-role',
+    JSON.stringify(flatRows.map((r) => [r.id, r.kind, r.status])),
+  );
+  report(
+    'a comp.<name>.jsonl file lists as an idle companion row sized to the file',
+    rowOf('comp.demo')?.kind === 'companion' &&
+      rowOf('comp.demo')?.label === 'demo' &&
+      rowOf('comp.demo')?.status === 'idle' &&
+      rowOf('comp.demo')?.role === null &&
+      rowOf('comp.demo')?.bytes === fs.statSync(compFile).size,
+    JSON.stringify(rowOf('comp.demo')),
+  );
+  const dryFlat = flatManager.gc({ session: flatParentFile, dryRun: true });
+  report(
+    'gc dry-run counts the flat run, the legacy dir and the companion',
+    dryFlat.ok && dryFlat.removed.length === 3,
+    JSON.stringify(dryFlat.removed.map((r) => r.id)),
+  );
+  fs.writeFileSync(path.join(flatDir, 'untracked.txt'), 'keep');
+  flatManager.gc({ session: flatParentFile });
+  report(
+    'gc removes the flat run three files + the legacy dir + the companion file and keeps the folder while a foreign file remains',
+    fs.existsSync(flatDir) &&
+      fs.existsSync(path.join(flatDir, 'untracked.txt')) &&
+      !fs.existsSync(path.join(flatDir, `${flatStem}.jsonl`)) &&
+      !fs.existsSync(path.join(flatDir, `${flatStem}.result.json`)) &&
+      !fs.existsSync(path.join(flatDir, `${flatStem}.report.txt`)) &&
+      !fs.existsSync(compFile) &&
+      !fs.existsSync(path.join(flatDir, 'legacy-child')),
+    JSON.stringify(fs.existsSync(flatDir) ? fs.readdirSync(flatDir) : null),
+  );
+  fs.rmSync(path.join(flatDir, 'untracked.txt'));
+  fs.writeFileSync(
+    path.join(flatDir, 'work.b.sweep.result.json'),
+    `${JSON.stringify({ id: 'work.b.sweep', status: 'running', label: 'sweep-run', prompt: 'p' })}\n`,
+  );
+  const swept = flatManager.sweepInterrupted();
+  const sweepMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'work.b.sweep.result.json'), 'utf8'));
+  report(
+    'sweepInterrupted flips a flat running result to interrupted',
+    swept >= 1 && sweepMeta.status === 'interrupted',
+    JSON.stringify([swept, sweepMeta.status]),
+  );
+  flatManager.gc({ session: flatParentFile });
+  report('flat storage fixtures cleaned up (empty parent folder pruned)', !fs.existsSync(flatDir));
+  fs.rmSync(flatParentFile);
 
   console.log('report files (workflow reports on disk)');
   const { createForumStore } = await import(pathToFileURL(path.join(NEST, 'forum-store.mjs')).href);
@@ -3154,7 +3135,7 @@ async function managerTests() {
       renderText.split('\n').slice(0, 8).join(' | '),
     );
     let threadErr = '';
-    const preThreadChildren = subagentDirs('parent-1').length;
+    const preThreadChildren = subagentRunIds('parent-1').length;
     try {
       await reportManager.runWorkflow(parentId, {
         name: 'ghostthread',
@@ -3168,7 +3149,7 @@ async function managerTests() {
     report(
       'spec.thread is rejected before spawn with the no-longer-supported error',
       threadErr.includes('spec.thread is no longer supported') &&
-        subagentDirs('parent-1').length === preThreadChildren,
+        subagentRunIds('parent-1').length === preThreadChildren,
       threadErr,
     );
     const renderedFan = await wfTool.execute('wf-render-2', {
@@ -3320,6 +3301,33 @@ async function managerTests() {
       'meta.db mirrors the topic tags',
       dbTags(boardId).join(',') === 'probe,tool:workflow',
       dbTags(boardId).join(','),
+    );
+    const headerSessionFile = path.join(SESSIONS_ROOT, '--tmp--', 'header-id-session.jsonl');
+    fs.mkdirSync(path.dirname(headerSessionFile), { recursive: true });
+    fs.writeFileSync(
+      headerSessionFile,
+      `${JSON.stringify({ type: 'session', id: 'header-id-1', timestamp: new Date().toISOString(), cwd: TMP })}\n`,
+    );
+    const headerWrite = reportManager.toolsFor(headerSessionFile).find((t) => t.name === 'forum-write');
+    const headerPosted = await headerWrite.execute('hdr-1', {
+      command: 'post',
+      title: 'header id probe',
+      body: 'b',
+      tags: ['probe'],
+    });
+    const headerTopicId = Number(
+      String(headerPosted?.content?.[0]?.text ?? '').match(/posted #(\d+)/)?.[1] ?? 0,
+    );
+    const headerTopicFile =
+      headerTopicId > 0 ? path.join(forumDir, 'topics', `${headerTopicId}-header-id-probe.jsonl`) : '';
+    const headerRoot =
+      headerTopicFile && fs.existsSync(headerTopicFile)
+        ? JSON.parse(fs.readFileSync(headerTopicFile, 'utf8').split('\n')[0])
+        : null;
+    report(
+      'forum-write author resolves the parent session header id (main:<header id>)',
+      headerRoot?.author === 'main:header-id-1' && headerRoot?.author_info?.role === 'main',
+      JSON.stringify([headerRoot?.author, headerRoot?.author_info]),
     );
     const replied = await plainWrite.execute('rp-1', {
       command: 'reply',
@@ -3817,6 +3825,17 @@ async function httpTests() {
       path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'result.json'),
       `${JSON.stringify({ id: 'child-1', status: 'completed', label: 'hidden-run', result: 'secret', prompt: 'p', startedAt: Date.now(), finishedAt: Date.now() })}\n`,
     );
+    fs.mkdirSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent'), { recursive: true });
+    fs.writeFileSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl'), '{}\n');
+    fs.writeFileSync(
+      path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.result.json'),
+      `${JSON.stringify({ id: 'work.a.r1', status: 'completed', label: 'flat-run', result: 'flat result', prompt: 'p', startedAt: Date.now(), finishedAt: Date.now() })}\n`,
+    );
+    fs.writeFileSync(
+      path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.report.txt'),
+      'flat report\n',
+    );
+    fs.writeFileSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'comp.demo.jsonl'), '{}\n');
 
     const sessions = await getJson(port, '/api/sessions');
     const files = (sessions?.sessions ?? []).map((s) => s.file ?? '');
@@ -3827,10 +3846,17 @@ async function httpTests() {
     );
 
     const runs = await getJson(port, '/api/subagents');
+    const runLabels = (runs?.runs ?? []).map((r) => r.label).sort();
     report(
-      'GET /api/subagents lists disk runs',
-      runs?.runs?.length === 1 && runs.runs[0].label === 'hidden-run',
-      JSON.stringify(runs?.runs?.map((r) => r.label)),
+      'GET /api/subagents lists legacy directory runs and flat work/comp rows',
+      runLabels.join(',') === 'demo,flat-run,hidden-run' &&
+        (runs?.runs ?? []).some(
+          (r) => r.id === 'work.a.r1' && r.kind === 'subagent' && r.status === 'completed',
+        ) &&
+        (runs?.runs ?? []).some(
+          (r) => r.id === 'comp.demo' && r.kind === 'companion' && r.status === 'idle' && r.role === null,
+        ),
+      JSON.stringify(runs?.runs?.map((r) => [r.id, r.kind, r.label, r.status])),
     );
 
     const filtered = await getJson(port, '/api/subagents?session=--tmp--%2Fnone.jsonl');
@@ -3841,20 +3867,22 @@ async function httpTests() {
 
     const dry = await postJson(port, '/api/subagents/gc', { all: true, dryRun: true });
     report(
-      'gc dry-run via http',
-      dry.status === 200 && dry.json.removed.length === 1,
-      JSON.stringify(dry.json?.removed),
+      'gc dry-run via http counts legacy + flat + companion rows',
+      dry.status === 200 && dry.json.removed.length === 3,
+      JSON.stringify(dry.json?.removed?.map((r) => r.id)),
     );
     report(
       'dry run did not delete',
-      fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'result.json')),
+      fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'result.json')) &&
+        fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.result.json')),
     );
 
     const wiped = await postJson(port, '/api/subagents/gc', { all: true });
-    report('gc via http deletes', wiped.status === 200 && wiped.json.removed.length === 1);
+    report('gc via http deletes', wiped.status === 200 && wiped.json.removed.length === 3);
     report(
-      'subagents dir empty after gc',
-      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1')),
+      'subagents dir empty after gc (legacy dirs and flat files removed, folders pruned)',
+      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden')) &&
+        !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent')),
     );
     const created = await postJson(port, '/api/jobs', {
       name: 'probe-job',

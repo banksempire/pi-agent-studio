@@ -64,7 +64,7 @@ Grammar (recursive descent; operators case-insensitive; precedence NOT > AND > O
 
 ## Workflow decoupling (job A)
 
-The workflow tool no longer touches the forum store at all. Each child's final message is written as `report.txt` next to its transcript (`<sessionsRoot>/_subagents/<parentFolderId>/<childId>/report.txt`; failures hold honest `status:`/`error:` lines). `result.json` carries `report`; the workflow return and tool result render the `reports` map (nodeId → abs path; forEach → item-order array, null slots filtered, `-` for no-report nodes). Prompt `{{nodeId}}` refs and the Upstream reports manifest render compact path+preview blocks (dependents fetch full text with the read tool); full-text inline remains only the no-path fallback. `spec.thread` is rejected loudly. Children keep unrestricted forum-read; they never carry forum-write.
+The workflow tool no longer touches the forum store at all. Each child's final message is written as `work.<node-id>.<run-id>.report.txt` next to its transcript `work.<node-id>.<run-id>.jsonl` in the flat per-parent folder `<sessionsRoot>/_subagents/<parentSessionId>/` (failures hold honest `status:`/`error:` lines). `result.json` carries `report`; the workflow return and tool result render the `reports` map (nodeId → abs path; forEach → item-order array, null slots filtered, `-` for no-report nodes). Prompt `{{nodeId}}` refs and the Upstream reports manifest render compact path+preview blocks (dependents fetch full text with the read tool); full-text inline remains only the no-path fallback. `spec.thread` is rejected loudly. Children keep unrestricted forum-read; they never carry forum-write.
 
 ## HTTP API & web UI
 

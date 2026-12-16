@@ -51,7 +51,7 @@ async function ls(out, port, flags) {
     return;
   }
   const rows = runs.map((run) => [
-    run.parent.split('/').pop()?.replace('.jsonl', '').slice(0, 18),
+    String(run.parent ?? '').slice(0, 18),
     run.label,
     run.status,
     fmtTs(run.startedAt),

@@ -14,12 +14,6 @@ const FAILURE_MODES = ['isolate', 'abort-all'];
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const REF_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
-export function normalizeTimeoutSec(value) {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
-  return NaN;
-}
-
 function roleEntryProblem(entry) {
   if (typeof entry !== 'object' || entry === null || Array.isArray(entry))
     return 'entry must be a JSON object';
@@ -218,11 +212,10 @@ export function validateSpec(spec, roleRegistry = new Map()) {
         error: `node '${raw.id}': must set a model (plus thinking), a tier, or a registered role - the session model is no longer an implicit fallback (set node model/tier, or spec.model+spec.thinking / spec.tier as workflow defaults)`,
       };
     }
-    const timeout = normalizeTimeoutSec(raw.timeout);
-    if (Number.isNaN(timeout)) {
+    if (raw.timeout !== undefined) {
       return {
         ok: false,
-        error: `node '${raw.id}': timeout must be a positive number of seconds`,
+        error: `node '${raw.id}': timeout is no longer part of the contract - no PAS-level timeouts; Stop is the interrupt`,
       };
     }
     if (raw.onFailure !== undefined && raw.onFailure !== 'fail' && raw.onFailure !== 'continue') {
@@ -261,7 +254,6 @@ export function validateSpec(spec, roleRegistry = new Map()) {
       role,
       roleContract,
       roleTier,
-      timeout,
     });
   }
   for (const [id, { needs, forEach }] of byId) {
@@ -309,7 +301,7 @@ export function validateSpec(spec, roleRegistry = new Map()) {
       thinking: spec.thinking ?? null,
       failure: spec.failure ?? 'isolate',
       nodes: [...byId.values()].map(
-        ({ raw, needs, forEach, model, thinking, tier, role, roleContract, roleTier, timeout }) => ({
+        ({ raw, needs, forEach, model, thinking, tier, role, roleContract, roleTier }) => ({
           id: raw.id,
           prompt: raw.prompt,
           needs,
@@ -321,7 +313,6 @@ export function validateSpec(spec, roleRegistry = new Map()) {
           roleContract,
           roleTier,
           thinking,
-          timeout: timeout ?? null,
           mode: raw.mode ?? 'read',
           branch: raw.branch ?? null,
           onFailure: raw.onFailure ?? 'fail',

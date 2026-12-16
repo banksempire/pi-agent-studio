@@ -1,8 +1,9 @@
-import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
+import { open, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { layoutPaths } from './layout.mjs';
-import { sdk, typebox } from './sdk-bridge.mjs';
-import { showPaged } from './subagents.mjs';
+import { showPaged } from './paging.mjs';
+import { sdk, textOf, typebox } from './sdk-bridge.mjs';
 
 const MAX_LINES = 2000;
 const MAX_BYTES = 50 * 1024;
@@ -24,8 +25,9 @@ function malformed(url, why) {
 export function parseUrl(url) {
   const raw = String(url ?? '');
   const colon = raw.indexOf(':');
-  const scheme = colon === -1 ? raw : raw.slice(0, colon);
-  if (!SCHEMES.includes(scheme)) malformed(raw, `unknown scheme '${scheme}' (expected file, forum, session)`);
+  const given = colon === -1 ? raw : raw.slice(0, colon);
+  const scheme = given.toLowerCase();
+  if (!SCHEMES.includes(scheme)) malformed(raw, `unknown scheme '${given}' (expected file, forum, session)`);
   const rest = colon === -1 ? '' : raw.slice(colon + 1);
   if (!rest.startsWith('//')) malformed(raw, `expected ${scheme}://...`);
   let body = rest.slice(2);
@@ -38,6 +40,7 @@ export function parseUrl(url) {
   if (fragment === '') fragment = null;
   if (scheme === 'file') return parseFileUrl(raw, body, fragment);
   if (scheme === 'forum') {
+    if (fragment !== null) malformed(raw, 'forum URLs take no #fragment');
     const m = FORUM_SHAPE.exec(body);
     if (!m) malformed(raw, 'expected forum://post/<id> or forum://topic/<id>');
     return { scheme: 'forum', kind: m[1], id: m[2], fragment };
@@ -77,13 +80,36 @@ export function githubSlug(text) {
 function headingsOf(lines) {
   const counts = new Map();
   const out = [];
+  let fence = null;
   for (let i = 0; i < lines.length; i++) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(lines[i]);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (fence === null) fence = marker;
+      else if (fence === marker) fence = null;
+      continue;
+    }
+    if (fence !== null) continue;
     const m = ATX_HEADING.exec(lines[i]);
     if (!m) continue;
     const base = githubSlug(m[2]);
-    const seen = counts.get(base) ?? 0;
-    counts.set(base, seen + 1);
-    out.push({ line: i, level: m[1].length, title: m[2], slug: seen === 0 ? base : `${base}-${seen}` });
+    const n = counts.get(base) ?? 0;
+    counts.set(base, n + 1);
+    let slug = base;
+    if (n > 0) {
+      let c = 1;
+      while (true) {
+        const candidate = `${base}-${c}`;
+        const seen = counts.get(candidate) ?? 0;
+        counts.set(candidate, seen + 1);
+        if (seen === 0) {
+          slug = candidate;
+          break;
+        }
+        c += 1;
+      }
+    }
+    out.push({ line: i, level: m[1].length, title: m[2], slug });
   }
   return out;
 }
@@ -97,23 +123,23 @@ export function markdownSection(lines, slug) {
   return { start: heading.line, end: next ? next.line : lines.length, title: heading.title };
 }
 
-export function resolveSessionFile(sessionsRoot, id) {
+export async function resolveSessionFile(sessionsRoot, id) {
   const files = [];
-  const walk = (dir, depth) => {
+  const walk = async (dir, depth) => {
     if (depth > WALK_MAX_DEPTH) return;
     let items;
     try {
-      items = readdirSync(dir, { withFileTypes: true });
+      items = await readdir(dir, { withFileTypes: true });
     } catch {
       return;
     }
     for (const item of items) {
       const full = path.join(dir, item.name);
-      if (item.isDirectory()) walk(full, depth + 1);
+      if (item.isDirectory()) await walk(full, depth + 1);
       else if (item.isFile() && item.name.endsWith('.jsonl')) files.push(full);
     }
   };
-  walk(sessionsRoot, 0);
+  await walk(sessionsRoot, 0);
   for (const file of files) {
     const name = path.basename(file);
     if (name === `${id}.jsonl` || name.endsWith(`_${id}.jsonl`)) return file;
@@ -121,13 +147,13 @@ export function resolveSessionFile(sessionsRoot, id) {
   for (const file of files) {
     let text;
     try {
-      const fd = openSync(file, 'r');
+      const handle = await open(file, 'r');
       try {
         const buf = Buffer.alloc(SESSION_HEADER_BYTES);
-        const read = readSync(fd, buf, 0, SESSION_HEADER_BYTES, 0);
-        text = buf.subarray(0, read).toString('utf8');
+        const { bytesRead } = await handle.read(buf, 0, SESSION_HEADER_BYTES, 0);
+        text = buf.subarray(0, bytesRead).toString('utf8');
       } finally {
-        closeSync(fd);
+        await handle.close();
       }
     } catch {
       continue;
@@ -145,15 +171,6 @@ export function resolveSessionFile(sessionsRoot, id) {
 
 function entryRole(entry) {
   return entry.type === 'message' ? (entry.message?.role ?? 'message') : entry.type;
-}
-
-function textOfContent(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .filter((b) => b.type === 'text')
-    .map((b) => b.text ?? '')
-    .join('\n');
 }
 
 function renderSessionEntry(entry) {
@@ -176,10 +193,10 @@ function renderSessionEntry(entry) {
     } else if (message.role === 'toolResult') {
       const flag = message.isError ? ' ERROR' : '';
       parts.push(
-        `[toolResult ${message.toolName ?? ''}${flag}] ${String(textOfContent(message.content)).slice(0, TOOL_RESULT_TEXT_CAP)}`,
+        `[toolResult ${message.toolName ?? ''}${flag}] ${String(textOf(message.content)).slice(0, TOOL_RESULT_TEXT_CAP)}`,
       );
     } else {
-      const text = textOfContent(message.content);
+      const text = textOf(message.content);
       if (text) parts.push(text);
     }
   } else if (type === 'compaction') {
@@ -221,18 +238,51 @@ function formatSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
 }
 
-function capSelection(text) {
-  const lines = text.split('\n');
-  if (lines.length <= MAX_LINES && Buffer.byteLength(text, 'utf8') <= MAX_BYTES) return text;
-  const kept = [];
-  let used = 0;
-  for (let i = 0; i < lines.length && i < MAX_LINES; i++) {
-    const size = Buffer.byteLength(lines[i], 'utf8') + (i > 0 ? 1 : 0);
-    if (i > 0 && used + size > MAX_BYTES) break;
-    used += size;
-    kept.push(lines[i]);
+function joinParts(parts) {
+  return parts.map((p) => [p.header, ...p.lines].join('\n')).join('\n\n');
+}
+
+function oversizedLine(n, line, abs) {
+  const size = Buffer.byteLength(line, 'utf8');
+  return `[Line ${n} is ${formatSize(size)}, exceeds ${formatSize(MAX_BYTES)} limit. Use bash: sed -n '${n}p' ${abs} | head -c ${MAX_BYTES}]`;
+}
+
+function capSelection(parts, abs) {
+  let dataCount = 0;
+  let dataBytes = 0;
+  let firstData = true;
+  for (const part of parts) {
+    for (const line of part.lines) {
+      dataCount += 1;
+      dataBytes += Buffer.byteLength(line, 'utf8') + (firstData ? 0 : 1);
+      firstData = false;
+    }
   }
-  return `${kept.join('\n')}\n\n[Selection truncated at the 2000-line / 50KB budget. Use narrower ranges.]`;
+  if (dataCount <= MAX_LINES && dataBytes <= MAX_BYTES) return joinParts(parts);
+  const head = parts[0];
+  if (Buffer.byteLength(head.lines[0], 'utf8') > MAX_BYTES) {
+    return oversizedLine(head.first, head.lines[0], abs);
+  }
+  const keptParts = [];
+  let used = 0;
+  let count = 0;
+  for (const part of parts) {
+    const kept = [];
+    let stopped = false;
+    for (const line of part.lines) {
+      const size = Buffer.byteLength(line, 'utf8') + (used > 0 ? 1 : 0);
+      if (count >= MAX_LINES || used + size > MAX_BYTES) {
+        stopped = true;
+        break;
+      }
+      kept.push(line);
+      used += size;
+      count += 1;
+    }
+    if (kept.length > 0) keptParts.push([part.header, ...kept]);
+    if (stopped) break;
+  }
+  return `${keptParts.map((p) => p.join('\n')).join('\n\n')}\n\n[Selection truncated at the 2000-line / 50KB budget. Use narrower ranges.]`;
 }
 
 function truncateJoined(selected, joined, total, display) {
@@ -249,7 +299,6 @@ function truncateJoined(selected, joined, total, display) {
     kept.push(selected[i]);
     used += size;
   }
-  if (kept.length >= MAX_LINES && used <= MAX_BYTES) byBytes = false;
   const endDisplay = display + kept.length - 1;
   const nextOffset = endDisplay + 1;
   const body = kept.join('\n');
@@ -265,9 +314,8 @@ function wholeFile(lines, offset, limit, abs) {
     throw new Error(`Offset ${offset} is beyond end of file (${total} lines total)`);
   }
   const display = startLine + 1;
-  const firstBytes = Buffer.byteLength(lines[startLine], 'utf8');
-  if (firstBytes > MAX_BYTES) {
-    return `[Line ${display} is ${formatSize(firstBytes)}, exceeds 50KB limit. Use bash: sed -n '${display}p' ${abs} | head -c ${MAX_BYTES}]`;
+  if (Buffer.byteLength(lines[startLine], 'utf8') > MAX_BYTES) {
+    return oversizedLine(display, lines[startLine], abs);
   }
   const endLine = limit === undefined ? undefined : Math.min(startLine + limit, total);
   const selected = lines.slice(startLine, endLine ?? total);
@@ -282,15 +330,15 @@ function wholeFile(lines, offset, limit, abs) {
   return joined;
 }
 
-function rangeSelection(lines, ranges) {
+function rangeSelection(lines, ranges, abs) {
   const total = lines.length;
   const parts = [];
   for (const [a, b] of ranges) {
     if (a > total) throw new Error(`line ${a} beyond end of file (${total} lines)`);
     const last = Math.min(b, total);
-    parts.push([`[lines ${a}-${last} of ${total}]`, ...lines.slice(a - 1, last)].join('\n'));
+    parts.push({ header: `[lines ${a}-${last} of ${total}]`, first: a, lines: lines.slice(a - 1, last) });
   }
-  return capSelection(parts.join('\n\n'));
+  return capSelection(parts, abs);
 }
 
 function sectionSelection(lines, fragment, abs) {
@@ -307,11 +355,14 @@ function sectionSelection(lines, fragment, abs) {
     throw new Error(`no heading '${fragment}' in ${abs} (headings: ${slugs})`);
   }
   const first = section.start + 1;
-  const text = [
-    `[section "${section.title}" lines ${first}-${section.end} of ${lines.length}]`,
-    ...lines.slice(section.start, section.end),
-  ].join('\n');
-  return capSelection(text);
+  const parts = [
+    {
+      header: `[section "${section.title}" lines ${first}-${section.end} of ${lines.length}]`,
+      first,
+      lines: lines.slice(section.start, section.end),
+    },
+  ];
+  return capSelection(parts, abs);
 }
 
 function fileTarget(parsed, cwd) {
@@ -335,9 +386,18 @@ function fileLines(abs) {
 function fileContent(parsed, offset, limit, cwd) {
   const abs = fileTarget(parsed, cwd);
   const lines = fileLines(abs);
-  if (parsed.ranges) return rangeSelection(lines, parsed.ranges);
+  if (parsed.ranges) return rangeSelection(lines, parsed.ranges, abs);
   if (parsed.fragment) return sectionSelection(lines, parsed.fragment, abs);
   return wholeFile(lines, offset, limit, abs);
+}
+
+function pagedRender(rendered, offset, limit) {
+  const total = String(rendered ?? '').split('\n').length;
+  const start = Math.trunc(Number(offset) || 0);
+  if (total > 0 && start >= total) {
+    throw new Error(`offset ${start} beyond end (${total} lines)`);
+  }
+  return showPaged(rendered, offset, limit);
 }
 
 async function forumContent(parsed, store, offset, limit) {
@@ -346,18 +406,18 @@ async function forumContent(parsed, store, offset, limit) {
     parsed.kind === 'post'
       ? await store.show({ id: Number(parsed.id), depth: 0 })
       : await store.show({ topic: parsed.id });
-  return showPaged(rendered, offset, limit);
+  return pagedRender(rendered, offset, limit);
 }
 
-function sessionContent(parsed, root, offset, limit, fragment) {
+async function sessionContent(parsed, root, offset, limit, fragment) {
   const base = root ?? layoutPaths().sessionsDir;
-  const file = resolveSessionFile(base, parsed.id);
+  const file = await resolveSessionFile(base, parsed.id);
   if (!file) throw new Error(`no session with id ${parsed.id} under ${base}`);
   const entries = sdk.parseSessionEntries(readFileSync(file, 'utf8'));
   if (fragment && !entries.some((e) => e && e.id === fragment)) {
     throw new Error(`no entry ${fragment} in session ${parsed.id}`);
   }
-  return showPaged(renderSession(entries, { entryId: fragment }), offset, limit);
+  return pagedRender(renderSession(entries, { entryId: fragment }), offset, limit);
 }
 
 export function buildUrlReadTool({ forumStore = null, sessionsRoot = null } = {}) {
@@ -401,7 +461,7 @@ export function buildUrlReadTool({ forumStore = null, sessionsRoot = null } = {}
         } else if (parsed.scheme === 'forum') {
           text = await forumContent(parsed, forumStore, params?.offset, params?.limit);
         } else {
-          text = sessionContent(parsed, sessionsRoot, params?.offset, params?.limit, parsed.fragment);
+          text = await sessionContent(parsed, sessionsRoot, params?.offset, params?.limit, parsed.fragment);
         }
         return { content: [{ type: 'text', text }] };
       } catch (e) {

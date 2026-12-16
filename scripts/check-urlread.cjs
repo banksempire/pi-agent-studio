@@ -6,10 +6,8 @@ const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const NEST = path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src');
-const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'url-read-'));
 
-process.env.PI_SDK_DIR = STUB_SDK;
 Object.assign(process.env, xdgIsolationEnv(TMP));
 process.env.FORUM_GIT = '0';
 
@@ -131,6 +129,17 @@ async function main() {
         whyOf('forum://thread/1').includes('expected forum://post/<id> or forum://topic/<id>') &&
         whyOf('session://').includes('expected session://<id>'),
     );
+    const forumFragErr = await errorOf(() => parseUrl('forum://topic/5#x'));
+    report(
+      'forum://topic/5#x is malformed - forum URLs take no #fragment',
+      (forumFragErr ?? '').startsWith('malformed URL forum://topic/5#x:') &&
+        (forumFragErr ?? '').includes('forum URLs take no #fragment'),
+      forumFragErr ?? 'no throw',
+    );
+    report(
+      'FILE://a.md parses with scheme file',
+      p('FILE://a.md')?.scheme === 'file' && p('FILE://a.md')?.locator === 'a.md',
+    );
 
     console.log('file urls');
     const bigPath = path.join(fixDir, 'big.txt');
@@ -167,8 +176,8 @@ async function main() {
       await tool.execute('u4', { url: `file://${hugePath}` }, undefined, undefined, { cwd }),
     );
     report(
-      'a 60KB single line reports the 50KB limit',
-      hugeText.includes('Line 1') && hugeText.includes('exceeds 50KB limit'),
+      'a 60KB single line reports the 50.0KB limit',
+      hugeText.includes('Line 1') && hugeText.includes('exceeds 50.0KB limit'),
       hugeText.split('\n')[0],
     );
     const tenPath = path.join(fixDir, 'ten.txt');
@@ -249,6 +258,63 @@ async function main() {
       'a #fragment on a non-markdown file is rejected',
       (txtErr ?? '').includes('only for markdown files'),
       txtErr ?? 'no throw',
+    );
+
+    const fencePath = path.join(fixDir, 'fence.md');
+    fs.writeFileSync(
+      fencePath,
+      `${['## A', 'text', '```', '# not a heading', 'text', '```', '## B'].join('\n')}\n`,
+    );
+    const fenceText = textOf(
+      await tool.execute('u17', { url: `file://${fencePath}#a` }, undefined, undefined, { cwd }),
+    );
+    const fenceErr = await errorOf(() =>
+      tool.execute('u18', { url: `file://${fencePath}#not-a-heading` }, undefined, undefined, { cwd }),
+    );
+    report(
+      'a # heading inside a ``` fence is not an anchor and does not end a section',
+      fenceText.startsWith('[section "A" lines 1-6 of 7]') &&
+        (fenceErr ?? '').includes("no heading 'not-a-heading'"),
+      JSON.stringify(fenceText),
+    );
+    const dupPath = path.join(fixDir, 'dup.md');
+    fs.writeFileSync(dupPath, '# A\n# A\n# A-1\n');
+    const dupTexts = [];
+    for (const [id, frag] of [
+      ['u19', 'a'],
+      ['u20', 'a-1'],
+      ['u21', 'a-1-1'],
+    ]) {
+      dupTexts.push(
+        textOf(await tool.execute(id, { url: `file://${dupPath}#${frag}` }, undefined, undefined, { cwd })),
+      );
+    }
+    report(
+      'the a, a-1, a-1-1 duplicate-slug case resolves three distinct headings',
+      dupTexts[0].startsWith('[section "A" lines 1-1 of 3]') &&
+        dupTexts[1].startsWith('[section "A" lines 2-2 of 3]') &&
+        dupTexts[2].startsWith('[section "A-1" lines 3-3 of 3]'),
+      JSON.stringify(dupTexts),
+    );
+    const r2000Path = path.join(fixDir, 'r2000.txt');
+    fs.writeFileSync(r2000Path, `${Array.from({ length: 2000 }, (_, i) => `row-${i + 1}`).join('\n')}\n`);
+    const full2000Text = textOf(
+      await tool.execute('u22', { url: `file://${r2000Path}:1-2000` }, undefined, undefined, { cwd }),
+    );
+    report(
+      ':1-2000 on a 2000-line file returns exactly 2000 data lines with no truncation footer',
+      full2000Text.startsWith('[lines 1-2000 of 2000]') &&
+        full2000Text.split('\n').length === 2001 &&
+        !full2000Text.includes('truncated'),
+      `${full2000Text.split('\n').length} lines`,
+    );
+    const hugeRangeText = textOf(
+      await tool.execute('u23', { url: `file://${hugePath}:1-1` }, undefined, undefined, { cwd }),
+    );
+    report(
+      'a 60KB single line addressed with :1-1 returns the exceeds 50.0KB limit sed hint',
+      hugeRangeText.includes('exceeds 50.0KB limit') && hugeRangeText.includes(`sed -n '1p' ${hugePath}`),
+      hugeRangeText,
     );
 
     fs.writeFileSync(path.join(cwd, 'relative.txt'), 'alpha\nbeta\n');
@@ -336,6 +402,14 @@ async function main() {
       pagedTopic.startsWith('lines 2-'),
       pagedTopic.split('\n')[0],
     );
+    const forumOffsetErr = await errorOf(() =>
+      storeTool.execute('f6', { url: `forum://topic/${topic.id}`, offset: 999 }),
+    );
+    report(
+      'forum topic offset 999 throws beyond end',
+      (forumOffsetErr ?? '').includes('offset 999 beyond end ('),
+      forumOffsetErr ?? 'no throw',
+    );
 
     console.log('session urls');
     const sid = '01a27ccd-6428-774c-b1c8-c12fcb4f85e6';
@@ -406,6 +480,12 @@ async function main() {
       'session paging honors limit with the lines header',
       limitSessText.startsWith('lines 1-3 of'),
       limitSessText.split('\n')[0],
+    );
+    const upperSessText = textOf(await storeTool.execute('s7', { url: `Session://${sid}` }));
+    report(
+      'Session:// parses like the lowercase form and resolves the fixture header id',
+      upperSessText === sessText,
+      upperSessText.split('\n')[0],
     );
 
     console.log('child tools');

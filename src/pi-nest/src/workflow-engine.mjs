@@ -1,7 +1,3 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import path from 'node:path';
-import { productSkillsDir } from './skills-injection.mjs';
-
 export const MAX_SPEC_BYTES = 64 * 1024;
 export const RESERVED_ROLE = 'custom';
 export const MAX_NODES = 32;
@@ -20,80 +16,7 @@ export function normalizeTimeoutSec(value) {
   return NaN;
 }
 
-function roleEntryProblem(entry) {
-  if (typeof entry !== 'object' || entry === null || Array.isArray(entry))
-    return 'entry must be a JSON object';
-  if (!TIERS.includes(entry.tier)) return `tier must be one of ${TIERS.join('|')}`;
-  if (typeof entry.contract !== 'string' || !entry.contract.trim())
-    return 'contract must be a non-empty string';
-  return null;
-}
-
-function readRoleFile(file, registry) {
-  if (!existsSync(file)) return;
-  let parsed = null;
-  try {
-    parsed = JSON.parse(readFileSync(file, 'utf8'));
-  } catch (e) {
-    console.error(`[workflow-roles] skipping ${file}: malformed JSON (${String(e?.message ?? e)})`);
-    return;
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    console.error(`[workflow-roles] skipping ${file}: must be a JSON object with a "roles" map`);
-    return;
-  }
-  const entries = parsed.roles;
-  if (typeof entries !== 'object' || entries === null || Array.isArray(entries)) {
-    console.error(`[workflow-roles] skipping ${file}: "roles" must be a JSON object`);
-    return;
-  }
-  const skill = path.basename(path.dirname(file));
-  for (const [key, entry] of Object.entries(entries)) {
-    const name = `${skill}-${key}`;
-    if (registry.has(name)) {
-      console.error(`[workflow-roles] duplicate role '${name}' in ${file} ignored (first scan wins)`);
-      continue;
-    }
-    const problem = roleEntryProblem(entry);
-    if (problem) {
-      console.error(`[workflow-roles] skipping role '${name}' in ${file}: ${problem}`);
-      continue;
-    }
-    registry.set(name, { skill, key, tier: entry.tier, contract: entry.contract });
-  }
-}
-
-export function loadRoleRegistry({ cwd, agentDir } = {}) {
-  const registry = new Map();
-  const walk = [];
-  let dir = path.resolve(typeof cwd === 'string' && cwd ? cwd : process.cwd());
-  walk.push(dir);
-  while (path.dirname(dir) !== dir) {
-    dir = path.dirname(dir);
-    walk.push(dir);
-  }
-  const skillsDirs = [];
-  if (typeof agentDir === 'string' && agentDir) skillsDirs.push(path.join(agentDir, 'skills'));
-  for (const base of walk) {
-    skillsDirs.push(path.join(base, '.pi', 'skills'), path.join(base, '.agents', 'skills'));
-  }
-  skillsDirs.push(productSkillsDir());
-  for (const skillsDir of skillsDirs) {
-    let names = [];
-    try {
-      names = readdirSync(skillsDir, { withFileTypes: true })
-        .filter((e) => e.isDirectory())
-        .map((e) => e.name)
-        .sort();
-    } catch {
-      continue;
-    }
-    for (const name of names) readRoleFile(path.join(skillsDir, name, 'roles.json'), registry);
-  }
-  return registry;
-}
-
-export function validateSpec(spec, roleRegistry = new Map()) {
+export function validateSpec(spec, teamRoles = new Map()) {
   if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) {
     return { ok: false, error: 'spec must be a JSON object' };
   }
@@ -191,24 +114,28 @@ export function validateSpec(spec, roleRegistry = new Map()) {
     if (roleRaw !== undefined && roleRaw !== null && typeof roleRaw !== 'string') {
       return {
         ok: false,
-        error: `node '${raw.id}': role must be a string (a registered '<skill>-<key>' name or '${RESERVED_ROLE}')`,
+        error: `node '${raw.id}': role must be a string (a team role name or '${RESERVED_ROLE}')`,
       };
     }
     const role = typeof roleRaw === 'string' && roleRaw.trim() ? roleRaw.trim() : null;
     let roleContract = null;
     let roleTier = null;
+    let roleMode = null;
+    let roleTools = [];
     if (role !== null && role !== RESERVED_ROLE) {
-      const entry = roleRegistry.get(role);
+      const entry = teamRoles.get(role);
       if (!entry) {
-        const names = [...roleRegistry.keys()].sort();
+        const names = [...teamRoles.keys()].sort();
         const namesLabel = names.length > 0 ? names.join(', ') : 'none';
         return {
           ok: false,
-          error: `node '${raw.id}': unknown role '${role}' (registered roles: ${namesLabel}; '${RESERVED_ROLE}' runs with no contract)`,
+          error: `node '${raw.id}': unknown role '${role}' (team roles: ${namesLabel}; '${RESERVED_ROLE}' runs with no contract)`,
         };
       }
-      roleContract = entry.contract;
+      roleContract = entry.prompt;
       roleTier = entry.tier;
+      roleMode = entry.mode ?? null;
+      roleTools = entry.tools ?? [];
     }
     const effectiveModel = model ?? specModel;
     const effectiveTier = raw.tier ?? spec.tier ?? roleTier;
@@ -261,6 +188,8 @@ export function validateSpec(spec, roleRegistry = new Map()) {
       role,
       roleContract,
       roleTier,
+      roleMode,
+      roleTools,
       timeout,
     });
   }
@@ -309,7 +238,20 @@ export function validateSpec(spec, roleRegistry = new Map()) {
       thinking: spec.thinking ?? null,
       failure: spec.failure ?? 'isolate',
       nodes: [...byId.values()].map(
-        ({ raw, needs, forEach, model, thinking, tier, role, roleContract, roleTier, timeout }) => ({
+        ({
+          raw,
+          needs,
+          forEach,
+          model,
+          thinking,
+          tier,
+          role,
+          roleContract,
+          roleTier,
+          roleMode,
+          roleTools,
+          timeout,
+        }) => ({
           id: raw.id,
           prompt: raw.prompt,
           needs,
@@ -320,6 +262,8 @@ export function validateSpec(spec, roleRegistry = new Map()) {
           role,
           roleContract,
           roleTier,
+          roleMode,
+          roleTools,
           thinking,
           timeout: timeout ?? null,
           mode: raw.mode ?? 'read',

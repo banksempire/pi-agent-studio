@@ -53,6 +53,7 @@
     "check:subagents": "node scripts/check-subagents.cjs",
     "check:sync": "node scripts/check-session-sync.cjs",
     "check:tabresources": "node scripts/check-tab-resources.cjs",
+    "check:team": "node scripts/check-team.cjs",
     "check:toolusage": "node scripts/check-toolusage.cjs",
     "check:transcript": "node scripts/check-transcript.cjs",
     "check:transcript-race": "node scripts/check-transcript-race.cjs",

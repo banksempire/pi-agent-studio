@@ -592,116 +592,53 @@ async function engineTests() {
     vSpecModelNodeModelNoThink.error,
   );
 
-  console.log('role registry (discovery, strict validation)');
-  const rolesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'roles-'));
-  const w = (rel, body) => {
-    fs.mkdirSync(path.dirname(path.join(rolesRoot, rel)), { recursive: true });
-    fs.writeFileSync(path.join(rolesRoot, rel), body);
+  console.log('team (seed from package default, strict validation, validateSpec roles)');
+  const { loadTeam } = await import(pathToFileURL(path.join(NEST, 'team.mjs')).href);
+  const team = loadTeam();
+  report(
+    'loadTeam seeds team.json byte-identical to the package default',
+    fs.readFileSync(team.path).equals(fs.readFileSync(team.defaultPath)),
+    team.path,
+  );
+  const expectedTiers = {
+    'debug-explorer': 'mid',
+    'debug-fixer': 'mid',
+    'debug-runner': 'mid',
+    'debug-verifier': 'high',
+    'pdca-checker': 'high',
+    'pdca-coder': 'mid',
+    'pdca-ep-reviewer': 'high',
+    'pdca-explorer': 'mid',
   };
-  w(
-    'agent/skills/beta/roles.json',
-    JSON.stringify({
-      roles: {
-        r1: { tier: 'mid', contract: 'BETA-CONTRACT' },
-        bad: { tier: 'huge', contract: 'BETA-CONTRACT' },
-        empty: { tier: 'low', contract: '   ' },
-        shaped: { tier: 'low' },
-      },
-    }),
-  );
-  w(
-    'ws/deep/.pi/skills/alpha/roles.json',
-    JSON.stringify({ roles: { r1: { tier: 'high', contract: 'ALPHA-CONTRACT' } } }),
-  );
-  w(
-    'ws/deep/.pi/skills/twin/roles.json',
-    JSON.stringify({ roles: { r1: { tier: 'high', contract: 'TWIN-DEEP-CONTRACT' } } }),
-  );
-  w(
-    'ws/.pi/skills/twin/roles.json',
-    JSON.stringify({ roles: { r1: { tier: 'low', contract: 'TWIN-UP-CONTRACT' } } }),
-  );
-  w('ws/.pi/skills/broken/roles.json', '{not json');
-  w(
-    'ws/.agents/skills/delta/roles.json',
-    JSON.stringify({ roles: { probe: { tier: 'low', contract: 'DELTA-CONTRACT' } } }),
-  );
-  fs.mkdirSync(path.join(rolesRoot, 'ws', '.pi', 'skills', 'noroles'), { recursive: true });
-  const origConsoleError = console.error;
-  let roleWarnings = 0;
-  console.error = () => {
-    roleWarnings += 1;
-  };
-  let reg;
-  try {
-    reg = engine.loadRoleRegistry({
-      cwd: path.join(rolesRoot, 'ws', 'deep'),
-      agentDir: path.join(rolesRoot, 'agent'),
-    });
-  } finally {
-    console.error = origConsoleError;
-  }
   report(
-    'loadRoleRegistry discovers agentDir + cwd + ancestor .pi/.agents skills, names namespaced skill-key',
-    JSON.stringify([...reg.keys()].sort()) ===
-      JSON.stringify([
-        'alpha-r1',
-        'beta-r1',
-        'debug-explorer',
-        'debug-fixer',
-        'debug-runner',
-        'debug-verifier',
-        'delta-probe',
-        'pdca-checker',
-        'pdca-coder',
-        'pdca-ep-reviewer',
-        'pdca-explorer',
-        'twin-r1',
-      ]),
-    JSON.stringify([...reg.keys()].sort()),
+    'seeded team carries the eight product roles with their tiers and non-empty prompts',
+    JSON.stringify([...team.roles.keys()].sort()) === JSON.stringify(Object.keys(expectedTiers)) &&
+      Object.entries(expectedTiers).every(
+        ([k, t]) =>
+          team.roles.get(k)?.tier === t &&
+          team.roles.get(k)?.prompt?.length > 0 &&
+          team.roles.get(k)?.description?.length > 0,
+      ),
+    JSON.stringify([...team.roles.keys()].sort()),
   );
   report(
-    'product package skills register their roles (pdca-*/debug-*) with contracts and tiers',
-    [
-      'debug-explorer',
-      'debug-fixer',
-      'debug-runner',
-      'debug-verifier',
-      'pdca-checker',
-      'pdca-coder',
-      'pdca-ep-reviewer',
-      'pdca-explorer',
-    ].every((k) => reg.get(k)?.contract?.length > 0 && ['high', 'mid', 'low'].includes(reg.get(k)?.tier)) &&
-      reg.get('pdca-checker')?.tier === 'high' &&
-      reg.get('pdca-ep-reviewer')?.tier === 'high' &&
-      reg.get('debug-verifier')?.tier === 'high',
-    JSON.stringify(reg.get('pdca-checker')),
+    'team roles default to read mode and empty tools',
+    [...team.roles.values()].every(
+      (r) => r.mode === 'read' && Array.isArray(r.tools) && r.tools.length === 0,
+    ),
+  );
+  const vRoleOnly = engine.validateSpec(
+    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }] },
+    team.roles,
   );
   report(
-    'agentDir skills are scanned before the cwd walk-up',
-    reg.get('beta-r1')?.contract === 'BETA-CONTRACT',
-  );
-  report(
-    'nearest twin wins over the ancestor twin (first scan wins)',
-    reg.get('twin-r1')?.contract === 'TWIN-DEEP-CONTRACT' && reg.get('twin-r1')?.tier === 'high',
-    JSON.stringify(reg.get('twin-r1')),
-  );
-  report(
-    'malformed files/entries warn on stderr and skip; a skill dir without roles.json is silently ignored',
-    roleWarnings === 5 &&
-      reg.get('beta-bad') === undefined &&
-      reg.get('beta-empty') === undefined &&
-      reg.get('beta-shaped') === undefined &&
-      ![...reg.keys()].some((k) => k.startsWith('broken-')),
-    String(roleWarnings),
-  );
-  const vRoleOnly = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', role: 'alpha-r1' }] }, reg);
-  report(
-    'registered role satisfies resolution and normalizes contract + roleTier',
+    'team role satisfies resolution and normalizes prompt + roleTier (+ mode/tools)',
     vRoleOnly.ok &&
-      vRoleOnly.normalized.nodes[0].role === 'alpha-r1' &&
-      vRoleOnly.normalized.nodes[0].roleContract === 'ALPHA-CONTRACT' &&
-      vRoleOnly.normalized.nodes[0].roleTier === 'high',
+      vRoleOnly.normalized.nodes[0].role === 'pdca-checker' &&
+      vRoleOnly.normalized.nodes[0].roleContract === team.roles.get('pdca-checker').prompt &&
+      vRoleOnly.normalized.nodes[0].roleTier === 'high' &&
+      vRoleOnly.normalized.nodes[0].roleMode === 'read' &&
+      Array.isArray(vRoleOnly.normalized.nodes[0].roleTools),
     vRoleOnly.error ?? JSON.stringify(vRoleOnly.normalized?.nodes?.[0]),
   );
   const vCustomBare = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', role: 'custom' }] });
@@ -716,7 +653,10 @@ async function engineTests() {
     vCustomTier.ok &&
       vCustomTier.normalized.nodes[0].role === 'custom' &&
       vCustomTier.normalized.nodes[0].roleContract === null &&
-      vCustomTier.normalized.nodes[0].roleTier === null,
+      vCustomTier.normalized.nodes[0].roleTier === null &&
+      vCustomTier.normalized.nodes[0].roleMode === null &&
+      Array.isArray(vCustomTier.normalized.nodes[0].roleTools) &&
+      vCustomTier.normalized.nodes[0].roleTools.length === 0,
     vCustomTier.error ?? '',
   );
   const vRoleType = engine.validateSpec({ tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 7 }] });
@@ -728,12 +668,12 @@ async function engineTests() {
     vRoleType.error ?? 'accepted',
   );
   const vRolePad = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: '  alpha-r1  ', tier: 'low' }] },
-    reg,
+    { nodes: [{ id: 'a', prompt: 'x', role: '  pdca-checker  ', tier: 'low' }] },
+    team.roles,
   );
   report(
     'whitespace-padded role resolves after trim',
-    vRolePad.ok && vRolePad.normalized.nodes[0].role === 'alpha-r1',
+    vRolePad.ok && vRolePad.normalized.nodes[0].role === 'pdca-checker',
     vRolePad.error ?? '',
   );
   const vRoleBlank = engine.validateSpec({
@@ -746,29 +686,29 @@ async function engineTests() {
     vRoleBlank.error ?? '',
   );
   const vGhost = engine.validateSpec(
-    { tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 'alpha-check' }] },
-    reg,
+    { tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 'no-such-role' }] },
+    team.roles,
   );
   report(
-    'unknown role rejected listing the registered names',
+    'unknown role rejected listing the team names',
     !vGhost.ok &&
-      vGhost.error.includes("unknown role 'alpha-check'") &&
-      vGhost.error.includes('alpha-r1') &&
-      vGhost.error.includes('delta-probe'),
+      vGhost.error.includes("unknown role 'no-such-role'") &&
+      vGhost.error.includes('pdca-checker') &&
+      vGhost.error.includes('debug-verifier'),
     vGhost.error ?? 'accepted',
   );
   const vGhostNoReg = engine.validateSpec({
     tier: 'low',
-    nodes: [{ id: 'a', prompt: 'x', role: 'alpha-r1' }],
+    nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }],
   });
   report(
-    'unknown role with no registry lists none',
-    !vGhostNoReg.ok && vGhostNoReg.error.includes('registered roles: none'),
+    'unknown role with no team lists none',
+    !vGhostNoReg.ok && vGhostNoReg.error.includes('team roles: none'),
     vGhostNoReg.error ?? 'accepted',
   );
   const vRoleAndTier = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: 'alpha-r1', tier: 'low' }] },
-    reg,
+    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker', tier: 'low' }] },
+    team.roles,
   );
   report(
     'role + node tier accepted (node tier wins at runtime)',
@@ -776,13 +716,93 @@ async function engineTests() {
     vRoleAndTier.error ?? '',
   );
   const vRoleAndModel = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: 'alpha-r1', model: 'prov/m', thinking: 'off' }] },
-    reg,
+    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker', model: 'prov/m', thinking: 'off' }] },
+    team.roles,
   );
   report(
     'role + node model accepted (model wins, contract still applies)',
-    vRoleAndModel.ok && vRoleAndModel.normalized.nodes[0].roleContract === 'ALPHA-CONTRACT',
+    vRoleAndModel.ok &&
+      vRoleAndModel.normalized.nodes[0].roleContract === team.roles.get('pdca-checker').prompt,
     vRoleAndModel.error ?? '',
+  );
+  const teamFileBytes = fs.readFileSync(team.path);
+  const editedRoles = JSON.parse(teamFileBytes.toString());
+  editedRoles.roles = editedRoles.roles.filter((r) => r.name !== 'pdca-checker');
+  fs.writeFileSync(team.path, `${JSON.stringify(editedRoles, null, 2)}\n`);
+  const editedBytes = fs.readFileSync(team.path);
+  const editedTeam = loadTeam();
+  report(
+    'edited team file read as-is (removed role gone, no re-seed)',
+    editedTeam.roles.size === 7 &&
+      !editedTeam.roles.has('pdca-checker') &&
+      editedBytes.equals(fs.readFileSync(team.path)),
+    String(editedTeam.roles.size),
+  );
+  const vMissing = engine.validateSpec(
+    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }] },
+    editedTeam.roles,
+  );
+  report(
+    'role removed from the team file fails validateSpec with unknown role',
+    !vMissing.ok && vMissing.error.includes("unknown role 'pdca-checker'"),
+    vMissing.error ?? 'accepted',
+  );
+  fs.writeFileSync(team.path, teamFileBytes);
+  const writeTeam = (roles) => fs.writeFileSync(team.path, JSON.stringify({ roles }));
+  const teamMalformed = (roles) => {
+    writeTeam(roles);
+    try {
+      loadTeam();
+    } catch (e) {
+      return e;
+    }
+    return null;
+  };
+  const mShape = teamMalformed(null);
+  fs.writeFileSync(team.path, '{not json');
+  const mBadJson = (() => {
+    try {
+      loadTeam();
+    } catch (e) {
+      return e;
+    }
+    return null;
+  })();
+  const mDup = teamMalformed([
+    { name: 'dup', description: 'd', prompt: 'p', tier: 'high' },
+    { name: 'dup', description: 'd', prompt: 'p', tier: 'low' },
+  ]);
+  const mTier = teamMalformed([{ name: 'bad-tier', description: 'd', prompt: 'p', tier: 'huge' }]);
+  const mName = teamMalformed([{ name: 'Bad Name', description: 'd', prompt: 'p', tier: 'low' }]);
+  const mPrompt = teamMalformed([{ name: 'no-prompt', description: 'd', tier: 'low' }]);
+  report(
+    'malformed team files throw with the malformed-team error',
+    mShape instanceof Error &&
+      mShape.message.includes('must be a JSON object with a "roles" array') &&
+      mBadJson instanceof Error &&
+      /team file .* is malformed:/.test(mBadJson.message) &&
+      [mDup, mTier, mName, mPrompt].every(
+        (e) => e instanceof Error && /team file .* is malformed:/.test(e.message),
+      ) &&
+      mDup.message.includes("duplicate role name 'dup'") &&
+      mTier.message.includes('tier must be one of') &&
+      mName.message.includes('must match') &&
+      mPrompt.message.includes('prompt must be a non-empty string'),
+    JSON.stringify([
+      mShape?.message,
+      mBadJson?.message,
+      mDup?.message,
+      mTier?.message,
+      mName?.message,
+      mPrompt?.message,
+    ]),
+  );
+  fs.writeFileSync(team.path, teamFileBytes);
+  const restored = loadTeam();
+  report(
+    'restored team loads again with the eight roles',
+    restored.roles.size === 8 && fs.readFileSync(team.path).equals(teamFileBytes),
+    String(restored.roles.size),
   );
 
   console.log('model resolution (qualified only)');
@@ -1020,15 +1040,15 @@ async function managerTests() {
 
   const wfDef = tools.find((t) => t.name === 'workflow');
   report(
-    'workflow guidelines require an explicit model, tier, or registered role per node',
-    wfDef.promptGuidelines.some((g) =>
-      /Every node needs an explicit model, tier, or registered role/.test(g),
-    ),
+    'workflow guidelines require an explicit model, tier, or team role per node',
+    wfDef.promptGuidelines.some((g) => /Every node needs an explicit model, tier, or a team role/.test(g)),
   );
   report(
-    'workflow description documents role contracts (registered names, custom, precedence, strict lookup)',
-    wfDef.description.includes('<skill>-<key>') &&
-      wfDef.description.includes('registered role') &&
+    'workflow description documents role contracts (team file, custom, precedence, strict lookup)',
+    wfDef.description.includes('team file') &&
+      wfDef.description.includes('team.json') &&
+      !wfDef.description.includes('roles.json') &&
+      !wfDef.description.includes('<skill>-<key>') &&
       wfDef.description.includes('node tier > role tier > spec') &&
       wfDef.description.includes('"custom"'),
   );
@@ -1052,9 +1072,11 @@ async function managerTests() {
       wfDef.parameters.properties.spec.description.includes('coordinator chooses per node'),
   );
   report(
-    'workflow spec schema documents role as a registered name or custom',
+    'workflow spec schema documents role as a team role name or custom',
     wfDef.parameters.properties.spec.description.includes('role?') &&
-      wfDef.parameters.properties.spec.description.includes('"<skill>-<key>"') &&
+      wfDef.parameters.properties.spec.description.includes('team role name from the team file') &&
+      !wfDef.parameters.properties.spec.description.includes('roles.json') &&
+      !wfDef.parameters.properties.spec.description.includes('<skill>-<key>') &&
       wfDef.parameters.properties.spec.description.includes('"custom"') &&
       wfDef.parameters.properties.spec.description.includes('node tier > role tier > spec tier'),
   );
@@ -2086,10 +2108,30 @@ async function managerTests() {
   tierManager.gc({ session: parentId });
   report('tier test runs cleaned up', !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1')));
 
-  console.log('workflow role contracts (registry load, contract injection, tier precedence)');
-  const roleRegistry = new Map([
-    ['probe-check', { skill: 'probe', key: 'check', tier: 'high', contract: 'ROLE-CHECK-CONTRACT-TEXT' }],
-    ['probe-scan', { skill: 'probe', key: 'scan', tier: 'low', contract: 'ROLE-SCAN-CONTRACT-TEXT' }],
+  console.log('workflow role contracts (team load, contract injection, tier precedence)');
+  const teamRoles = new Map([
+    [
+      'probe-check',
+      {
+        name: 'probe-check',
+        description: 'probe',
+        prompt: 'ROLE-CHECK-CONTRACT-TEXT',
+        tier: 'high',
+        mode: 'read',
+        tools: [],
+      },
+    ],
+    [
+      'probe-scan',
+      {
+        name: 'probe-scan',
+        description: 'probe',
+        prompt: 'ROLE-SCAN-CONTRACT-TEXT',
+        tier: 'low',
+        mode: 'read',
+        tools: [],
+      },
+    ],
   ]);
   let roleLoaderCalls = 0;
   const roleManager = createSubagentManager({
@@ -2097,9 +2139,9 @@ async function managerTests() {
     getSession: (id) => (id === parentId ? parentSession : null),
     limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
     resolveTierConfig: tierFixture,
-    loadRoleRegistry: () => {
+    loadTeam: () => {
       roleLoaderCalls += 1;
-      return roleRegistry;
+      return { roles: teamRoles };
     },
   });
   const roleRun = async (name, node, spec = {}) => {
@@ -2250,7 +2292,7 @@ async function managerTests() {
       (e) => e,
     );
   report(
-    'unknown role fails validation listing the registered names',
+    'unknown role fails validation listing the team names',
     ghost instanceof Error &&
       String(ghost.message).includes("unknown role 'probe-ghost'") &&
       String(ghost.message).includes('probe-check') &&
@@ -2274,11 +2316,17 @@ async function managerTests() {
     String(roleLoaderCalls),
   );
   roleManager.gc({ session: parentId });
-  fs.mkdirSync(path.join(STUB_STATE_DIR, 'skills', 'realskill'), { recursive: true });
+  const teamFilePath = path.join(TMP, 'config', 'pi-agent-studio', 'team.json');
+  fs.mkdirSync(path.dirname(teamFilePath), { recursive: true });
   fs.writeFileSync(
-    path.join(STUB_STATE_DIR, 'skills', 'realskill', 'roles.json'),
-    JSON.stringify({ roles: { check: { tier: 'high', contract: 'DISK-ROLE-CONTRACT-TEXT' } } }),
+    teamFilePath,
+    JSON.stringify({
+      roles: [
+        { name: 'disk-role', description: 'disk probe', prompt: 'DISK-ROLE-CONTRACT-TEXT', tier: 'high' },
+      ],
+    }),
   );
+  const diskTeamBytes = fs.readFileSync(teamFilePath);
   const diskManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
@@ -2287,20 +2335,22 @@ async function managerTests() {
   });
   const diskWf = await diskManager.runWorkflow(parentId, {
     name: 'role-disk',
-    nodes: [{ id: 'a', prompt: 'role probe', role: 'realskill-check' }],
+    nodes: [{ id: 'a', prompt: 'role probe', role: 'disk-role' }],
   });
   const diskMeta = readChildResults('parent-1').find((r) => r.label === 'role-disk:a');
   report(
-    'default loader reads <agentDir>/skills in runWorkflow (contract + tier from disk)',
+    'default loader reads the config-home team.json as-is (contract + tier, no re-seed)',
     diskWf.ok &&
-      diskMeta?.role === 'realskill-check' &&
+      diskMeta?.role === 'disk-role' &&
       diskMeta?.tier === 'high' &&
       childSessions().some(
         (s) => s.file.includes(diskMeta.id) && (s.contract ?? '').includes('DISK-ROLE-CONTRACT-TEXT'),
-      ),
+      ) &&
+      diskTeamBytes.equals(fs.readFileSync(teamFilePath)),
     JSON.stringify([diskWf.error, diskMeta?.role, diskMeta?.tier]),
   );
   diskManager.gc({ session: parentId });
+  fs.rmSync(teamFilePath, { force: true });
 
   console.log('provider error surfacing');
   appendChildRule({

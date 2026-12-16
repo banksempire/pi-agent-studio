@@ -9,11 +9,11 @@ import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 import { buildSandboxTool } from './sandbox-tool.mjs';
 import { sdk, supportedThinkingLevels, textOf, typebox } from './sdk-bridge.mjs';
 import { buildSessionResourceLoader, childLoaderOptions, productSkillsDir } from './skills-injection.mjs';
+import { loadTeam } from './team.mjs';
 import { buildUrlReadTool } from './url-read-tool.mjs';
 import {
   applyItem,
   interpolatePrompt,
-  loadRoleRegistry,
   previewOf,
   resolveTier,
   splitForEachEntries,
@@ -198,11 +198,11 @@ export function createSubagentManager({
   limits = {},
   governor: sharedGovernor = null,
   resolveTierConfig = null,
-  loadRoleRegistry: loadRoles = null,
+  loadTeam: teamLoaderOption = null,
   forumStore = null,
 } = {}) {
   const governor = sharedGovernor ?? new SlotGovernor(limits);
-  const rolesLoader = loadRoles ?? loadRoleRegistry;
+  const teamLoader = teamLoaderOption ?? loadTeam;
   const runs = new Map();
   const byParent = new Map();
 
@@ -516,11 +516,7 @@ export function createSubagentManager({
   async function runWorkflow(parentAgentId, spec, { onUpdate, signal } = {}) {
     const parent = getSession(parentAgentId);
     if (!parent) throw new Error('parent session is not live');
-    const registry = rolesLoader({
-      cwd: parent?.sessionManager?.getCwd() ?? process.cwd(),
-      agentDir: typeof sdk.getAgentDir === 'function' ? sdk.getAgentDir() : null,
-    });
-    const v = validateSpec(spec, registry);
+    const v = validateSpec(spec, teamLoader().roles);
     if (!v.ok) throw new Error(`invalid workflow spec: ${v.error}`);
     const norm = v.normalized;
     const byId = new Map(norm.nodes.map((n) => [n.id, n]));
@@ -1081,12 +1077,12 @@ export function createSubagentManager({
       description: [
         'Run a deterministic multi-step workflow of sub-agents from a JSON spec (mode defaults to "read"; set mode "write" when a node needs to edit files or run commands).',
         'Every node must resolve - to an explicit model or tier (node model (provider-qualified, plus thinking), node tier,',
-        'spec.tier, or spec.model+spec.thinking as the workflow default) or to a registered role; there is no session-model fallback.',
-        'A node role names a contract shipped by a skill (roles.json next to SKILL.md, discovered user > project > product and re-read on every call),',
-        'addressed by the registered name "<skill>-<key>": the role injects a canned child system-prompt contract after the mode contract plus a preset tier',
+        'spec.tier, or spec.model+spec.thinking as the workflow default) or to a team role; there is no session-model fallback.',
+        'A node role names an entry of the team file (<XDG config home>/pi-agent-studio/team.json, seeded from the package default when absent, re-read on every call):',
+        'the role injects a canned child system-prompt contract after the mode contract plus a preset tier',
         '(precedence: node model+thinking > node tier > role tier > spec model/tier; node thinking alone overrides role-tier thinking);',
-        '"custom" is the explicit no-contract choice and satisfies nothing alone; unknown role names fail validation, listing the registered roles.',
-        'Role-only default: for any registered-role node, pass only role for model/tier selection - omit node tier, model, thinking, and workflow-level spec.tier / spec.model+spec.thinking.',
+        '"custom" is the explicit no-contract choice and satisfies nothing alone; unknown role names fail validation, listing the team roles.',
+        'Role-only default: for any team-role node, pass only role for model/tier selection - omit node tier, model, thinking, and workflow-level spec.tier / spec.model+spec.thinking.',
         "Never pick or override a role's tier, model, or thinking on your own judgment; only when the user explicitly asks for a different tier, model, or thinking level,",
         'keep role (so its contract still applies) and add a node-level tier, model+thinking, or thinking override (spec.tier / spec.model cannot override a role tier).',
         'Set spec.tier or per-node tier to "high"|"mid"|"low" (for non-role / "custom" nodes or explicit user overrides) to run nodes on the model configured in Model Configs -',
@@ -1116,11 +1112,11 @@ export function createSubagentManager({
         'The workflow call runs to natural completion: a failed node skips its transitive dependents while unrelated',
         'nodes continue (spec.failure "abort-all" aborts the whole run instead) - never plan to keep working while it runs.',
         'Choose node mode yourself: default is "read" (read/grep/find/ls + forum-read + docker-gated sandbox); set mode "write" (adds edit/write/bash) when a node must edit files or run commands, giving each write node its own task-worktree cwd and merging task branches yourself afterwards.',
-        'Every node needs an explicit model, tier, or registered role - node-level or spec-level (spec.model+spec.thinking / spec.tier); model overrides are provider-qualified plus an explicit thinking level.',
-        'Roles: a registered role ("<skill>-<key>" from a skill\'s roles.json; "custom" opts out) injects the child contract and binds its preset tier. By default, pass only role for model/tier selection (omit node tier, model, thinking, and spec.tier / spec.model+spec.thinking) - never pick or override a role\'s tier, model, or thinking yourself. Only when the user explicitly asks for a different tier, model, or thinking level, keep role and add a node-level override (spec.tier/spec.model cannot beat a role tier).',
+        'Every node needs an explicit model, tier, or a team role - node-level or spec-level (spec.model+spec.thinking / spec.tier); model overrides are provider-qualified plus an explicit thinking level.',
+        'Roles: a team role (an entry of the team file; "custom" opts out) injects the child contract and binds its preset tier. By default, pass only role for model/tier selection (omit node tier, model, thinking, and spec.tier / spec.model+spec.thinking) - never pick or override a role\'s tier, model, or thinking yourself. Only when the user explicitly asks for a different tier, model, or thinking level, keep role and add a node-level override (spec.tier/spec.model cannot beat a role tier).',
         'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier (for non-role / "custom" nodes or explicit user overrides) - the tier supplies model and thinking, explicit node model+thinking overrides it, a role tier sits between node and spec tier, unconfigured tiers fail the node.',
         'On ladders without off (flash tiers) off/minimal map to the model floor; a per-node timeout in seconds bounds a node explicitly.',
-        'Validate the plan shape before calling: node ids unique, needs acyclic, {{ref}} and forEach listed in needs, model overrides provider-qualified with thinking stated, every node carries a model, a tier, or a registered role (role names are "<skill>-<key>" or "custom").',
+        'Validate the plan shape before calling: node ids unique, needs acyclic, {{ref}} and forEach listed in needs, model overrides provider-qualified with thinking stated, every node carries a model, a tier, or a team role (or "custom").',
         "If this tool fails, confuses you, or forces a workaround, file grounded feedback with this session's forum-write tool (post to a topic tagged tool:workflow, quoting the failing call in excerpt; improvement ideas go there too); check that topic for known issues and workarounds before heavy use.",
       ],
       parameters: typebox.Type.Object({
@@ -1128,7 +1124,7 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs - omit on registered-role workflows), model?+thinking? (workflow default model, provider-qualified - omit on registered-role workflows), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; needs thinking - bare ids rejected; when role is set, override only on explicit user request), thinking? (required when model is set; alone overrides role-tier thinking on explicit user request), tier? ("high"|"mid"|"low"; overrides workflow/role tier; mutually exclusive with model/thinking; when role is set, override only on explicit user request), needs?: string[], forEach?: nodeId, cwd?, role? ("<skill>-<key>" registered name from a skill roles.json or "custom" (no contract); injects the child system-prompt contract and preset tier - node tier > role tier > spec tier; pass role alone for model/tier by default), mode?: "read"|"write" (default "read"; coordinator chooses per node), branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs - omit on team-role workflows), model?+thinking? (workflow default model, provider-qualified - omit on team-role workflows), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; needs thinking - bare ids rejected; when role is set, override only on explicit user request), thinking? (required when model is set; alone overrides role-tier thinking on explicit user request), tier? ("high"|"mid"|"low"; overrides workflow/role tier; mutually exclusive with model/thinking; when role is set, override only on explicit user request), needs?: string[], forEach?: nodeId, cwd?, role? (team role name from the team file or "custom" (no contract); injects the child system-prompt contract and preset tier - node tier > role tier > spec tier; pass role alone for model/tier by default), mode?: "read"|"write" (default "read"; coordinator chooses per node), branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),

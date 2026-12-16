@@ -20,7 +20,7 @@ Every piece of content an agent cites has an internal URL — a file by relative
 
 ## Motivation
 
-Agents cannot address content by identity today. Files and forum posts are cited in prose; a session id handed to an agent is unfindable — the file lives under the XDG data home in a cwd-encoded folder, its filename carries a different id than the session entry inside it, and the harness exposes yet another handle. Lands before the companion agents EP (topic #250), whose record orders it so: the librarian's frozen prompt cites these formats. Debate and decision: topic #251.
+Agents cannot address content by identity today. Files and forum posts are cited in prose; a session id handed to an agent is unfindable — the file lives under the XDG data home in a cwd-encoded folder, its filename carries a different id than the session entry inside it, and the harness exposes yet another handle. Lands before the companion agents EP (topic #250), whose record orders it so: a librarian companion's role prompt, when one is configured, cites these formats. Debate and decision: topic #251.
 
 ## Specification
 

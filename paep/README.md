@@ -19,3 +19,4 @@ This set was retroactively ratified 2026-12-04 from a git-history reconstruction
 | 0009 | Deployment daemon and single-stack CLI | accepted | standards |
 | 0010 | XDG base directory layout and code root | accepted | standards |
 | 0011 | Publish review ports from dev-branch boxes | accepted | standards |
+| 0012 | Internal URL addressing and url-read | accepted | standards |

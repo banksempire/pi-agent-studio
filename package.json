@@ -13,6 +13,7 @@
     "check:chat-idempotency": "node scripts/check-chat-idempotency.cjs",
     "check:cli": "node scripts/check-cli.cjs",
     "check:composer-height": "node scripts/check-composer-height.cjs",
+    "check:companions": "node scripts/check-companions.cjs",
     "check:crosswin": "node scripts/check-cross-window.cjs",
     "check:daemon": "node scripts/check-daemon.cjs",
     "check:dockericons": "node scripts/check-docker-icons.cjs",

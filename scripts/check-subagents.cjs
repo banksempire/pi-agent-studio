@@ -964,8 +964,8 @@ async function managerTests() {
 
   const tools = manager.toolsFor(parentId);
   report(
-    'tool: workflow + forum tools registered',
-    tools.map((t) => t.name).join(',') === 'workflow,forum-read,forum-write,url-read',
+    'tool: workflow + forum tools + ask registered',
+    tools.map((t) => t.name).join(',') === 'workflow,forum-read,forum-write,url-read,ask',
   );
   const commandUnion = (t) => (t?.parameters?.properties?.command?.anyOf ?? []).map((l) => l.const).join(',');
   const writeTool = tools.find((t) => t.name === 'forum-write');

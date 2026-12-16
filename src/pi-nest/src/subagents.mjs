@@ -44,6 +44,8 @@ const FEED_LINE_CHARS = 160;
 const FEED_MAX_LINES = 40;
 const FEED_MAX_CHARS = 8000;
 const FEED_TICK_MS = 400;
+const COMPANION_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const COMPANION_BUILTIN_TOOLS = ['read', 'grep', 'find', 'ls'];
 
 export const SUBAGENT_CONTRACT = [
   'You are a focused sub-agent spawned by a coordinator.',
@@ -59,12 +61,34 @@ export const SUBAGENT_CONTRACT_WRITE = [
   'Work only inside your current directory.',
   'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
   'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
-  'Never git commit, git push, or create branches or worktrees - the coordinator owns version control.',
+  'Never git commit, git push, or create branches or worktrees - the main agent (or a companion holding workflow) owns version control and merges.',
   'Run the checks relevant to your change before finishing.',
   'Before finishing, clean up after yourself: delete the temp files and scratch directories you created and stop any processes you started (kill by PID, never by pattern). Report anything you could not clean in your final summary.',
   'Your final message is the only thing the coordinator receives - end with a structured summary:',
   'files changed, what and why, checks run with results, anything deferred.',
   'Do not spawn further agents. Do not prefix shell paths with cd - work from your current directory.',
+].join(' ');
+
+export const COMPANION_CONTRACT = [
+  'You are a companion agent: a persistent multi-turn session the main agent talks to through its ask tool.',
+  'The session lives across asks; only the final reply of each ask reaches the main agent - make every reply self-contained.',
+  'There are no report files: nothing you say is persisted for the main agent beyond the replies it receives.',
+  'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
+  'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
+  'Do not prefix shell paths with cd - work from your current directory.',
+].join(' ');
+
+export const COMPANION_CONTRACT_WRITE = [
+  'You are a hands-on companion agent: a persistent multi-turn session the main agent talks to through its ask tool.',
+  'The session lives across asks; only the final reply of each ask reaches the main agent - make every reply self-contained.',
+  'There are no report files: nothing you say is persisted for the main agent beyond the replies it receives.',
+  'Work only inside your current directory.',
+  'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
+  'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
+  'Run the checks relevant to your change before finishing.',
+  'Before finishing, clean up after yourself: delete the temp files and scratch directories you created and stop any processes you started (kill by PID, never by pattern).',
+  'Never merge into main and never push - commits on dev/task branches belong to you when your role grants them.',
+  'Do not prefix shell paths with cd - work from your current directory.',
 ].join(' ');
 
 function nowLabel() {
@@ -203,6 +227,8 @@ export function createSubagentManager({
   const teamLoader = teamLoaderOption ?? loadTeam;
   const runs = new Map();
   const byParent = new Map();
+  const companionSessions = new Map();
+  const askSeqs = new Map();
 
   function track(run) {
     runs.set(run.id, run);
@@ -354,8 +380,24 @@ export function createSubagentManager({
     });
   }
 
+  function recordCompanionRole(sm, recorded) {
+    sm.appendCustomEntry('companion-role', recorded);
+  }
+
+  function readRecordedRole(compFile) {
+    let raw = '';
+    try {
+      raw = readFileSync(compFile, 'utf8');
+    } catch {
+      return null;
+    }
+    const entries = sdk.parseSessionEntries(raw);
+    const entry = entries.find((e) => e?.type === 'custom' && e?.customType === 'companion-role');
+    return entry?.data ?? null;
+  }
+
   function subscribeChild(session, collected, feed) {
-    session.subscribe((ev) => {
+    return session.subscribe((ev) => {
       if (ev.type === 'message_end') {
         collected.push(ev.message);
         if (!feed || ev.message?.role !== 'assistant') return;
@@ -1062,9 +1104,8 @@ export function createSubagentManager({
     });
   }
 
-  function toolsFor(agentId, { capability = null, cwd = null } = {}) {
-    void capability;
-    const workflowTool = sdk.defineTool({
+  function buildWorkflowTool(agentId) {
+    return sdk.defineTool({
       name: 'workflow',
       label: 'Workflow',
       description: [
@@ -1090,9 +1131,9 @@ export function createSubagentManager({
         'A node prompt can reference upstream results with {{nodeId}} (must be listed in needs); a node with forEach (also listed in needs) splits an upstream result',
         'by JSON array or lines (up to 16 entries) and runs once per entry with {{item}}. Deterministic: the engine executes the plan, no runtime replanning.',
         'Child tools: read nodes get read/grep/find/ls + forum-read (and sandbox when Docker is available); write nodes add edit/write/bash.',
-        'Children have no forum-write (findings stay in their final message), cannot spawn sub-agents, and never commit, push, branch, or create worktrees.',
+        'Workflow children cannot spawn children, have no forum-write (findings stay in their final message), and never commit, push, branch, or create worktrees.',
         'Governor: shared concurrency caps (FIFO admission, perCallerMax fairness while another caller is active); writePerCwd is pinned to 1 (same-cwd writes serialize; extras queue).',
-        'Write nodes must each get their own task-worktree cwd (manuals load from cwd upward); the coordinator owns version control and merges.',
+        'Write nodes must each get their own task-worktree cwd (manuals load from cwd upward); the main agent (or a companion holding workflow) owns version control and merges.',
         "Each child's final message is saved as report.txt next to its transcript under the sessions root -",
         'the result returns the absolute report paths (reports map: single path, or item-order array for forEach) for further handling; read them with the read tool.',
         'This call is synchronous and blocking: you cannot think, act, or reply while nodes run.',
@@ -1151,12 +1192,264 @@ export function createSubagentManager({
         return { content: [{ type: 'text', text }] };
       },
     });
+  }
 
+  function buildAskTool({ agentId } = {}) {
+    return sdk.defineTool({
+      name: 'ask',
+      label: 'Ask',
+      description: [
+        'ask(companion, message, role?) talks to a persistent companion session of this main agent: the first ask creates it',
+        'from a team role (prompt, tier, mode, tools) - role is required on the first ask and remembered afterwards - later asks',
+        'continue the same conversation. Synchronous, never async: the reply is returned in full. Companions persist across asks',
+        'and never see ask themselves; Stop aborts them with everything else. In flight, a second ask to the same companion fails',
+        '"ask failed for <name>: companion busy" (never a second live session on one file).',
+      ].join(' '),
+      promptSnippet:
+        'ask: talk to a persistent companion (librarian, coordinator) by name; the first ask names its role',
+      promptGuidelines: [
+        'Use a companion for corpora you will ask about repeatedly and for a long multi-stage job you want out of your own context.',
+        'Cite what a companion tells you as URLs so its claims stay checkable.',
+      ],
+      parameters: typebox.Type.Object({
+        companion: typebox.Type.String({
+          description: 'companion name, lowercase letters/digits/hyphens, max 64 chars (e.g. "librarian")',
+        }),
+        message: typebox.Type.String({ description: 'the message to send to the companion' }),
+        role: typebox.Type.Optional(
+          typebox.Type.String({
+            description:
+              'team role name - required on the first ask (creates the companion), invalid afterwards',
+          }),
+        ),
+      }),
+      async execute(_callId, params, _signal, onUpdate) {
+        const name = String(params?.companion ?? '');
+        if (!COMPANION_NAME_RE.test(name)) {
+          throw new Error(`ask failed: invalid companion name '${name}'`);
+        }
+        const wantedRole = typeof params?.role === 'string' && params.role.trim() ? params.role.trim() : null;
+        const message = String(params?.message ?? '');
+        const live = liveCompanion(parentSessionId(agentId), name);
+        if (live) throw new Error(`ask failed for ${name}: companion busy`);
+        const compFile = path.join(baseDir(agentId), `comp.${name}.jsonl`);
+        const existed = existsSync(compFile);
+        if (!existed && !wantedRole) {
+          throw new Error(`ask failed for ${name}: a new companion needs a role (first ask)`);
+        }
+        if (existed && wantedRole) {
+          throw new Error(`ask failed for ${name}: companion exists; role is only for the first ask`);
+        }
+        const roles = teamLoader().roles;
+        let recorded = null;
+        let roleName = wantedRole;
+        if (existed) {
+          recorded = readRecordedRole(compFile);
+          if (!recorded || typeof recorded.role !== 'string' || !recorded.role.trim()) {
+            throw new Error(`ask failed for ${name}: companion has no recorded role`);
+          }
+          roleName = recorded.role;
+        }
+        const entry = roles.get(roleName) ?? null;
+        if (!entry) {
+          const names = [...roles.keys()].sort();
+          const namesLabel = names.length > 0 ? names.join(', ') : 'none';
+          throw new Error(`unknown role '${roleName}' (team roles: ${namesLabel})`);
+        }
+        const mode = recorded?.mode === 'read' || recorded?.mode === 'write' ? recorded.mode : entry.mode;
+        const granted = Array.isArray(recorded?.tools) ? recorded.tools : entry.tools;
+        const builtinTools =
+          mode === 'write'
+            ? [...COMPANION_BUILTIN_TOOLS, 'edit', 'write', 'bash']
+            : [...COMPANION_BUILTIN_TOOLS];
+        const grantable = new Set([
+          ...builtinTools,
+          'workflow',
+          'forum-read',
+          'forum-write',
+          'sandbox',
+          'url-read',
+        ]);
+        for (const t of granted) {
+          if (t === 'env') throw new Error('ask failed: env is a main-agent tool');
+          if (!grantable.has(t)) {
+            throw new Error(`ask failed for ${name}: unknown tool '${t}' for role '${entry.name}'`);
+          }
+        }
+        const tools = [...new Set([...builtinTools, ...granted])];
+        const cwd = getSession(agentId)?.sessionManager?.getCwd?.() ?? process.cwd();
+        const customTools = [];
+        for (const t of granted) {
+          if (t === 'workflow') customTools.push(buildWorkflowTool(agentId));
+          else if (t === 'forum-read') customTools.push(buildForumReadTool());
+          else if (t === 'forum-write') customTools.push(buildForumWriteTool({ agentId }));
+          else if (t === 'sandbox' && dockerCliAvailable()) customTools.push(buildSandboxTool(cwd));
+          else if (t === 'url-read') customTools.push(buildUrlReadTool({ forumStore, sessionsRoot }));
+        }
+        const tiered = resolveTier(entry.tier, null, resolveTierConfig);
+        if (tiered.error) throw new Error(`ask failed for ${name}: ${tiered.error}`);
+        const model = tiered.model ?? null;
+        const thinking = tiered.thinking ?? null;
+        const seq = (askSeqs.get(compFile) ?? 0) + 1;
+        askSeqs.set(compFile, seq);
+        const run = {
+          id: `comp-${name}-${seq}`,
+          parent: agentId,
+          kind: 'companion',
+          label: name,
+          role: entry.name,
+          mode,
+          prompt: message,
+          model,
+          tier: tiered.tier ?? null,
+          modelApplied: model,
+          thinking,
+          thinkingApplied: thinking,
+          status: 'queued',
+          result: '',
+          error: '',
+          startedAt: null,
+          finishedAt: null,
+          childSession: null,
+        };
+        track(run);
+        const feed = createFeed(`ask:${name}`, onUpdate);
+        feed.status(run.status);
+        const writeLane = mode === 'write' ? cwd : null;
+        const slot = await governor.waitForSlot(modelKeyOf(model), writeLane, agentId);
+        if (run.status === 'aborted') {
+          run.error = run.error || 'parent aborted';
+          governor.release(slot);
+          run.finishedAt = Date.now();
+          release(run);
+          feed.stop();
+          throw new Error(`ask failed for ${name}: ${run.error}`);
+        }
+        let reply = null;
+        let unsubscribe = null;
+        try {
+          run.status = 'running';
+          run.startedAt = Date.now();
+          feed.status(run.status);
+          let session = null;
+          const cached = companionSessions.get(compFile);
+          if (cached) {
+            session = cached.session;
+          } else {
+            const dir = baseDir(agentId);
+            mkdirSync(dir, { recursive: true });
+            const sm = new sdk.SessionManager(cwd, dir, compFile, true);
+            const appendContract = (base) => [
+              ...base,
+              [mode === 'write' ? COMPANION_CONTRACT_WRITE : COMPANION_CONTRACT, entry.prompt]
+                .filter(Boolean)
+                .join(' '),
+            ];
+            const injectedLoader = await buildSessionResourceLoader(cwd, childLoaderOptions(appendContract));
+            const loader =
+              injectedLoader ??
+              new sdk.DefaultResourceLoader({
+                cwd,
+                agentDir: sdk.getAgentDir(),
+                additionalSkillPaths: [productSkillsDir()],
+                ...childLoaderOptions(appendContract),
+              });
+            const created = await sdk.createAgentSession({
+              cwd,
+              sessionManager: sm,
+              agentDir: layoutPaths().agentDir,
+              resourceLoader: loader,
+              model,
+              thinkingLevel: thinking ?? undefined,
+              tools,
+              customTools,
+            });
+            session = created.session;
+            if (!existed) recordCompanionRole(sm, { role: entry.name, mode, tools: [...granted] });
+            companionSessions.set(compFile, { session, sm });
+          }
+          run.childSession = session;
+          const collected = createAnswerCollector();
+          unsubscribe = subscribeChild(session, collected, feed);
+          try {
+            await session.prompt(message);
+          } catch (e) {
+            if (run.status !== 'aborted') {
+              run.status = 'failed';
+              run.error = String(e?.message ?? e);
+            }
+            throw new Error(`ask failed for ${name}: ${run.error || 'parent aborted'}`);
+          }
+          if (run.status === 'aborted') {
+            run.error = run.error || 'parent aborted';
+            throw new Error(`ask failed for ${name}: ${run.error}`);
+          }
+          let answer = collected.answer();
+          const providerError = collected.error();
+          if (!answer && providerError) {
+            run.status = 'failed';
+            run.error = `provider error: ${providerError}`;
+            throw new Error(`ask failed for ${name}: ${run.error}`);
+          }
+          if (!answer) {
+            try {
+              await session.prompt(REPAIR_PROMPT);
+            } catch (e) {
+              if (run.status !== 'aborted') {
+                run.status = 'failed';
+                run.error = String(e?.message ?? e);
+              }
+              throw new Error(`ask failed for ${name}: ${run.error || 'parent aborted'}`);
+            }
+            if (run.status === 'aborted') {
+              run.error = run.error || 'parent aborted';
+              throw new Error(`ask failed for ${name}: ${run.error}`);
+            }
+            answer = collected.answer();
+          }
+          if (!answer) {
+            run.status = 'failed';
+            run.error = 'companion produced no reply';
+            throw new Error(`ask failed for ${name}: ${run.error}`);
+          }
+          run.status = 'completed';
+          run.result = answer;
+          reply = answer;
+        } catch (e) {
+          if (run.status === 'aborted') {
+            run.error = run.error || 'parent aborted';
+            throw new Error(`ask failed for ${name}: ${run.error}`);
+          }
+          const msg = String(e?.message ?? e);
+          if (!msg.startsWith(`ask failed for ${name}: `)) {
+            run.status = 'failed';
+            run.error = msg;
+            throw new Error(`ask failed for ${name}: ${msg}`);
+          }
+          throw e;
+        } finally {
+          governor.release(slot);
+          run.finishedAt = Date.now();
+          run.childSession = null;
+          release(run);
+          unsubscribe?.();
+          feed.status(run.status);
+          feed.stop();
+        }
+        return { content: [{ type: 'text', text: reply }] };
+      },
+    });
+  }
+
+  function toolsFor(agentId, { capability = null, cwd = null } = {}) {
+    void capability;
+    const workflowTool = buildWorkflowTool(agentId);
     return [
       workflowTool,
       buildForumReadTool(),
       buildForumWriteTool({ agentId }),
       buildUrlReadTool({ forumStore, sessionsRoot }),
+      buildAskTool({ agentId }),
       ...(dockerCliAvailable() ? [buildSandboxTool(cwd ?? process.cwd()), buildEnvTool()] : []),
     ];
   }

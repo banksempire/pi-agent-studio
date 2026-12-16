@@ -109,6 +109,24 @@ export class SessionManager {
   getCwd() {
     return this.cwd;
   }
+
+  appendCustomEntry(customType, data) {
+    if (!this.file) return '';
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const id = `stub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    fs.appendFileSync(
+      this.file,
+      `${JSON.stringify({
+        type: 'custom',
+        id,
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        customType,
+        data,
+      })}\n`,
+    );
+    return id;
+  }
 }
 
 function loadChildRules() {

@@ -1,0 +1,60 @@
+---
+number: null
+title: Companion agents and the role team
+type: standards
+status: wip
+author: banksempire
+discussions-to: topic #250
+resolution: 256
+requires: null
+supersedes: null
+superseded-by: null
+created: 2026-12-16
+---
+
+# PAEP DRAFT — Companion agents and the role team
+
+## Abstract
+
+A companion is a named, multi-turn session the main agent talks to through one synchronous tool, `ask(companion, message) → lastReply`, bound to the parent session's lifetime. Roles for both `workflow` nodes and companions come from one product-level team file. No PAS-level timeout applies to any sub-agent tool; Stop cascades. All sub-agents of one main agent live in one folder with self-describing filenames. Amends PAEP-0002.
+
+## Motivation
+
+Today's children are one-shot because PAS disposes them after one answer — not because the engine demands it; multi-turn, steering queues and compaction are already there. Two use cases want a session that stays: the librarian, which reads growing corpora so the main agent's context receives only the useful answer; and the PDCA coordinator, which runs the whole Do → Check → Act loop while the consultant — the main agent — stays the one talking to the user, where today the main agent is frozen for the whole DAG. Roles are scattered per skill with user/project/product shadowing; a single product-level team is cleaner to manage. Per-node timeouts kill working children on underestimated budgets while the engine's own idle timeout already covers a stalled stream. Sub-agent files are spread one directory per run under a parent folder named by a timestamp fragment (#249). Debate and decision: topic #250.
+
+## Specification
+
+- **Companion.** A named, multi-turn child session. Its id is its name — filename-safe: lowercase, digits, dashes. The main agent sees only the id: no file, no path. Multiple companions per main agent. Lifetime is the parent session's; never shared across sessions.
+- **`ask`.** `ask(companion, message) → lastReply`: synchronous, like every other tool; never async. Returns the companion's final reply in full — no truncation, no report or result file. The first ask carries the role the companion is created from. Only the main agent holds `ask`; companions do not, so a companion is never asked while busy.
+- **Visibility.** The user talks only to the main agent. The tool-bubble feed shows a companion's live activity; anything more is an optional later add-on.
+- **Roles for a companion** — tools, mode, tier — are team config, not a feature decision.
+- **Coordinator (PDCA).** Consultant and user agree on the feature → one `ask(coordinator, "run the rest of the PDCA loop")` → returns when Do, Check and Act are done. The coordinator calls the fresh-eyes check roles itself through `workflow`; freshness comes from separate sessions, not from who calls. The pdca skill's consultant side is interview + plan + the ask; the process lives in the coordinator's prompt.
+- **Team.** One JSON file in the XDG config home, product level; no user/project/product shadowing. Populated from the PAS default when absent; no drift check. Each role carries `name` and `description` (human-owned, fixed), `prompt` (the contract — AI-drafted once, frozen in the PAS default, regenerated only when the owner asks), and config (tier, mode, tools). Both `workflow` nodes and `ask` resolve roles from the team. One-shot or persistent is the calling tool's decision; the team holds contracts only.
+- **Timeouts.** None at the PAS level, for `workflow` and `ask` alike: the per-node `timeout` and both env caps are removed. A stalled LLM stream is the engine's job — its HTTP idle timeout, five minutes by default, surfaces as a provider error to the parent. A child sets its own tool-call timeouts like a main agent. Stop on the main agent stops everything beneath it — parent → companion → children — mid-generation or mid-tool-call, and leaves no orphans.
+- **Storage.** `_subagents/<main-agent-id>/` holds every sub-agent of one main agent, named by the session id as the chat shows it. `comp.<name>.jsonl` is a companion, one file growing with the conversation; `work.<node-id>.<run-id>.jsonl` is a one-off workflow child, keeping its result and report files alongside, relocated. Parent is the folder, type the prefix, identity the rest — no database. `subagents ls|gc` read the folder and take the chat's session id.
+
+### PAEP-0002 amendments
+
+- "Children cannot spawn children" applies to workflow children only; a companion may hold `workflow` when its role grants it.
+- "The coordinator owns version control" is reworded for two coordinators — the main agent and the coordinator companion.
+- "The parent waits for the whole DAG" is unchanged: `ask` is synchronous.
+- "Timeouts leave no orphans" becomes "No PAS timeouts; Stop cascades and leaves no orphans."
+
+## Scope
+
+`src/pi-nest/src/subagents.mjs` (companions, `ask`, storage, `list`/`gc`), `workflow-engine.mjs` (role resolution from the team; `timeout` removed), the roles registry loader (the team file in the XDG config home, seeded from the PAS default), `bin/lib/subagents.mjs` (the SESSION column, `--session`), the `pdca` and `debug` skills (`roles.json` folded into the team; pdca's consultant side), the repo manual. Suites: `check-subagents` loses its timeout assertions — the owner's explicit override on topic #250 covers the `validateSpec` cases and the live "kills a hung child" case; `check:skills` loses its `roles.json` assertions; new `check:companions` and `check:team`. Lands after the PAEP draft "Internal URL addressing and url-read" (topic #251).
+
+## Rejected Ideas
+
+- Async `ask` with push-back into the parent — rejected at this stage: sync only, like every other tool.
+- Report files for companions — rejected: the reply is returned in full; the session file is the record.
+- Companions shared across sessions — rejected: within the parent session only.
+- User > project > product role shadowing — rejected: one product-level team.
+- A team-drift check against the PAS default — rejected by the owner.
+- A one-shot-only flag on fresh-eyes roles — rejected: persistence is the calling tool's decision.
+- PAS-level timeouts, per-node and env caps — rejected: bottom-up; the engine's idle timeout suffices.
+- A database for sub-agent identity — rejected: the folder and the filename are the index.
+
+## Backwards Compatibility
+
+PAEP-0002 amended as listed. `pdca/roles.json` and `debug/roles.json` migrate into the team file; `check:skills`' roles.json assertions retire. `PI_STUDIO_SUBAGENT_TIMEOUT_MS` and `PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS` cease to be read. Existing `_subagents/` run directories remain listable and gc-able; they are not migrated.

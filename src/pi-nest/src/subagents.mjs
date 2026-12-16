@@ -1,5 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { buildEnvTool, dockerCliAvailable } from './env-manager.mjs';
 import { SlotGovernor } from './governor.mjs';
@@ -9,11 +20,11 @@ import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 import { buildSandboxTool } from './sandbox-tool.mjs';
 import { sdk, supportedThinkingLevels, textOf, typebox } from './sdk-bridge.mjs';
 import { buildSessionResourceLoader, childLoaderOptions, productSkillsDir } from './skills-injection.mjs';
+import { loadTeam } from './team.mjs';
 import { buildUrlReadTool } from './url-read-tool.mjs';
 import {
   applyItem,
   interpolatePrompt,
-  loadRoleRegistry,
   previewOf,
   resolveTier,
   splitForEachEntries,
@@ -25,14 +36,6 @@ export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read', 'sandbox
 export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
 export { FORUM_MAINTAINER_CAPABILITY };
 
-function capFromEnv(name) {
-  const raw = process.env[name];
-  if (raw === undefined || raw === '') return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-export const CHILD_TIMEOUT_MS = capFromEnv('PI_STUDIO_SUBAGENT_TIMEOUT_MS');
-export const CHILD_WRITE_TIMEOUT_MS = capFromEnv('PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS');
 export const REPAIR_PROMPT =
   'You used tools but never produced a final answer. Respond now with a concise, self-contained summary of your findings. Do not use tools.';
 const RESULT_PREVIEW_CHARS = 400;
@@ -41,6 +44,8 @@ const FEED_LINE_CHARS = 160;
 const FEED_MAX_LINES = 40;
 const FEED_MAX_CHARS = 8000;
 const FEED_TICK_MS = 400;
+const COMPANION_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const COMPANION_BUILTIN_TOOLS = ['read', 'grep', 'find', 'ls'];
 
 export const SUBAGENT_CONTRACT = [
   'You are a focused sub-agent spawned by a coordinator.',
@@ -56,12 +61,34 @@ export const SUBAGENT_CONTRACT_WRITE = [
   'Work only inside your current directory.',
   'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
   'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
-  'Never git commit, git push, or create branches or worktrees - the coordinator owns version control.',
+  'Never git commit, git push, or create branches or worktrees - the main agent (or a companion holding workflow) owns version control and merges.',
   'Run the checks relevant to your change before finishing.',
   'Before finishing, clean up after yourself: delete the temp files and scratch directories you created and stop any processes you started (kill by PID, never by pattern). Report anything you could not clean in your final summary.',
   'Your final message is the only thing the coordinator receives - end with a structured summary:',
   'files changed, what and why, checks run with results, anything deferred.',
   'Do not spawn further agents. Do not prefix shell paths with cd - work from your current directory.',
+].join(' ');
+
+export const COMPANION_CONTRACT = [
+  'You are a companion agent: a persistent multi-turn session the main agent talks to through its ask tool.',
+  'The session lives across asks; only the final reply of each ask reaches the main agent - make every reply self-contained.',
+  'There are no report files: nothing you say is persisted for the main agent beyond the replies it receives.',
+  'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
+  'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
+  'Do not prefix shell paths with cd - work from your current directory.',
+].join(' ');
+
+export const COMPANION_CONTRACT_WRITE = [
+  'You are a hands-on companion agent: a persistent multi-turn session the main agent talks to through its ask tool.',
+  'The session lives across asks; only the final reply of each ask reaches the main agent - make every reply self-contained.',
+  'There are no report files: nothing you say is persisted for the main agent beyond the replies it receives.',
+  'Work only inside your current directory.',
+  'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
+  'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
+  'Run the checks relevant to your change before finishing.',
+  'Before finishing, clean up after yourself: delete the temp files and scratch directories you created and stop any processes you started (kill by PID, never by pattern).',
+  'Never merge into main and never push - commits on dev/task branches belong to you when your role grants them.',
+  'Do not prefix shell paths with cd - work from your current directory.',
 ].join(' ');
 
 function nowLabel() {
@@ -74,11 +101,6 @@ function deferred() {
     resolve = r;
   });
   return { promise, resolve };
-}
-
-export function parentFolderId(agentId) {
-  const base = path.basename(String(agentId)).replace(/\.jsonl$/, '');
-  return base || `sess-${randomUUID().slice(0, 8)}`;
 }
 
 export function modelKeyOf(model) {
@@ -198,13 +220,15 @@ export function createSubagentManager({
   limits = {},
   governor: sharedGovernor = null,
   resolveTierConfig = null,
-  loadRoleRegistry: loadRoles = null,
+  loadTeam: teamLoaderOption = null,
   forumStore = null,
 } = {}) {
   const governor = sharedGovernor ?? new SlotGovernor(limits);
-  const rolesLoader = loadRoles ?? loadRoleRegistry;
+  const teamLoader = teamLoaderOption ?? loadTeam;
   const runs = new Map();
   const byParent = new Map();
+  const companionSessions = new Map();
+  const askSeqs = new Map();
 
   function track(run) {
     runs.set(run.id, run);
@@ -279,8 +303,31 @@ export function createSubagentManager({
     };
   }
 
+  function parentSessionId(agentId) {
+    const liveId = getSession(agentId)?.sessionManager?.getSessionId?.();
+    if (liveId) return liveId;
+    const file = String(agentId ?? '');
+    if (file && existsSync(file)) {
+      try {
+        const fd = openSync(file, 'r');
+        let first = '';
+        try {
+          const buf = Buffer.alloc(65536);
+          const n = readSync(fd, buf, 0, buf.length, 0);
+          first = buf.toString('utf8', 0, n).split('\n', 1)[0];
+        } finally {
+          closeSync(fd);
+        }
+        const header = JSON.parse(first);
+        if (typeof header?.id === 'string' && header.id) return header.id;
+      } catch {}
+    }
+    const base = path.basename(file).replace(/\.jsonl$/, '');
+    return base || `sess-${randomUUID().slice(0, 8)}`;
+  }
+
   function baseDir(parentAgentId) {
-    return path.join(sessionsRoot, SUBAGENTS_DIRNAME, parentFolderId(parentAgentId));
+    return path.join(sessionsRoot, SUBAGENTS_DIRNAME, parentSessionId(parentAgentId));
   }
 
   function resolveRunCwd(run, parentSession) {
@@ -289,19 +336,19 @@ export function createSubagentManager({
   }
 
   function resultPathFor(run) {
-    return path.join(baseDir(run.parent), run.id, 'result.json');
+    return path.join(baseDir(run.parent), `${run.id}.result.json`);
   }
 
   function transcriptPathFor(run) {
-    return path.join(baseDir(run.parent), run.id, 'transcript.jsonl');
+    return path.join(baseDir(run.parent), `${run.id}.jsonl`);
   }
 
   async function childSession(run, parentSession, modelRuntime, model, thinkingLevel) {
     const parent = parentSession ?? getSession(run.parent);
     const cwd = resolveRunCwd(run, parent);
-    const dir = path.join(baseDir(run.parent), run.id);
-    mkdirSync(dir, { recursive: true });
-    const sm = new sdk.SessionManager(cwd, dir, path.join(dir, 'transcript.jsonl'), true);
+    const parentDir = baseDir(run.parent);
+    mkdirSync(parentDir, { recursive: true });
+    const sm = new sdk.SessionManager(cwd, parentDir, transcriptPathFor(run), true);
     const appendContract = (base) => [
       ...base,
       [run.mode === 'write' ? SUBAGENT_CONTRACT_WRITE : SUBAGENT_CONTRACT, run.roleContract]
@@ -333,8 +380,24 @@ export function createSubagentManager({
     });
   }
 
+  function recordCompanionRole(sm, recorded) {
+    sm.appendCustomEntry('companion-role', recorded);
+  }
+
+  function readRecordedRole(compFile) {
+    let raw = '';
+    try {
+      raw = readFileSync(compFile, 'utf8');
+    } catch {
+      return null;
+    }
+    const entries = sdk.parseSessionEntries(raw);
+    const entry = entries.find((e) => e?.type === 'custom' && e?.customType === 'companion-role');
+    return entry?.data ?? null;
+  }
+
   function subscribeChild(session, collected, feed) {
-    session.subscribe((ev) => {
+    return session.subscribe((ev) => {
       if (ev.type === 'message_end') {
         collected.push(ev.message);
         if (!feed || ev.message?.role !== 'assistant') return;
@@ -382,30 +445,10 @@ export function createSubagentManager({
       run.childSession = child.session;
       const collected = createAnswerCollector();
       subscribeChild(child.session, collected, feed);
-      let timedOut = false;
-      const effectiveTimeoutMs =
-        run.timeoutSec != null
-          ? run.timeoutSec * 1000
-          : run.mode === 'write'
-            ? CHILD_WRITE_TIMEOUT_MS
-            : CHILD_TIMEOUT_MS;
-      run.timeoutMs = effectiveTimeoutMs ?? null;
-      let timer = null;
-      if (effectiveTimeoutMs !== null) {
-        timer = setTimeout(() => {
-          timedOut = true;
-          child.session.abort().catch(() => {});
-        }, effectiveTimeoutMs);
-        timer.unref?.();
-      }
       try {
         await child.session.prompt(run.prompt);
         if (run.status === 'aborted') {
           run.error = run.error || 'parent aborted';
-        } else if (timedOut) {
-          run.status = 'failed';
-          run.timedOut = true;
-          run.error = 'timed out';
         } else {
           let answer = collected.answer();
           const providerError = collected.error();
@@ -430,8 +473,6 @@ export function createSubagentManager({
       } catch (e) {
         run.status = 'failed';
         run.error = String(e?.message ?? e);
-      } finally {
-        if (timer) clearTimeout(timer);
       }
     } catch (e) {
       run.status = 'failed';
@@ -455,9 +496,9 @@ export function createSubagentManager({
 
   function writeReport(run) {
     try {
-      const dir = path.join(baseDir(run.parent), run.id);
-      if (!existsSync(dir)) return;
-      const reportPath = path.join(dir, 'report.txt');
+      const parentDir = baseDir(run.parent);
+      if (run.startedAt === null || !existsSync(parentDir)) return;
+      const reportPath = path.join(parentDir, `${run.id}.report.txt`);
       const content =
         run.status === 'completed'
           ? (run.result ?? '')
@@ -471,10 +512,10 @@ export function createSubagentManager({
 
   function writeResultFile(run) {
     try {
-      const dir = path.join(baseDir(run.parent), run.id);
-      if (!existsSync(dir)) return;
+      const parentDir = baseDir(run.parent);
+      if (run.startedAt === null || !existsSync(parentDir)) return;
       writeFileSync(
-        path.join(dir, 'result.json'),
+        path.join(parentDir, `${run.id}.result.json`),
         `${JSON.stringify(
           {
             id: run.id,
@@ -493,9 +534,6 @@ export function createSubagentManager({
             mode: run.mode ?? 'read',
             branch: run.branch ?? null,
             report: run.reportPath ?? null,
-            timeoutSec: run.timeoutSec ?? null,
-            timeoutMs: run.timeoutMs ?? null,
-            timedOut: !!run.timedOut,
             result: run.result ?? '',
             error: run.error ?? '',
             errorDetail: run.errorDetail ?? null,
@@ -516,11 +554,7 @@ export function createSubagentManager({
   async function runWorkflow(parentAgentId, spec, { onUpdate, signal } = {}) {
     const parent = getSession(parentAgentId);
     if (!parent) throw new Error('parent session is not live');
-    const registry = rolesLoader({
-      cwd: parent?.sessionManager?.getCwd() ?? process.cwd(),
-      agentDir: typeof sdk.getAgentDir === 'function' ? sdk.getAgentDir() : null,
-    });
-    const v = validateSpec(spec, registry);
+    const v = validateSpec(spec, teamLoader().roles);
     if (!v.ok) throw new Error(`invalid workflow spec: ${v.error}`);
     const norm = v.normalized;
     const byId = new Map(norm.nodes.map((n) => [n.id, n]));
@@ -699,7 +733,7 @@ export function createSubagentManager({
           const prompt = applyItem(interpolatePrompt(node.prompt, results, reports), item ?? '');
           const manifest = upstreamSection(node);
           const run = {
-            id: `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
+            id: `work.${nodeId}.${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
             parent: parentAgentId,
             kind: 'workflow',
             label: `${norm.name}:${nodeId}${suffix}`,
@@ -714,9 +748,6 @@ export function createSubagentManager({
             cwd: node.cwd ?? null,
             mode: node.mode ?? 'read',
             branch: node.branch ?? null,
-            timeoutSec: node.timeout,
-            timeoutMs: null,
-            timedOut: false,
             errorDetail: null,
             nodeId,
             item: item ?? null,
@@ -918,8 +949,6 @@ export function createSubagentManager({
   }
 
   function buildForumWriteTool({ agentId } = {}) {
-    const author = `main:${parentFolderId(agentId)}`;
-    const mainInfo = { role: 'main', session: agentId };
     return sdk.defineTool({
       name: 'forum-write',
       label: 'Forum write',
@@ -930,7 +959,7 @@ export function createSubagentManager({
         'group (declare, extend, or dissolve a mutually exclusive tag group; fails loud if existing topics would violate it).',
         'Grounding: post requires excerpt when any tag is tool:*/skill:* (quote the relevant tool args/result or skill passage);',
         'replies accept grounding but never require it.',
-        'All commands are open to any main session; children never carry this tool.',
+        'All commands are open to any main session; workflow children never carry it; companions through role config.',
         'Learn the live tag vocabulary with forum-read tags before coining new ones,',
         'and reply to an existing topic instead of posting a near-duplicate (check topics with a filter first).',
       ].join(' '),
@@ -982,6 +1011,8 @@ export function createSubagentManager({
       }),
       async execute(_callId, params) {
         if (!forumStore) return { content: [{ type: 'text', text: FORUM_UNCONFIGURED }] };
+        const author = `main:${parentSessionId(agentId)}`;
+        const mainInfo = { role: 'main', session: agentId };
         try {
           switch (params.command) {
             case 'post': {
@@ -1073,26 +1104,24 @@ export function createSubagentManager({
     });
   }
 
-  function toolsFor(agentId, { capability = null, cwd = null } = {}) {
-    void capability;
-    const workflowTool = sdk.defineTool({
+  function buildWorkflowTool(agentId) {
+    return sdk.defineTool({
       name: 'workflow',
       label: 'Workflow',
       description: [
         'Run a deterministic multi-step workflow of sub-agents from a JSON spec (mode defaults to "read"; set mode "write" when a node needs to edit files or run commands).',
         'Every node must resolve - to an explicit model or tier (node model (provider-qualified, plus thinking), node tier,',
-        'spec.tier, or spec.model+spec.thinking as the workflow default) or to a registered role; there is no session-model fallback.',
-        'A node role names a contract shipped by a skill (roles.json next to SKILL.md, discovered user > project > product and re-read on every call),',
-        'addressed by the registered name "<skill>-<key>": the role injects a canned child system-prompt contract after the mode contract plus a preset tier',
+        'spec.tier, or spec.model+spec.thinking as the workflow default) or to a team role; there is no session-model fallback.',
+        'A node role names an entry of the team file (<XDG config home>/pi-agent-studio/team.json, seeded from the package default when absent, re-read on every call):',
+        'the role injects a canned child system-prompt contract after the mode contract plus a preset tier',
         '(precedence: node model+thinking > node tier > role tier > spec model/tier; node thinking alone overrides role-tier thinking);',
-        '"custom" is the explicit no-contract choice and satisfies nothing alone; unknown role names fail validation, listing the registered roles.',
-        'Role-only default: for any registered-role node, pass only role for model/tier selection - omit node tier, model, thinking, and workflow-level spec.tier / spec.model+spec.thinking.',
+        '"custom" is the explicit no-contract choice and satisfies nothing alone; unknown role names fail validation, listing the team roles.',
+        'Role-only default: for any team-role node, pass only role for model/tier selection - omit node tier, model, thinking, and workflow-level spec.tier / spec.model+spec.thinking.',
         "Never pick or override a role's tier, model, or thinking on your own judgment; only when the user explicitly asks for a different tier, model, or thinking level,",
         'keep role (so its contract still applies) and add a node-level tier, model+thinking, or thinking override (spec.tier / spec.model cannot override a role tier).',
         'Set spec.tier or per-node tier to "high"|"mid"|"low" (for non-role / "custom" nodes or explicit user overrides) to run nodes on the model configured in Model Configs -',
         'the tier supplies model and thinking; an explicit node model+thinking overrides any tier; unconfigured tiers fail the node.',
-        'Nodes accept timeout in seconds; omitted timeout means unbounded (PI_STUDIO_SUBAGENT_TIMEOUT_MS /',
-        'PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS set operator-level caps). Parent Stop/abort cancels running and queued children.',
+        'Parent Stop/abort cancels running and queued children.',
         'On models whose thinking ladder lacks off (e.g. flash tiers), off/minimal map to the model floor instead of failing.',
         'Nodes run in dependency order: a node launches the moment all of its needs are terminal, so nodes',
         "with no shared needs never wait on each other's completion. A failed node skips its transitive",
@@ -1102,9 +1131,9 @@ export function createSubagentManager({
         'A node prompt can reference upstream results with {{nodeId}} (must be listed in needs); a node with forEach (also listed in needs) splits an upstream result',
         'by JSON array or lines (up to 16 entries) and runs once per entry with {{item}}. Deterministic: the engine executes the plan, no runtime replanning.',
         'Child tools: read nodes get read/grep/find/ls + forum-read (and sandbox when Docker is available); write nodes add edit/write/bash.',
-        'Children have no forum-write (findings stay in their final message), cannot spawn sub-agents, and never commit, push, branch, or create worktrees.',
+        'Workflow children cannot spawn children, have no forum-write (findings stay in their final message), and never commit, push, branch, or create worktrees.',
         'Governor: shared concurrency caps (FIFO admission, perCallerMax fairness while another caller is active); writePerCwd is pinned to 1 (same-cwd writes serialize; extras queue).',
-        'Write nodes must each get their own task-worktree cwd (manuals load from cwd upward); the coordinator owns version control and merges.',
+        'Write nodes must each get their own task-worktree cwd (manuals load from cwd upward); the main agent (or a companion holding workflow) owns version control and merges.',
         "Each child's final message is saved as report.txt next to its transcript under the sessions root -",
         'the result returns the absolute report paths (reports map: single path, or item-order array for forEach) for further handling; read them with the read tool.',
         'This call is synchronous and blocking: you cannot think, act, or reply while nodes run.',
@@ -1116,11 +1145,11 @@ export function createSubagentManager({
         'The workflow call runs to natural completion: a failed node skips its transitive dependents while unrelated',
         'nodes continue (spec.failure "abort-all" aborts the whole run instead) - never plan to keep working while it runs.',
         'Choose node mode yourself: default is "read" (read/grep/find/ls + forum-read + docker-gated sandbox); set mode "write" (adds edit/write/bash) when a node must edit files or run commands, giving each write node its own task-worktree cwd and merging task branches yourself afterwards.',
-        'Every node needs an explicit model, tier, or registered role - node-level or spec-level (spec.model+spec.thinking / spec.tier); model overrides are provider-qualified plus an explicit thinking level.',
-        'Roles: a registered role ("<skill>-<key>" from a skill\'s roles.json; "custom" opts out) injects the child contract and binds its preset tier. By default, pass only role for model/tier selection (omit node tier, model, thinking, and spec.tier / spec.model+spec.thinking) - never pick or override a role\'s tier, model, or thinking yourself. Only when the user explicitly asks for a different tier, model, or thinking level, keep role and add a node-level override (spec.tier/spec.model cannot beat a role tier).',
+        'Every node needs an explicit model, tier, or a team role - node-level or spec-level (spec.model+spec.thinking / spec.tier); model overrides are provider-qualified plus an explicit thinking level.',
+        'Roles: a team role (an entry of the team file; "custom" opts out) injects the child contract and binds its preset tier. By default, pass only role for model/tier selection (omit node tier, model, thinking, and spec.tier / spec.model+spec.thinking) - never pick or override a role\'s tier, model, or thinking yourself. Only when the user explicitly asks for a different tier, model, or thinking level, keep role and add a node-level override (spec.tier/spec.model cannot beat a role tier).',
         'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier (for non-role / "custom" nodes or explicit user overrides) - the tier supplies model and thinking, explicit node model+thinking overrides it, a role tier sits between node and spec tier, unconfigured tiers fail the node.',
-        'On ladders without off (flash tiers) off/minimal map to the model floor; a per-node timeout in seconds bounds a node explicitly.',
-        'Validate the plan shape before calling: node ids unique, needs acyclic, {{ref}} and forEach listed in needs, model overrides provider-qualified with thinking stated, every node carries a model, a tier, or a registered role (role names are "<skill>-<key>" or "custom").',
+        'On ladders without off (flash tiers) off/minimal map to the model floor.',
+        'Validate the plan shape before calling: node ids unique, needs acyclic, {{ref}} and forEach listed in needs, model overrides provider-qualified with thinking stated, every node carries a model, a tier, or a team role (or "custom").',
         "If this tool fails, confuses you, or forces a workaround, file grounded feedback with this session's forum-write tool (post to a topic tagged tool:workflow, quoting the failing call in excerpt; improvement ideas go there too); check that topic for known issues and workarounds before heavy use.",
       ],
       parameters: typebox.Type.Object({
@@ -1128,7 +1157,7 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs - omit on registered-role workflows), model?+thinking? (workflow default model, provider-qualified - omit on registered-role workflows), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; needs thinking - bare ids rejected; when role is set, override only on explicit user request), thinking? (required when model is set; alone overrides role-tier thinking on explicit user request), tier? ("high"|"mid"|"low"; overrides workflow/role tier; mutually exclusive with model/thinking; when role is set, override only on explicit user request), needs?: string[], forEach?: nodeId, cwd?, role? ("<skill>-<key>" registered name from a skill roles.json or "custom" (no contract); injects the child system-prompt contract and preset tier - node tier > role tier > spec tier; pass role alone for model/tier by default), mode?: "read"|"write" (default "read"; coordinator chooses per node), branch?, timeout?: seconds, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs - omit on team-role workflows), model?+thinking? (workflow default model, provider-qualified - omit on team-role workflows), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; needs thinking - bare ids rejected; when role is set, override only on explicit user request), thinking? (required when model is set; alone overrides role-tier thinking on explicit user request), tier? ("high"|"mid"|"low"; overrides workflow/role tier; mutually exclusive with model/thinking; when role is set, override only on explicit user request), needs?: string[], forEach?: nodeId, cwd?, role? (team role name from the team file or "custom" (no contract); injects the child system-prompt contract and preset tier - node tier > role tier > spec tier; pass role alone for model/tier by default), mode?: "read"|"write" (default "read"; coordinator chooses per node), branch?, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),
@@ -1163,39 +1192,271 @@ export function createSubagentManager({
         return { content: [{ type: 'text', text }] };
       },
     });
+  }
 
+  function buildAskTool({ agentId } = {}) {
+    return sdk.defineTool({
+      name: 'ask',
+      label: 'Ask',
+      executionMode: 'sequential',
+      description: [
+        'ask(companion, message, role?) talks to a persistent companion session of this main agent: the first ask creates it',
+        'from a team role (prompt, tier, mode, tools) - role is required on the first ask and remembered afterwards - later asks',
+        'continue the same conversation. Synchronous, never async: the reply is returned in full. Companions persist across asks',
+        'and never see ask themselves; Stop aborts them with everything else. In flight, a second ask to the same companion fails',
+        '"ask failed for <name>: companion busy" (never a second live session on one file).',
+      ].join(' '),
+      promptSnippet:
+        'ask: talk to a persistent companion (librarian, coordinator) by name; the first ask names its role',
+      promptGuidelines: [
+        'Use a companion for corpora you will ask about repeatedly and for a long multi-stage job you want out of your own context.',
+        'Cite what a companion tells you as URLs so its claims stay checkable.',
+      ],
+      parameters: typebox.Type.Object({
+        companion: typebox.Type.String({
+          description: 'companion name, lowercase letters/digits/hyphens, max 64 chars (e.g. "librarian")',
+        }),
+        message: typebox.Type.String({ description: 'the message to send to the companion' }),
+        role: typebox.Type.Optional(
+          typebox.Type.String({
+            description:
+              'team role name - required on the first ask (creates the companion), invalid afterwards',
+          }),
+        ),
+      }),
+      async execute(_callId, params, _signal, onUpdate) {
+        const name = String(params?.companion ?? '');
+        if (!COMPANION_NAME_RE.test(name)) {
+          throw new Error(`ask failed: invalid companion name '${name}'`);
+        }
+        const wantedRole = typeof params?.role === 'string' && params.role.trim() ? params.role.trim() : null;
+        const message = String(params?.message ?? '');
+        const live = liveCompanion(parentSessionId(agentId), name);
+        if (live) throw new Error(`ask failed for ${name}: companion busy`);
+        const compFile = path.join(baseDir(agentId), `comp.${name}.jsonl`);
+        const existed = existsSync(compFile);
+        if (!existed && !wantedRole) {
+          throw new Error(`ask failed for ${name}: a new companion needs a role (first ask)`);
+        }
+        if (existed && wantedRole) {
+          throw new Error(`ask failed for ${name}: companion exists; role is only for the first ask`);
+        }
+        const roles = teamLoader().roles;
+        let recorded = null;
+        let roleName = wantedRole;
+        if (existed) {
+          recorded = readRecordedRole(compFile);
+          if (!recorded || typeof recorded.role !== 'string' || !recorded.role.trim()) {
+            throw new Error(`ask failed for ${name}: companion has no recorded role`);
+          }
+          roleName = recorded.role;
+        }
+        const entry = roles.get(roleName) ?? null;
+        if (!entry) {
+          const names = [...roles.keys()].sort();
+          const namesLabel = names.length > 0 ? names.join(', ') : 'none';
+          throw new Error(`unknown role '${roleName}' (team roles: ${namesLabel})`);
+        }
+        const mode = recorded?.mode === 'read' || recorded?.mode === 'write' ? recorded.mode : entry.mode;
+        const granted = Array.isArray(recorded?.tools) ? recorded.tools : entry.tools;
+        const builtinTools =
+          mode === 'write'
+            ? [...COMPANION_BUILTIN_TOOLS, 'edit', 'write', 'bash']
+            : [...COMPANION_BUILTIN_TOOLS];
+        const grantable = new Set([
+          ...builtinTools,
+          'workflow',
+          'forum-read',
+          'forum-write',
+          'sandbox',
+          'url-read',
+        ]);
+        for (const t of granted) {
+          if (t === 'env') throw new Error('ask failed: env is a main-agent tool');
+          if (!grantable.has(t)) {
+            throw new Error(`ask failed for ${name}: unknown tool '${t}' for role '${entry.name}'`);
+          }
+        }
+        const tools = [...new Set([...builtinTools, ...granted])];
+        const parent = getSession(agentId);
+        const cwd = parent?.sessionManager?.getCwd?.() ?? process.cwd();
+        const customTools = [];
+        for (const t of granted) {
+          if (t === 'workflow') customTools.push(buildWorkflowTool(agentId));
+          else if (t === 'forum-read') customTools.push(buildForumReadTool());
+          else if (t === 'forum-write') customTools.push(buildForumWriteTool({ agentId }));
+          else if (t === 'sandbox' && dockerCliAvailable()) customTools.push(buildSandboxTool(cwd));
+          else if (t === 'url-read') customTools.push(buildUrlReadTool({ forumStore, sessionsRoot }));
+        }
+        const tiered = resolveTier(entry.tier, null, resolveTierConfig);
+        if (tiered.error) throw new Error(`ask failed for ${name}: ${tiered.error}`);
+        const model = tiered.model ?? null;
+        const thinking = tiered.thinking ?? null;
+        const seq = (askSeqs.get(compFile) ?? 0) + 1;
+        askSeqs.set(compFile, seq);
+        const run = {
+          id: `comp-${name}-${seq}`,
+          parent: agentId,
+          kind: 'companion',
+          label: name,
+          role: entry.name,
+          mode,
+          prompt: message,
+          model,
+          tier: tiered.tier ?? null,
+          modelApplied: model,
+          thinking,
+          thinkingApplied: thinking,
+          status: 'queued',
+          result: '',
+          error: '',
+          startedAt: null,
+          finishedAt: null,
+          childSession: null,
+        };
+        track(run);
+        const feed = createFeed(`ask:${name}`, onUpdate);
+        feed.status(run.status);
+        let reply = null;
+        let unsubscribe = null;
+        try {
+          run.status = 'running';
+          run.startedAt = Date.now();
+          feed.status(run.status);
+          let session = null;
+          const cached = companionSessions.get(compFile);
+          if (cached) {
+            session = cached.session;
+          } else {
+            const dir = baseDir(agentId);
+            mkdirSync(dir, { recursive: true });
+            const sm = new sdk.SessionManager(cwd, dir, compFile, true);
+            const appendContract = (base) => [
+              ...base,
+              [mode === 'write' ? COMPANION_CONTRACT_WRITE : COMPANION_CONTRACT, entry.prompt]
+                .filter(Boolean)
+                .join(' '),
+            ];
+            const injectedLoader = await buildSessionResourceLoader(cwd, childLoaderOptions(appendContract));
+            const loader =
+              injectedLoader ??
+              new sdk.DefaultResourceLoader({
+                cwd,
+                agentDir: sdk.getAgentDir(),
+                additionalSkillPaths: [productSkillsDir()],
+                ...childLoaderOptions(appendContract),
+              });
+            const created = await sdk.createAgentSession({
+              cwd,
+              sessionManager: sm,
+              agentDir: layoutPaths().agentDir,
+              resourceLoader: loader,
+              modelRuntime: parent?.modelRuntime,
+              model,
+              thinkingLevel: thinking ?? undefined,
+              tools,
+              customTools,
+            });
+            session = created.session;
+            if (!existed) recordCompanionRole(sm, { role: entry.name, mode, tools: [...granted] });
+            companionSessions.set(compFile, { session, sm });
+          }
+          run.childSession = session;
+          const collected = createAnswerCollector();
+          unsubscribe = subscribeChild(session, collected, feed);
+          if (run.status === 'aborted') {
+            run.error = run.error || 'parent aborted';
+            throw new Error(`ask failed for ${name}: ${run.error}`);
+          }
+          try {
+            await session.prompt(message);
+          } catch (e) {
+            if (run.status !== 'aborted') {
+              run.status = 'failed';
+              run.error = String(e?.message ?? e);
+            }
+            throw new Error(`ask failed for ${name}: ${run.error || 'parent aborted'}`);
+          }
+          if (run.status === 'aborted') {
+            run.error = run.error || 'parent aborted';
+            throw new Error(`ask failed for ${name}: ${run.error}`);
+          }
+          let answer = collected.answer();
+          const providerError = collected.error();
+          if (!answer && providerError) {
+            run.status = 'failed';
+            run.error = `provider error: ${providerError}`;
+            throw new Error(`ask failed for ${name}: ${run.error}`);
+          }
+          if (!answer) {
+            try {
+              await session.prompt(REPAIR_PROMPT);
+            } catch (e) {
+              if (run.status !== 'aborted') {
+                run.status = 'failed';
+                run.error = String(e?.message ?? e);
+              }
+              throw new Error(`ask failed for ${name}: ${run.error || 'parent aborted'}`);
+            }
+            if (run.status === 'aborted') {
+              run.error = run.error || 'parent aborted';
+              throw new Error(`ask failed for ${name}: ${run.error}`);
+            }
+            answer = collected.answer();
+          }
+          if (!answer) {
+            run.status = 'failed';
+            run.error = 'companion produced no reply';
+            throw new Error(`ask failed for ${name}: ${run.error}`);
+          }
+          run.status = 'completed';
+          run.result = answer;
+          reply = answer;
+        } catch (e) {
+          if (run.status === 'aborted') {
+            run.error = run.error || 'parent aborted';
+            throw new Error(`ask failed for ${name}: ${run.error}`);
+          }
+          const msg = String(e?.message ?? e);
+          if (!msg.startsWith(`ask failed for ${name}: `)) {
+            run.status = 'failed';
+            run.error = msg;
+            throw new Error(`ask failed for ${name}: ${msg}`);
+          }
+          throw e;
+        } finally {
+          run.finishedAt = Date.now();
+          run.childSession = null;
+          release(run);
+          unsubscribe?.();
+          feed.stop();
+          feed.status(run.status);
+        }
+        return { content: [{ type: 'text', text: reply }] };
+      },
+    });
+  }
+
+  function toolsFor(agentId, { capability = null, cwd = null } = {}) {
+    void capability;
+    const workflowTool = buildWorkflowTool(agentId);
     return [
       workflowTool,
       buildForumReadTool(),
       buildForumWriteTool({ agentId }),
       buildUrlReadTool({ forumStore, sessionsRoot }),
+      buildAskTool({ agentId }),
       ...(dockerCliAvailable() ? [buildSandboxTool(cwd ?? process.cwd()), buildEnvTool()] : []),
     ];
   }
 
-  function readChildRow(parentId, childId) {
-    const dir = path.join(sessionsRoot, SUBAGENTS_DIRNAME, parentId, childId);
-    const resultPath = path.join(dir, 'result.json');
-    let meta = null;
-    try {
-      meta = JSON.parse(readFileSync(resultPath, 'utf8'));
-    } catch {
-      meta = null;
-    }
-    if (!meta) {
-      if (!existsSync(path.join(dir, 'transcript.jsonl'))) return null;
-      meta = { id: childId, parent: parentId, status: 'running', label: childId, prompt: '' };
-    }
-    let bytes = 0;
-    try {
-      for (const f of readdirSync(dir)) bytes += statSync(path.join(dir, f)).size;
-    } catch {}
+  function childRow(parentId, id, meta, bytes) {
     return {
       parent: parentId,
-      id: childId,
-      kind: meta.kind ?? 'subagent',
-      label: meta.label ?? childId,
-      status: runs.get(childId)?.status ?? meta.status ?? 'unknown',
+      id,
+      kind: 'subagent',
+      label: meta.label ?? id,
+      status: runs.get(id)?.status ?? meta.status ?? 'unknown',
       role: meta.role ?? null,
       model: meta.model ?? null,
       thinking: meta.thinking ?? null,
@@ -1208,22 +1469,140 @@ export function createSubagentManager({
     };
   }
 
+  function readChildRow(parentId, childId) {
+    const root = path.join(sessionsRoot, SUBAGENTS_DIRNAME, parentId);
+    const dir = path.join(root, childId);
+    let meta = null;
+    if (existsSync(dir) && statSync(dir).isDirectory()) {
+      try {
+        meta = JSON.parse(readFileSync(path.join(dir, 'result.json'), 'utf8'));
+      } catch {
+        meta = null;
+      }
+      if (!meta) {
+        if (!existsSync(path.join(dir, 'transcript.jsonl'))) return null;
+        meta = { id: childId, parent: parentId, status: 'running', label: childId, prompt: '' };
+      }
+      let bytes = 0;
+      try {
+        for (const f of readdirSync(dir)) bytes += statSync(path.join(dir, f)).size;
+      } catch {}
+      return childRow(parentId, childId, meta, bytes);
+    }
+    try {
+      meta = JSON.parse(readFileSync(path.join(root, `${childId}.result.json`), 'utf8'));
+    } catch {
+      meta = null;
+    }
+    if (!meta) {
+      if (!existsSync(path.join(root, `${childId}.jsonl`))) return null;
+      meta = { id: childId, parent: parentId, status: 'running', label: childId, prompt: '' };
+    }
+    let bytes = 0;
+    for (const suffix of ['.jsonl', '.result.json', '.report.txt']) {
+      try {
+        const f = path.join(root, `${childId}${suffix}`);
+        if (existsSync(f)) bytes += statSync(f).size;
+      } catch {}
+    }
+    return childRow(parentId, childId, meta, bytes);
+  }
+
+  function walkParent(parentId) {
+    const root = path.join(sessionsRoot, SUBAGENTS_DIRNAME, parentId);
+    const legacy = [];
+    const work = new Set();
+    const comps = [];
+    let entries = [];
+    try {
+      entries = readdirSync(root, { withFileTypes: true });
+    } catch {
+      return { legacy, work: [], comps };
+    }
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        legacy.push(e.name);
+      } else if (e.isFile()) {
+        if (e.name.startsWith('comp.') && e.name.endsWith('.jsonl')) {
+          const name = e.name.slice(5, -6);
+          if (name) comps.push(name);
+        } else if (e.name.startsWith('work.')) {
+          if (e.name.endsWith('.jsonl')) work.add(e.name.slice(0, -6));
+          else if (e.name.endsWith('.result.json')) work.add(e.name.slice(0, -12));
+        }
+      }
+    }
+    return { legacy, work: [...work], comps };
+  }
+
+  function liveCompanion(parentFolder, name) {
+    for (const run of runs.values()) {
+      if (run.kind !== 'companion' || run.label !== name) continue;
+      if (parentSessionId(run.parent) !== parentFolder) continue;
+      return run;
+    }
+    return null;
+  }
+
+  function evictCompanion(compFile) {
+    const cached = companionSessions.get(compFile);
+    if (!cached) return;
+    companionSessions.delete(compFile);
+    askSeqs.delete(compFile);
+    try {
+      cached.session.dispose();
+    } catch {}
+  }
+
+  function releaseCompanions(parentAgentId) {
+    const dir = baseDir(parentAgentId);
+    for (const compFile of [...companionSessions.keys()]) {
+      if (path.dirname(compFile) !== dir) continue;
+      evictCompanion(compFile);
+    }
+  }
+
+  function companionRow(parentFolder, name) {
+    let bytes = 0;
+    try {
+      bytes = statSync(path.join(sessionsRoot, SUBAGENTS_DIRNAME, parentFolder, `comp.${name}.jsonl`)).size;
+    } catch {}
+    const live = liveCompanion(parentFolder, name);
+    return {
+      parent: parentFolder,
+      id: `comp.${name}`,
+      kind: 'companion',
+      label: name,
+      status: live ? live.status : 'idle',
+      role: null,
+      model: null,
+      thinking: null,
+      prompt: '',
+      error: '',
+      resultPreview: '',
+      startedAt: live?.startedAt ?? null,
+      finishedAt: null,
+      bytes,
+    };
+  }
+
   function list({ session = null } = {}) {
     const root = path.join(sessionsRoot, SUBAGENTS_DIRNAME);
     const out = [];
     const parents = session
-      ? [parentFolderId(session)]
+      ? [parentSessionId(session)]
       : existsSync(root)
         ? readdirSync(root, { withFileTypes: true })
             .filter((e) => e.isDirectory())
             .map((e) => e.name)
         : [];
+    const overlaid = new Set();
     for (const p of parents) {
       const pdir = path.join(root, p);
       if (!existsSync(pdir)) continue;
-      for (const e of readdirSync(pdir, { withFileTypes: true })) {
-        if (!e.isDirectory()) continue;
-        const row = readChildRow(p, e.name);
+      const { legacy, work, comps } = walkParent(p);
+      for (const id of [...legacy, ...work]) {
+        const row = readChildRow(p, id);
         if (!row) continue;
         const live = runs.get(row.id);
         if (live) {
@@ -1233,13 +1612,18 @@ export function createSubagentManager({
         }
         out.push(row);
       }
+      for (const name of comps) {
+        const live = liveCompanion(p, name);
+        if (live) overlaid.add(live.id);
+        out.push(companionRow(p, name));
+      }
     }
     const seen = new Set(out.map((r) => r.id));
     for (const run of runs.values()) {
-      if (seen.has(run.id)) continue;
-      if (session && parentFolderId(run.parent) !== parentFolderId(session)) continue;
+      if (overlaid.has(run.id) || seen.has(run.id)) continue;
+      if (session && parentSessionId(run.parent) !== parentSessionId(session)) continue;
       out.push({
-        parent: parentFolderId(run.parent),
+        parent: parentSessionId(run.parent),
         id: run.id,
         kind: run.kind,
         label: run.label,
@@ -1268,7 +1652,7 @@ export function createSubagentManager({
     const cutoff = parseBefore(before);
     if (before && cutoff === null) return { ok: false, error: `cannot parse --before '${before}'` };
     const parents = session
-      ? [parentFolderId(session)]
+      ? [parentSessionId(session)]
       : readdirSync(root, { withFileTypes: true })
           .filter((e) => e.isDirectory())
           .map((e) => e.name);
@@ -1279,12 +1663,17 @@ export function createSubagentManager({
       const pdir = path.join(root, p);
       if (!existsSync(pdir)) continue;
       touchedParents.add(pdir);
-      for (const e of readdirSync(pdir, { withFileTypes: true })) {
-        if (!e.isDirectory()) continue;
-        const dir = path.join(pdir, e.name);
-        const row = readChildRow(p, e.name);
+      const { legacy, work, comps } = walkParent(p);
+      const targets = [
+        ...legacy.map((id) => ({ id, legacy: true })),
+        ...work.map((id) => ({ id, legacy: false })),
+        ...comps.map((name) => ({ id: `comp.${name}`, comp: name })),
+      ];
+      for (const t of targets) {
+        const row = t.comp ? companionRow(p, t.comp) : readChildRow(p, t.id);
         if (!row) continue;
         if (runs.has(row.id)) continue;
+        if (t.comp && liveCompanion(p, t.comp)) continue;
         if (isLive(row.id, row)) continue;
         if (row.status === 'running') continue;
         if (cutoff !== null) {
@@ -1293,8 +1682,17 @@ export function createSubagentManager({
         }
         try {
           bytes += row.bytes;
-          if (!dryRun) rmSync(dir, { recursive: true, force: true });
-          removed.push({ parent: p, id: e.name, label: row.label, status: row.status, bytes: row.bytes });
+          if (!dryRun) {
+            if (t.legacy) rmSync(path.join(pdir, t.id), { recursive: true, force: true });
+            else if (t.comp) {
+              const compFile = path.join(pdir, `comp.${t.comp}.jsonl`);
+              rmSync(compFile, { force: true });
+              evictCompanion(compFile);
+            } else
+              for (const suffix of ['.jsonl', '.result.json', '.report.txt'])
+                rmSync(path.join(pdir, `${t.id}${suffix}`), { force: true });
+          }
+          removed.push({ parent: p, id: t.id, label: row.label, status: row.status, bytes: row.bytes });
         } catch (err) {
           console.error('[subagents] gc remove failed:', err?.message ?? err);
         }
@@ -1338,6 +1736,25 @@ export function createSubagentManager({
     return n;
   }
 
+  function flipRunningResult(resultPath) {
+    try {
+      const meta = JSON.parse(readFileSync(resultPath, 'utf8'));
+      if (meta.status !== 'running') return 0;
+      meta.status = 'interrupted';
+      meta.error = 'backend restarted while the sub-agent was running';
+      meta.updatedAt = nowLabel();
+      writeFileSync(resultPath, `${JSON.stringify(meta, null, 2)}\n`);
+      return 1;
+    } catch {
+      return 0;
+    }
+  }
+
+  function writeInterruptedResult(resultPath, meta) {
+    writeFileSync(resultPath, `${JSON.stringify(meta, null, 2)}\n`);
+    return 1;
+  }
+
   function sweepInterrupted() {
     const root = path.join(sessionsRoot, SUBAGENTS_DIRNAME);
     if (!existsSync(root)) return 0;
@@ -1346,18 +1763,48 @@ export function createSubagentManager({
       if (!p.isDirectory()) continue;
       const pdir = path.join(root, p.name);
       for (const e of readdirSync(pdir, { withFileTypes: true })) {
-        if (!e.isDirectory()) continue;
-        const resultPath = path.join(pdir, e.name, 'result.json');
-        if (!existsSync(resultPath)) continue;
-        try {
-          const meta = JSON.parse(readFileSync(resultPath, 'utf8'));
-          if (meta.status !== 'running') continue;
-          meta.status = 'interrupted';
-          meta.error = 'backend restarted while the sub-agent was running';
-          meta.updatedAt = nowLabel();
-          writeFileSync(resultPath, `${JSON.stringify(meta, null, 2)}\n`);
-          n++;
-        } catch {}
+        if (e.isDirectory()) {
+          const dir = path.join(pdir, e.name);
+          const resultPath = path.join(dir, 'result.json');
+          if (existsSync(resultPath)) {
+            n += flipRunningResult(resultPath);
+            continue;
+          }
+          const transcriptPath = path.join(dir, 'transcript.jsonl');
+          if (!existsSync(transcriptPath)) continue;
+          const ts = statSync(transcriptPath).mtimeMs;
+          n += writeInterruptedResult(resultPath, {
+            id: e.name,
+            parent: p.name,
+            status: 'interrupted',
+            error: 'backend restarted while the sub-agent was running',
+            startedAt: ts,
+            finishedAt: ts,
+            transcript: transcriptPath,
+          });
+          continue;
+        }
+        if (!e.isFile()) continue;
+        if (e.name.startsWith('work.') && e.name.endsWith('.result.json')) {
+          n += flipRunningResult(path.join(pdir, e.name));
+          continue;
+        }
+        if (!e.name.startsWith('work.') || !e.name.endsWith('.jsonl')) continue;
+        const stem = e.name.slice(0, -'.jsonl'.length);
+        if (runs.has(stem)) continue;
+        const resultPath = path.join(pdir, `${stem}.result.json`);
+        if (existsSync(resultPath)) continue;
+        const transcriptPath = path.join(pdir, e.name);
+        const ts = statSync(transcriptPath).mtimeMs;
+        n += writeInterruptedResult(resultPath, {
+          id: stem,
+          parent: p.name,
+          status: 'interrupted',
+          error: 'backend restarted while the sub-agent was running',
+          startedAt: ts,
+          finishedAt: ts,
+          transcript: transcriptPath,
+        });
       }
     }
     return n;
@@ -1367,5 +1814,5 @@ export function createSubagentManager({
     governor.setLimits(next ?? {});
   }
 
-  return { toolsFor, runWorkflow, list, gc, abortForParent, sweepInterrupted, setLimits };
+  return { toolsFor, runWorkflow, list, gc, abortForParent, sweepInterrupted, setLimits, releaseCompanions };
 }

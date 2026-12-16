@@ -6,8 +6,6 @@ const PRODUCT_SKILLS = path.join(PRODUCT_ROOT, 'skills');
 
 const SKILLS = ['pdca', 'debug', 'pi-studio-services', 'forum'];
 const GENERIC_NON_PRODUCT_PAIR_SKILLS = new Set(['pdca', 'debug', 'forum']);
-const ROLE_SKILLS = ['pdca', 'debug'];
-const VALID_TIERS = new Set(['high', 'mid', 'low']);
 
 function makeReporter() {
   let failed = false;
@@ -69,8 +67,8 @@ function leakRefs(name, content) {
   const ancestorSkillDirs = ancestorProjectSkillDirs(PRODUCT_ROOT);
   console.log('pi-agent-studio product skills guard');
   console.log(
-    'rules: product skills must have valid frontmatter, pass workspace/machine leak checks, ship valid roles.json',
-    'where declared, and never be shadowed by duplicate copies under an ancestor .pi/skills directory',
+    'rules: product skills must have valid frontmatter, pass workspace/machine leak checks,',
+    'and never be shadowed by duplicate copies under an ancestor .pi/skills directory',
   );
 
   for (const name of SKILLS) {
@@ -97,53 +95,13 @@ function leakRefs(name, content) {
     report(`${name}: product SKILL.md free of machine/workspace leaks`, refs.length === 0, refs.join(', '));
 
     const shadows = ancestorSkillDirs
-      .flatMap((dir) => [path.join(dir, name, 'SKILL.md'), path.join(dir, name, 'roles.json')])
+      .flatMap((dir) => [path.join(dir, name, 'SKILL.md')])
       .filter((p) => fs.existsSync(p));
     report(
       `${name}: no duplicate copy in ancestor .pi/skills shadowing the product skill`,
       shadows.length === 0,
       shadows.join(', '),
     );
-
-    if (ROLE_SKILLS.includes(name)) {
-      const productRoles = path.join(PRODUCT_SKILLS, name, 'roles.json');
-      report(`${name}: product roles.json exists`, fs.existsSync(productRoles), productRoles);
-      if (fs.existsSync(productRoles)) {
-        const rawRoles = fs.readFileSync(productRoles, 'utf-8');
-        let rolesObj = null;
-        let parseErr = '';
-        try {
-          rolesObj = JSON.parse(rawRoles);
-        } catch (err) {
-          parseErr = String(err?.message ?? err);
-        }
-        const entries =
-          rolesObj && typeof rolesObj.roles === 'object' && rolesObj.roles !== null
-            ? Object.entries(rolesObj.roles)
-            : [];
-        const validEntries =
-          entries.length > 0 &&
-          entries.every(
-            ([, entry]) =>
-              entry &&
-              typeof entry === 'object' &&
-              VALID_TIERS.has(entry.tier) &&
-              typeof entry.contract === 'string' &&
-              entry.contract.trim() !== '',
-          );
-        report(
-          `${name}: product roles.json valid with non-empty role entries`,
-          parseErr === '' && validEntries,
-          parseErr || `roles=${entries.map(([k]) => k).join(',')}`,
-        );
-        const roleRefs = leakRefs(name, rawRoles);
-        report(
-          `${name}: product roles.json free of machine/workspace leaks`,
-          roleRefs.length === 0,
-          roleRefs.join(', '),
-        );
-      }
-    }
   }
 
   process.exit(isFailed() ? 1 : 0);

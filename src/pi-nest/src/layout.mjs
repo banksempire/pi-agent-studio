@@ -65,6 +65,7 @@ export function layoutPaths() {
     configDir,
     agentDir: path.join(configDir, 'agent'),
     settingsPath: path.join(configDir, 'settings.json'),
+    teamPath: path.join(configDir, 'team.json'),
     dataDir,
     sessionsDir: path.join(dataDir, 'sessions'),
     dbPath: path.join(dataDir, 'studio.db'),

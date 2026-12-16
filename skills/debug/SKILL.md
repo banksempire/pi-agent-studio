@@ -5,7 +5,7 @@ description: "Structured debugging loop — Observe (capture & freeze state, rep
 
 # Debug
 
-Five-phase loop for bugs the main agent judges big or the user explicitly names: Observe, Hypothesis, Test, Fix, Verify. The unit of progress is not a fix, it is one loop turn that eliminated uncertainty — the loop exits only when a single surviving hypothesis explains every observed fact and the fix falls out mechanically. Ends at stop-and-report; merges stay user-initiated. Sub-agents do the token-heavy work (exploration, reproduction, experiments, the fix loop, final verification); hypotheses and decisions stay with the coordinator.
+Five-phase loop for bugs the main agent judges big or the user explicitly names: Observe, Hypothesis, Test, Fix, Verify. The unit of progress is not a fix, it is one loop turn that eliminated uncertainty — the loop exits only when a single surviving hypothesis explains every observed fact and the fix falls out mechanically. Ends at stop-and-report; merges stay user-initiated. Sub-agents do the token-heavy work (exploration, reproduction, experiments, the fix loop, final verification); hypotheses and decisions stay with the main agent.
 
 ## When
 
@@ -20,7 +20,7 @@ Five-phase loop for bugs the main agent judges big or the user explicitly names:
 |---|---|
 | Observe / explore | `debug-explorer` (optional) |
 | Observe / reproduce | `debug-runner` |
-| Hypothesis | coordinator only — never delegated |
+| Hypothesis | the main agent only — never delegated |
 | Test | `debug-runner` |
 | Fix | `debug-fixer` |
 | Verify | `debug-verifier` (always) |
@@ -29,25 +29,25 @@ Five-phase loop for bugs the main agent judges big or the user explicitly names:
 
 - **Capture & freeze state**: record the exact failure symptom — error message, stack trace, exit code, or wrong output — and the environment: commit SHA, dependency versions, OS/runtime, config flags, sample payload or seed. Facts, not interpretation.
 - **Reproduce deterministically before editing code.** The reproduce child (role `debug-runner`) builds and iterates a minimal reproducer in `/tmp` until it fails reliably; intermittent → log inputs, timing, and state transitions until a minimal reproduction exists. Its report carries the script path, the raw failing output byte-exact, and the environment facts.
-- Not reproducible → the child reports exactly what it tried; the coordinator decides what only the user can supply (some bugs reproduce only on the user's environment) and asks the user for precisely that.
-- Optional explore child (role `debug-explorer`) maps the ground: entry points, data flow, config, and the system layers the symptom crosses — client/input, business logic, data/storage, external network/runtime — with file paths and line numbers. Runtime environment (service status, ports) stays with the coordinator: status CLIs are one-liners.
+- Not reproducible → the child reports exactly what it tried; the main agent decides what only the user can supply (some bugs reproduce only on the user's environment) and asks the user for precisely that.
+- Optional explore child (role `debug-explorer`) maps the ground: entry points, data flow, config, and the system layers the symptom crosses — client/input, business logic, data/storage, external network/runtime — with file paths and line numbers. Runtime environment (service status, ports) stays with the main agent: status CLIs are one-liners.
 - Never theorize without a reproducer. Probes are disposable — `/tmp` scripts, log captures, temporary instrumentation — discovery only; the guard is the committed regression test.
 
 ## Hypothesis
 
 - Convert evidence into **≥2 competing falsifiable hypotheses** ("stale cache entry returned before TTL expiry", "off-by-one slice index on empty input"), each predicting a different observable outcome — one hypothesis is a guess; two that predict differently is a test.
 - Keep a **hypothesis ledger** — hypothesis × discriminating experiment × outcome. Discarded hypotheses stay recorded with the evidence that killed them; the ledger lands in the final report.
-- Never delegated: hypothesis formation needs the full evidence picture only the coordinator holds, and it costs a few tokens.
+- Never delegated: hypothesis formation needs the full evidence picture only the main agent holds, and it costs a few tokens.
 - Read the actual code path at the failing revision — the file, the branch actually taken — not memory of it.
 - Two experiments in a row surprise you → the mental model is wrong: rebuild hypotheses before a third experiment.
 
 ## Test
 
-- The coordinator picks the **cheapest experiment that discriminates** between hypotheses — an outcome that differs per hypothesis is decisive whichever way it goes; never one that merely confirms the favorite. `git bisect` is the archetype: every run halves the space regardless of outcome.
+- The main agent picks the **cheapest experiment that discriminates** between hypotheses — an outcome that differs per hypothesis is decisive whichever way it goes; never one that merely confirms the favorite. `git bisect` is the archetype: every run halves the space regardless of outcome.
 - Bisect along the boundaries first: recent changes (`git bisect`, recent diffs when a working baseline exists), system layers (client/input, logic, data/storage, network/runtime), reduced inputs (smallest case that still triggers).
 - **One experiment per child run** (role `debug-runner`): it executes exactly the probe specified and reports raw output byte-exact plus which hypotheses the outcome keeps or kills. Instrumentation at layer boundaries — targeted logs, assertions, breakpoints; narrow edits, never broad. Inspect actual values at the failure point, not assumed types, nullability, ordering, or concurrency timing. Check logs and metrics around the failure timestamp for correlated errors or resource exhaustion.
-- Experiments that need code changes — including `git bisect` runs, which check out commits and would dirty a shared checkout — run in **throwaway task worktrees**. Create the dev branch at the first code-touching experiment and reuse it for the fix; provision one disposable git worktree per experiment (`git worktree add`). The child edits code there; the experiment branch is **never merged back** — delete the worktree and branch when the experiment is dead or the loop closes (`git worktree remove` + `git branch -D`). Children never branch or commit — the coordinator owns version control.
-- Timebox experiment children generously — a timed-out child reports only its failure; its findings are lost. One loop turn = one ledger update; loop rate beats plan quality.
+- Experiments that need code changes — including `git bisect` runs, which check out commits and would dirty a shared checkout — run in **throwaway task worktrees**. Create the dev branch at the first code-touching experiment and reuse it for the fix; provision one disposable git worktree per experiment (`git worktree add`). The child edits code there; the experiment branch is **never merged back** — delete the worktree and branch when the experiment is dead or the loop closes (`git worktree remove` + `git branch -D`). Children never branch or commit — the main agent (or the coordinator companion where its role grants it) owns version control.
+- One loop turn = one ledger update; loop rate beats plan quality.
 - Hypothesis false → back to Hypothesis: make new, update, or test the next. True → Fix.
 - Cap: ~5 discriminating experiments without a unique surviving hypothesis → stop and report the ledger as it stands.
 
@@ -57,7 +57,7 @@ Five-phase loop for bugs the main agent judges big or the user explicitly names:
   1. **Red** — write the failing regression test first, run it, watch it fail **for the right reason**: because the bug exists, not a typo or missing setup; confirm it covers the reproduction case. A test that cannot fail is testing nothing.
   2. **Green** — the smallest clean fix that addresses the root cause rather than masking symptoms — no swallowed exceptions, no arbitrary sleeps, no special-casing the observed input. Disqualifiers: symptom patched where it surfaced instead of where the bad value originates; the failing input special-cased while the same failure mode still reaches other inputs; the signal suppressed along with the symptom.
   3. **Refactor** — cleanup under the test's safety net, then loop.
-- The fixer runs the checks relevant to its change in its worktree and reports exact commands and results. Children never commit — the coordinator reads the actual diff in the task worktree (never just the child's summary), commits it on the task branch, merges the task branch into the dev branch, then removes the task worktree and task branch.
+- The fixer runs the checks relevant to its change in its worktree and reports exact commands and results. Children never commit — the main agent (or the coordinator companion where its role grants it) reads the actual diff in the task worktree (never just the child's summary), commits it on the task branch, merges the task branch into the dev branch, then removes the task worktree and task branch.
 
 ## Verify — always
 

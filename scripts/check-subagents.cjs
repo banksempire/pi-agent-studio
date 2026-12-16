@@ -1,6 +1,3 @@
-// check:subagents — workflow runner contract: model/thinking resolution (session
-// inheritance, provider-qualified overrides), seconds timeouts (unbounded default), provider-error
-// surfacing, timed-out child cleanup semantics, feed, governor lanes, gc, http surface.
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -112,19 +109,31 @@ function childPrompts() {
     .map((l) => JSON.parse(l));
 }
 
-function subagentDirs(parent) {
+function subagentRunIds(parent) {
   const dir = path.join(SESSIONS_ROOT, '_subagents', parent);
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((e) => fs.existsSync(path.join(dir, e, 'result.json')));
+  const ids = new Set();
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.isDirectory()) {
+      if (fs.existsSync(path.join(dir, e.name, 'result.json'))) ids.add(e.name);
+    } else if (e.name.startsWith('work.')) {
+      if (e.name.endsWith('.jsonl')) ids.add(e.name.slice(0, -6));
+      else if (e.name.endsWith('.result.json')) ids.add(e.name.slice(0, -12));
+    }
+  }
+  return [...ids];
 }
 
 function readChildResults(parent) {
   const dir = path.join(SESSIONS_ROOT, '_subagents', parent);
   if (!fs.existsSync(dir)) return [];
   const out = [];
-  for (const e of fs.readdirSync(dir)) {
-    const f = path.join(dir, e, 'result.json');
-    if (!fs.existsSync(f)) continue;
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    let f = null;
+    if (e.isDirectory()) f = path.join(dir, e.name, 'result.json');
+    else if (e.isFile() && e.name.startsWith('work.') && e.name.endsWith('.result.json'))
+      f = path.join(dir, e.name);
+    if (!f || !fs.existsSync(f)) continue;
     try {
       out.push(JSON.parse(fs.readFileSync(f, 'utf8')));
     } catch {}
@@ -248,7 +257,7 @@ async function engineTests() {
   report(
     'bare node rejected: the session model is no longer an implicit fallback',
     !vPlain.ok &&
-      vPlain.error.includes('must set a model (plus thinking), a tier, or a registered role') &&
+      vPlain.error.includes('must set a model (plus thinking), a tier, or a team role') &&
       vPlain.error.includes('no longer an implicit fallback'),
     vPlain.error ?? 'accepted',
   );
@@ -412,9 +421,7 @@ async function engineTests() {
   okColl.push({ role: 'assistant', content: [{ type: 'text', text: 'fine' }], stopReason: 'stop' });
   report('collector clean when no error stop', okColl.error() === null, String(okColl.error()));
 
-  console.log(
-    'spec contract (explicit model or tier per node, provider-qualified overrides, seconds timeouts)',
-  );
+  console.log('spec contract (explicit model or tier per node, provider-qualified overrides)');
   const vSpecDefaults = engine.validateSpec({
     name: 'inh',
     model: 'prov/model-x',
@@ -458,37 +465,28 @@ async function engineTests() {
   const vThinkOnly = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', thinking: 'high' }] });
   report(
     'node thinking alone rejected: no model, tier, or role to anchor it',
-    !vThinkOnly.ok && vThinkOnly.error.includes('a tier, or a registered role'),
+    !vThinkOnly.ok && vThinkOnly.error.includes('a tier, or a team role'),
     vThinkOnly.error,
   );
-  const vTo = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
+  const vToGone = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
   report(
-    'timeout in seconds flows to node',
-    vTo.ok && vTo.normalized.nodes[0].timeout === 5,
-    vTo.error ?? '',
+    'timeout rejected with the no-PAS-level-timeouts contract error',
+    !vToGone.ok &&
+      vToGone.error ===
+        "node 'a': timeout is no longer part of the contract - no PAS-level timeouts; Stop is the interrupt",
+    vToGone.error ?? 'accepted',
   );
-  const vToAbsent = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x' }] });
+  const vToZeroGone = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 0 }] });
   report(
-    'timeout absent means unbounded (null)',
-    vToAbsent.ok && vToAbsent.normalized.nodes[0].timeout === null,
+    'any timeout value rejects with the same contract error',
+    !vToZeroGone.ok && vToZeroGone.error === vToGone.error,
+    vToZeroGone.error ?? 'accepted',
   );
-  const vToZero = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 0 }] });
+  const vToNoField = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x' }] });
   report(
-    'timeout zero rejected',
-    !vToZero.ok && vToZero.error.includes('positive number of seconds'),
-    vToZero.error,
-  );
-  const vToNeg = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: -2 }] });
-  report(
-    'timeout negative rejected',
-    !vToNeg.ok && vToNeg.error.includes('positive number of seconds'),
-    vToNeg.error,
-  );
-  const vToNone = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 'none' }] });
-  report(
-    "timeout 'none' no longer part of the contract",
-    !vToNone.ok && vToNone.error.includes('positive number of seconds'),
-    vToNone.error,
+    'timeout is gone from the contract: normalization carries no timeout field',
+    vToNoField.ok && !('timeout' in vToNoField.normalized.nodes[0]),
+    vToNoField.error ?? JSON.stringify(vToNoField.normalized?.nodes?.[0]),
   );
   const vDefaults = engine.validateSpec({
     defaults: { model: 'prov/m' },
@@ -592,131 +590,73 @@ async function engineTests() {
     vSpecModelNodeModelNoThink.error,
   );
 
-  console.log('role registry (discovery, strict validation)');
-  const rolesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'roles-'));
-  const w = (rel, body) => {
-    fs.mkdirSync(path.dirname(path.join(rolesRoot, rel)), { recursive: true });
-    fs.writeFileSync(path.join(rolesRoot, rel), body);
+  console.log('team (seed from package default, strict validation, validateSpec roles)');
+  const { loadTeam } = await import(pathToFileURL(path.join(NEST, 'team.mjs')).href);
+  const team = loadTeam();
+  report(
+    'loadTeam seeds team.json byte-identical to the package default',
+    fs.readFileSync(team.path).equals(fs.readFileSync(team.defaultPath)),
+    team.path,
+  );
+  const expectedTiers = {
+    'debug-explorer': 'mid',
+    'debug-fixer': 'mid',
+    'debug-runner': 'mid',
+    'debug-verifier': 'high',
+    'pdca-checker': 'high',
+    'pdca-coder': 'mid',
+    'pdca-coordinator': 'high',
+    'pdca-ep-reviewer': 'high',
+    'pdca-explorer': 'mid',
   };
-  w(
-    'agent/skills/beta/roles.json',
-    JSON.stringify({
-      roles: {
-        r1: { tier: 'mid', contract: 'BETA-CONTRACT' },
-        bad: { tier: 'huge', contract: 'BETA-CONTRACT' },
-        empty: { tier: 'low', contract: '   ' },
-        shaped: { tier: 'low' },
-      },
-    }),
-  );
-  w(
-    'ws/deep/.pi/skills/alpha/roles.json',
-    JSON.stringify({ roles: { r1: { tier: 'high', contract: 'ALPHA-CONTRACT' } } }),
-  );
-  w(
-    'ws/deep/.pi/skills/twin/roles.json',
-    JSON.stringify({ roles: { r1: { tier: 'high', contract: 'TWIN-DEEP-CONTRACT' } } }),
-  );
-  w(
-    'ws/.pi/skills/twin/roles.json',
-    JSON.stringify({ roles: { r1: { tier: 'low', contract: 'TWIN-UP-CONTRACT' } } }),
-  );
-  w('ws/.pi/skills/broken/roles.json', '{not json');
-  w(
-    'ws/.agents/skills/delta/roles.json',
-    JSON.stringify({ roles: { probe: { tier: 'low', contract: 'DELTA-CONTRACT' } } }),
-  );
-  fs.mkdirSync(path.join(rolesRoot, 'ws', '.pi', 'skills', 'noroles'), { recursive: true });
-  const origConsoleError = console.error;
-  let roleWarnings = 0;
-  console.error = () => {
-    roleWarnings += 1;
-  };
-  let reg;
-  try {
-    reg = engine.loadRoleRegistry({
-      cwd: path.join(rolesRoot, 'ws', 'deep'),
-      agentDir: path.join(rolesRoot, 'agent'),
-    });
-  } finally {
-    console.error = origConsoleError;
-  }
   report(
-    'loadRoleRegistry discovers agentDir + cwd + ancestor .pi/.agents skills, names namespaced skill-key',
-    JSON.stringify([...reg.keys()].sort()) ===
-      JSON.stringify([
-        'alpha-r1',
-        'beta-r1',
-        'debug-explorer',
-        'debug-fixer',
-        'debug-runner',
-        'debug-verifier',
-        'delta-probe',
-        'pdca-checker',
-        'pdca-coder',
-        'pdca-ep-reviewer',
-        'pdca-explorer',
-        'twin-r1',
-      ]),
-    JSON.stringify([...reg.keys()].sort()),
+    'seeded team carries the nine product roles with their tiers and non-empty prompts',
+    JSON.stringify([...team.roles.keys()].sort()) === JSON.stringify(Object.keys(expectedTiers)) &&
+      Object.entries(expectedTiers).every(
+        ([k, t]) =>
+          team.roles.get(k)?.tier === t &&
+          team.roles.get(k)?.prompt?.length > 0 &&
+          team.roles.get(k)?.description?.length > 0,
+      ),
+    JSON.stringify([...team.roles.keys()].sort()),
   );
   report(
-    'product package skills register their roles (pdca-*/debug-*) with contracts and tiers',
-    [
-      'debug-explorer',
-      'debug-fixer',
-      'debug-runner',
-      'debug-verifier',
-      'pdca-checker',
-      'pdca-coder',
-      'pdca-ep-reviewer',
-      'pdca-explorer',
-    ].every((k) => reg.get(k)?.contract?.length > 0 && ['high', 'mid', 'low'].includes(reg.get(k)?.tier)) &&
-      reg.get('pdca-checker')?.tier === 'high' &&
-      reg.get('pdca-ep-reviewer')?.tier === 'high' &&
-      reg.get('debug-verifier')?.tier === 'high',
-    JSON.stringify(reg.get('pdca-checker')),
+    'team roles default to read mode and empty tools (the write-mode coordinator excepted)',
+    [...team.roles.values()].every(
+      (r) =>
+        r.name === 'pdca-coordinator' ||
+        (r.mode === 'read' && Array.isArray(r.tools) && r.tools.length === 0),
+    ),
+  );
+  const vRoleOnly = engine.validateSpec(
+    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }] },
+    team.roles,
   );
   report(
-    'agentDir skills are scanned before the cwd walk-up',
-    reg.get('beta-r1')?.contract === 'BETA-CONTRACT',
-  );
-  report(
-    'nearest twin wins over the ancestor twin (first scan wins)',
-    reg.get('twin-r1')?.contract === 'TWIN-DEEP-CONTRACT' && reg.get('twin-r1')?.tier === 'high',
-    JSON.stringify(reg.get('twin-r1')),
-  );
-  report(
-    'malformed files/entries warn on stderr and skip; a skill dir without roles.json is silently ignored',
-    roleWarnings === 5 &&
-      reg.get('beta-bad') === undefined &&
-      reg.get('beta-empty') === undefined &&
-      reg.get('beta-shaped') === undefined &&
-      ![...reg.keys()].some((k) => k.startsWith('broken-')),
-    String(roleWarnings),
-  );
-  const vRoleOnly = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', role: 'alpha-r1' }] }, reg);
-  report(
-    'registered role satisfies resolution and normalizes contract + roleTier',
+    'team role satisfies resolution and normalizes prompt + roleTier with no roleMode/roleTools fields',
     vRoleOnly.ok &&
-      vRoleOnly.normalized.nodes[0].role === 'alpha-r1' &&
-      vRoleOnly.normalized.nodes[0].roleContract === 'ALPHA-CONTRACT' &&
-      vRoleOnly.normalized.nodes[0].roleTier === 'high',
+      vRoleOnly.normalized.nodes[0].role === 'pdca-checker' &&
+      vRoleOnly.normalized.nodes[0].roleContract === team.roles.get('pdca-checker').prompt &&
+      vRoleOnly.normalized.nodes[0].roleTier === 'high' &&
+      !('roleMode' in vRoleOnly.normalized.nodes[0]) &&
+      !('roleTools' in vRoleOnly.normalized.nodes[0]),
     vRoleOnly.error ?? JSON.stringify(vRoleOnly.normalized?.nodes?.[0]),
   );
   const vCustomBare = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', role: 'custom' }] });
   report(
     'custom alone fails validation (satisfies nothing)',
-    !vCustomBare.ok && vCustomBare.error.includes('a tier, or a registered role'),
+    !vCustomBare.ok && vCustomBare.error.includes('a tier, or a team role'),
     vCustomBare.error ?? 'accepted',
   );
   const vCustomTier = engine.validateSpec({ tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 'custom' }] });
   report(
-    'custom with a tier passes with no contract and no roleTier',
+    'custom with a tier passes with no contract, no roleTier, and no roleMode/roleTools fields',
     vCustomTier.ok &&
       vCustomTier.normalized.nodes[0].role === 'custom' &&
       vCustomTier.normalized.nodes[0].roleContract === null &&
-      vCustomTier.normalized.nodes[0].roleTier === null,
+      vCustomTier.normalized.nodes[0].roleTier === null &&
+      !('roleMode' in vCustomTier.normalized.nodes[0]) &&
+      !('roleTools' in vCustomTier.normalized.nodes[0]),
     vCustomTier.error ?? '',
   );
   const vRoleType = engine.validateSpec({ tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 7 }] });
@@ -728,12 +668,12 @@ async function engineTests() {
     vRoleType.error ?? 'accepted',
   );
   const vRolePad = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: '  alpha-r1  ', tier: 'low' }] },
-    reg,
+    { nodes: [{ id: 'a', prompt: 'x', role: '  pdca-checker  ', tier: 'low' }] },
+    team.roles,
   );
   report(
     'whitespace-padded role resolves after trim',
-    vRolePad.ok && vRolePad.normalized.nodes[0].role === 'alpha-r1',
+    vRolePad.ok && vRolePad.normalized.nodes[0].role === 'pdca-checker',
     vRolePad.error ?? '',
   );
   const vRoleBlank = engine.validateSpec({
@@ -746,29 +686,29 @@ async function engineTests() {
     vRoleBlank.error ?? '',
   );
   const vGhost = engine.validateSpec(
-    { tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 'alpha-check' }] },
-    reg,
+    { tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 'no-such-role' }] },
+    team.roles,
   );
   report(
-    'unknown role rejected listing the registered names',
+    'unknown role rejected listing the team names',
     !vGhost.ok &&
-      vGhost.error.includes("unknown role 'alpha-check'") &&
-      vGhost.error.includes('alpha-r1') &&
-      vGhost.error.includes('delta-probe'),
+      vGhost.error.includes("unknown role 'no-such-role'") &&
+      vGhost.error.includes('pdca-checker') &&
+      vGhost.error.includes('debug-verifier'),
     vGhost.error ?? 'accepted',
   );
   const vGhostNoReg = engine.validateSpec({
     tier: 'low',
-    nodes: [{ id: 'a', prompt: 'x', role: 'alpha-r1' }],
+    nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }],
   });
   report(
-    'unknown role with no registry lists none',
-    !vGhostNoReg.ok && vGhostNoReg.error.includes('registered roles: none'),
+    'unknown role with no team lists none',
+    !vGhostNoReg.ok && vGhostNoReg.error.includes('team roles: none'),
     vGhostNoReg.error ?? 'accepted',
   );
   const vRoleAndTier = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: 'alpha-r1', tier: 'low' }] },
-    reg,
+    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker', tier: 'low' }] },
+    team.roles,
   );
   report(
     'role + node tier accepted (node tier wins at runtime)',
@@ -776,13 +716,93 @@ async function engineTests() {
     vRoleAndTier.error ?? '',
   );
   const vRoleAndModel = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: 'alpha-r1', model: 'prov/m', thinking: 'off' }] },
-    reg,
+    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker', model: 'prov/m', thinking: 'off' }] },
+    team.roles,
   );
   report(
     'role + node model accepted (model wins, contract still applies)',
-    vRoleAndModel.ok && vRoleAndModel.normalized.nodes[0].roleContract === 'ALPHA-CONTRACT',
+    vRoleAndModel.ok &&
+      vRoleAndModel.normalized.nodes[0].roleContract === team.roles.get('pdca-checker').prompt,
     vRoleAndModel.error ?? '',
+  );
+  const teamFileBytes = fs.readFileSync(team.path);
+  const editedRoles = JSON.parse(teamFileBytes.toString());
+  editedRoles.roles = editedRoles.roles.filter((r) => r.name !== 'pdca-checker');
+  fs.writeFileSync(team.path, `${JSON.stringify(editedRoles, null, 2)}\n`);
+  const editedBytes = fs.readFileSync(team.path);
+  const editedTeam = loadTeam();
+  report(
+    'edited team file read as-is (removed role gone, no re-seed)',
+    editedTeam.roles.size === 8 &&
+      !editedTeam.roles.has('pdca-checker') &&
+      editedBytes.equals(fs.readFileSync(team.path)),
+    String(editedTeam.roles.size),
+  );
+  const vMissing = engine.validateSpec(
+    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }] },
+    editedTeam.roles,
+  );
+  report(
+    'role removed from the team file fails validateSpec with unknown role',
+    !vMissing.ok && vMissing.error.includes("unknown role 'pdca-checker'"),
+    vMissing.error ?? 'accepted',
+  );
+  fs.writeFileSync(team.path, teamFileBytes);
+  const writeTeam = (roles) => fs.writeFileSync(team.path, JSON.stringify({ roles }));
+  const teamMalformed = (roles) => {
+    writeTeam(roles);
+    try {
+      loadTeam();
+    } catch (e) {
+      return e;
+    }
+    return null;
+  };
+  const mShape = teamMalformed(null);
+  fs.writeFileSync(team.path, '{not json');
+  const mBadJson = (() => {
+    try {
+      loadTeam();
+    } catch (e) {
+      return e;
+    }
+    return null;
+  })();
+  const mDup = teamMalformed([
+    { name: 'dup', description: 'd', prompt: 'p', tier: 'high' },
+    { name: 'dup', description: 'd', prompt: 'p', tier: 'low' },
+  ]);
+  const mTier = teamMalformed([{ name: 'bad-tier', description: 'd', prompt: 'p', tier: 'huge' }]);
+  const mName = teamMalformed([{ name: 'Bad Name', description: 'd', prompt: 'p', tier: 'low' }]);
+  const mPrompt = teamMalformed([{ name: 'no-prompt', description: 'd', tier: 'low' }]);
+  report(
+    'malformed team files throw with the malformed-team error',
+    mShape instanceof Error &&
+      mShape.message.includes('must be a JSON object with a "roles" array') &&
+      mBadJson instanceof Error &&
+      /team file .* is malformed:/.test(mBadJson.message) &&
+      [mDup, mTier, mName, mPrompt].every(
+        (e) => e instanceof Error && /team file .* is malformed:/.test(e.message),
+      ) &&
+      mDup.message.includes("duplicate role name 'dup'") &&
+      mTier.message.includes('tier must be one of') &&
+      mName.message.includes('must match') &&
+      mPrompt.message.includes('prompt must be a non-empty string'),
+    JSON.stringify([
+      mShape?.message,
+      mBadJson?.message,
+      mDup?.message,
+      mTier?.message,
+      mName?.message,
+      mPrompt?.message,
+    ]),
+  );
+  fs.writeFileSync(team.path, teamFileBytes);
+  const restored = loadTeam();
+  report(
+    'restored team loads again with the nine roles',
+    restored.roles.size === 9 && fs.readFileSync(team.path).equals(teamFileBytes),
+    String(restored.roles.size),
   );
 
   console.log('model resolution (qualified only)');
@@ -946,8 +966,8 @@ async function managerTests() {
 
   const tools = manager.toolsFor(parentId);
   report(
-    'tool: workflow + forum tools registered',
-    tools.map((t) => t.name).join(',') === 'workflow,forum-read,forum-write,url-read',
+    'tool: workflow + forum tools + ask registered',
+    tools.map((t) => t.name).join(',') === 'workflow,forum-read,forum-write,url-read,ask',
   );
   const commandUnion = (t) => (t?.parameters?.properties?.command?.anyOf ?? []).map((l) => l.const).join(',');
   const writeTool = tools.find((t) => t.name === 'forum-write');
@@ -1020,15 +1040,15 @@ async function managerTests() {
 
   const wfDef = tools.find((t) => t.name === 'workflow');
   report(
-    'workflow guidelines require an explicit model, tier, or registered role per node',
-    wfDef.promptGuidelines.some((g) =>
-      /Every node needs an explicit model, tier, or registered role/.test(g),
-    ),
+    'workflow guidelines require an explicit model, tier, or team role per node',
+    wfDef.promptGuidelines.some((g) => /Every node needs an explicit model, tier, or a team role/.test(g)),
   );
   report(
-    'workflow description documents role contracts (registered names, custom, precedence, strict lookup)',
-    wfDef.description.includes('<skill>-<key>') &&
-      wfDef.description.includes('registered role') &&
+    'workflow description documents role contracts (team file, custom, precedence, strict lookup)',
+    wfDef.description.includes('team file') &&
+      wfDef.description.includes('team.json') &&
+      !wfDef.description.includes('roles.json') &&
+      !wfDef.description.includes('<skill>-<key>') &&
       wfDef.description.includes('node tier > role tier > spec') &&
       wfDef.description.includes('"custom"'),
   );
@@ -1052,9 +1072,11 @@ async function managerTests() {
       wfDef.parameters.properties.spec.description.includes('coordinator chooses per node'),
   );
   report(
-    'workflow spec schema documents role as a registered name or custom',
+    'workflow spec schema documents role as a team role name or custom',
     wfDef.parameters.properties.spec.description.includes('role?') &&
-      wfDef.parameters.properties.spec.description.includes('"<skill>-<key>"') &&
+      wfDef.parameters.properties.spec.description.includes('team role name from the team file') &&
+      !wfDef.parameters.properties.spec.description.includes('roles.json') &&
+      !wfDef.parameters.properties.spec.description.includes('<skill>-<key>') &&
       wfDef.parameters.properties.spec.description.includes('"custom"') &&
       wfDef.parameters.properties.spec.description.includes('node tier > role tier > spec tier'),
   );
@@ -1126,12 +1148,18 @@ async function managerTests() {
     readChildResults('parent-1').find((r) => r.prompt === 'audit the config file')?.result ===
       'stub sub-agent result: audit the config file',
   );
-  const dirs = subagentDirs('parent-1');
-  report('result.json written per child', dirs.length === 2, String(dirs.length));
-  const transcriptOk = dirs.every((d) =>
-    fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1', d, 'transcript.jsonl')),
+  const runIds = subagentRunIds('parent-1');
+  report('result.json written per child (flat run files)', runIds.length === 2, String(runIds.length));
+  const parentRunDir = path.join(SESSIONS_ROOT, '_subagents', 'parent-1');
+  report(
+    'flat runs carry work.<node>.<run>.jsonl + .result.json + .report.txt with no per-run directory',
+    runIds.every((id) =>
+      ['.jsonl', '.result.json', '.report.txt'].every((sfx) =>
+        fs.existsSync(path.join(parentRunDir, `${id}${sfx}`)),
+      ),
+    ) && fs.readdirSync(parentRunDir, { withFileTypes: true }).every((e) => e.isFile()),
+    JSON.stringify(fs.readdirSync(parentRunDir).sort()),
   );
-  report('transcript.jsonl written per child', transcriptOk);
   const listed = manager.list({});
   report('list() finds runs', listed.length === 2, String(listed.length));
   report(
@@ -1475,7 +1503,7 @@ async function managerTests() {
   report('different-cwd write nodes run in parallel', diffCwd.ok && diffCwdMs < 380, `${diffCwdMs}ms`);
 
   const badModeSessions = childSessionRecords().length;
-  const badModeDirs = subagentDirs('parent-1').length;
+  const badModeDirs = subagentRunIds('parent-1').length;
   let badSpecErr = '';
   try {
     await manager.runWorkflow(parentId, {
@@ -1489,7 +1517,7 @@ async function managerTests() {
     'workflow rejects invalid node mode without spawning or writing',
     /mode must be/.test(badSpecErr) &&
       childSessionRecords().length === badModeSessions &&
-      subagentDirs('parent-1').length === badModeDirs,
+      subagentRunIds('parent-1').length === badModeDirs,
     badSpecErr,
   );
 
@@ -1680,11 +1708,9 @@ async function managerTests() {
   });
   const truncText = truncCall?.content?.[0]?.text ?? '';
   const truncMetas = readChildResults('parent-1');
-  const truncDirs = subagentDirs('parent-1');
-  const truncIdx = truncMetas.findIndex((r) => r.prompt === 'truncate probe');
-  const truncMeta = truncIdx >= 0 ? truncMetas[truncIdx] : null;
-  const truncPath = truncDirs[truncIdx]
-    ? path.join(SESSIONS_ROOT, '_subagents', 'parent-1', truncDirs[truncIdx], 'result.json')
+  const truncMeta = truncMetas.find((r) => r.prompt === 'truncate probe');
+  const truncPath = truncMeta
+    ? path.join(SESSIONS_ROOT, '_subagents', 'parent-1', `${truncMeta.id}.result.json`)
     : '';
   const truncMarker = truncText.match(/\[truncated - full result: ([^\]]+)\]/);
   report(
@@ -1746,19 +1772,19 @@ async function managerTests() {
   );
 
   const dry = manager.gc({ session: parentId, dryRun: true });
-  const totalDisk = subagentDirs('parent-1').length;
+  const totalDisk = subagentRunIds('parent-1').length;
   report(
     'gc dry-run counts all terminal runs',
     dry.ok && dry.removed.length === totalDisk,
     `${dry.removed.length}/${totalDisk}`,
   );
-  report('gc dry-run leaves files', subagentDirs('parent-1').length === totalDisk);
+  report('gc dry-run leaves files', subagentRunIds('parent-1').length === totalDisk);
   const wipe = manager.gc({ session: parentId });
   report('gc removes session subtree', wipe.ok && wipe.removed.length === dry.removed.length);
   report(
-    'gc actually freed the dirs',
-    subagentDirs('parent-1').length === 0,
-    String(subagentDirs('parent-1').length),
+    'gc actually freed the runs',
+    subagentRunIds('parent-1').length === 0,
+    String(subagentRunIds('parent-1').length),
   );
   report('journal-free list after gc', manager.list({}).length === 0);
 
@@ -2086,10 +2112,30 @@ async function managerTests() {
   tierManager.gc({ session: parentId });
   report('tier test runs cleaned up', !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1')));
 
-  console.log('workflow role contracts (registry load, contract injection, tier precedence)');
-  const roleRegistry = new Map([
-    ['probe-check', { skill: 'probe', key: 'check', tier: 'high', contract: 'ROLE-CHECK-CONTRACT-TEXT' }],
-    ['probe-scan', { skill: 'probe', key: 'scan', tier: 'low', contract: 'ROLE-SCAN-CONTRACT-TEXT' }],
+  console.log('workflow role contracts (team load, contract injection, tier precedence)');
+  const teamRoles = new Map([
+    [
+      'probe-check',
+      {
+        name: 'probe-check',
+        description: 'probe',
+        prompt: 'ROLE-CHECK-CONTRACT-TEXT',
+        tier: 'high',
+        mode: 'read',
+        tools: [],
+      },
+    ],
+    [
+      'probe-scan',
+      {
+        name: 'probe-scan',
+        description: 'probe',
+        prompt: 'ROLE-SCAN-CONTRACT-TEXT',
+        tier: 'low',
+        mode: 'read',
+        tools: [],
+      },
+    ],
   ]);
   let roleLoaderCalls = 0;
   const roleManager = createSubagentManager({
@@ -2097,9 +2143,9 @@ async function managerTests() {
     getSession: (id) => (id === parentId ? parentSession : null),
     limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
     resolveTierConfig: tierFixture,
-    loadRoleRegistry: () => {
+    loadTeam: () => {
       roleLoaderCalls += 1;
-      return roleRegistry;
+      return { roles: teamRoles };
     },
   });
   const roleRun = async (name, node, spec = {}) => {
@@ -2236,7 +2282,7 @@ async function managerTests() {
   report(
     'custom with no model/tier/spec default fails validation before spawn',
     customBare instanceof Error &&
-      String(customBare.message).includes('a tier, or a registered role') &&
+      String(customBare.message).includes('a tier, or a team role') &&
       !readChildResults('parent-1').some((r) => r.label === 'role-custom-bare:a'),
     String(customBare?.message ?? 'accepted').slice(0, 160),
   );
@@ -2250,7 +2296,7 @@ async function managerTests() {
       (e) => e,
     );
   report(
-    'unknown role fails validation listing the registered names',
+    'unknown role fails validation listing the team names',
     ghost instanceof Error &&
       String(ghost.message).includes("unknown role 'probe-ghost'") &&
       String(ghost.message).includes('probe-check') &&
@@ -2274,11 +2320,17 @@ async function managerTests() {
     String(roleLoaderCalls),
   );
   roleManager.gc({ session: parentId });
-  fs.mkdirSync(path.join(STUB_STATE_DIR, 'skills', 'realskill'), { recursive: true });
+  const teamFilePath = path.join(TMP, 'config', 'pi-agent-studio', 'team.json');
+  fs.mkdirSync(path.dirname(teamFilePath), { recursive: true });
   fs.writeFileSync(
-    path.join(STUB_STATE_DIR, 'skills', 'realskill', 'roles.json'),
-    JSON.stringify({ roles: { check: { tier: 'high', contract: 'DISK-ROLE-CONTRACT-TEXT' } } }),
+    teamFilePath,
+    JSON.stringify({
+      roles: [
+        { name: 'disk-role', description: 'disk probe', prompt: 'DISK-ROLE-CONTRACT-TEXT', tier: 'high' },
+      ],
+    }),
   );
+  const diskTeamBytes = fs.readFileSync(teamFilePath);
   const diskManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
@@ -2287,20 +2339,22 @@ async function managerTests() {
   });
   const diskWf = await diskManager.runWorkflow(parentId, {
     name: 'role-disk',
-    nodes: [{ id: 'a', prompt: 'role probe', role: 'realskill-check' }],
+    nodes: [{ id: 'a', prompt: 'role probe', role: 'disk-role' }],
   });
   const diskMeta = readChildResults('parent-1').find((r) => r.label === 'role-disk:a');
   report(
-    'default loader reads <agentDir>/skills in runWorkflow (contract + tier from disk)',
+    'default loader reads the config-home team.json as-is (contract + tier, no re-seed)',
     diskWf.ok &&
-      diskMeta?.role === 'realskill-check' &&
+      diskMeta?.role === 'disk-role' &&
       diskMeta?.tier === 'high' &&
       childSessions().some(
         (s) => s.file.includes(diskMeta.id) && (s.contract ?? '').includes('DISK-ROLE-CONTRACT-TEXT'),
-      ),
+      ) &&
+      diskTeamBytes.equals(fs.readFileSync(teamFilePath)),
     JSON.stringify([diskWf.error, diskMeta?.role, diskMeta?.tier]),
   );
   diskManager.gc({ session: parentId });
+  fs.rmSync(teamFilePath, { force: true });
 
   console.log('provider error surfacing');
   appendChildRule({
@@ -2417,104 +2471,6 @@ async function managerTests() {
     String(wfBare.message).slice(0, 120),
   );
   manager.gc({ session: parentId });
-
-  console.log('per-node timeout (seconds; default unbounded)');
-  appendChildRule({ match: 'hang tight', behavior: 'hang' });
-  const killStart = Date.now();
-  const wfTimeout = await manager.runWorkflow(parentId, {
-    name: 'quickkill',
-    nodes: [
-      { id: 'a', prompt: 'hang tight but bounded', model: 'stub/stub-pro', thinking: 'off', timeout: 0.3 },
-    ],
-  });
-  const killMs = Date.now() - killStart;
-  report(
-    'explicit timeout in seconds kills a hung child quickly',
-    !wfTimeout.ok && wfTimeout.error.includes('a: timed out') && killMs < 2000,
-    `${wfTimeout.error} (${killMs}ms)`,
-  );
-  const toMeta = readChildResults('parent-1').find((r) => r.label === 'quickkill:a');
-  report(
-    'result.json flags timedOut + requested seconds + effective ms',
-    toMeta?.timedOut === true && toMeta?.timeoutSec === 0.3 && toMeta?.timeoutMs === 300,
-    JSON.stringify([toMeta?.timedOut, toMeta?.timeoutSec, toMeta?.timeoutMs]),
-  );
-  report(
-    'timed-out node carries the transcript path',
-    typeof toMeta?.transcript === 'string' && fs.existsSync(toMeta.transcript),
-    String(toMeta?.transcript),
-  );
-  const noneStart = Date.now();
-  const releaseTimer = setTimeout(() => {
-    fs.writeFileSync(path.join(STUB_STATE_DIR, 'release'), 'go');
-  }, 400);
-  const wfUnbounded = await manager.runWorkflow(parentId, {
-    name: 'unbounded',
-    nodes: [{ id: 'a', prompt: 'hang tight but released', model: 'stub/stub-pro', thinking: 'off' }],
-  });
-  clearTimeout(releaseTimer);
-  try {
-    fs.rmSync(path.join(STUB_STATE_DIR, 'release'));
-  } catch {}
-  const noneMs = Date.now() - noneStart;
-  const unbMeta = readChildResults('parent-1').find((r) => r.label === 'unbounded:a');
-  report(
-    'no timeout means no kill timer (child settles on its own)',
-    wfUnbounded.ok && noneMs >= 380 && unbMeta?.timeoutMs === null && unbMeta?.timedOut === false,
-    `${wfUnbounded.error} (${noneMs}ms) ${JSON.stringify([unbMeta?.timeoutMs, unbMeta?.timedOut])}`,
-  );
-  const badTo = await manager
-    .runWorkflow(parentId, {
-      name: 'badto',
-      nodes: [{ id: 'a', prompt: 'x', model: 'stub/stub-pro', thinking: 'off', timeout: -1 }],
-    })
-    .then(
-      (v) => v,
-      (e) => e,
-    );
-  report(
-    'invalid timeout rejected',
-    badTo instanceof Error && String(badTo.message).includes('positive number of seconds'),
-    String(badTo.message).slice(0, 100),
-  );
-  {
-    const pidsDir = path.join(TMP, '.studio', 'state', 'instances', 'tk', 'pids');
-    fs.mkdirSync(pidsDir, { recursive: true });
-    const sh = spawn('sh', ['-c', 'sleep 30 >/dev/null 2>&1 & echo $!'], {
-      cwd: TMP,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    let out = '';
-    sh.stdout.on('data', (c) => (out += c));
-    const orphanPid = await new Promise((resolve) => sh.on('close', () => resolve(Number(out.trim()))));
-    await delay(150);
-    const orphanPidFile = path.join(pidsDir, 'backend.json');
-    fs.writeFileSync(
-      orphanPidFile,
-      `${JSON.stringify({ pid: orphanPid, pgid: sh.pid, service: 'backend', instance: 'tk', cwd: TMP })}\n`,
-    );
-    appendChildRule({ match: 'hang tight', behavior: 'hang' });
-    const wfTimeout = await manager.runWorkflow(parentId, {
-      name: 'quickkill2',
-      nodes: [
-        { id: 'a', prompt: 'hang tight with orphan', model: 'stub/stub-pro', thinking: 'off', timeout: 0.3 },
-      ],
-    });
-    report(
-      'a timed-out child fails with the bare timeout error (no service sweep — orphan cleanup is doctor/daemon territory)',
-      !wfTimeout.ok && wfTimeout.error.includes('timed out') && !wfTimeout.error.includes('teardown'),
-      wfTimeout.error,
-    );
-    report(
-      'a legacy-shape pidfile under the run cwd is left untouched by the timeout path',
-      fs.existsSync(orphanPidFile),
-      orphanPidFile,
-    );
-    try {
-      process.kill(orphanPid, 'SIGKILL');
-    } catch {}
-  }
 
   console.log('abort signal wiring');
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
@@ -2840,33 +2796,140 @@ async function managerTests() {
     JSON.stringify([fanSpared.ok, fanSpared.error, fanSpared.nodes]),
   );
 
-  {
-    process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS = '250';
-    const fresh = await import(`${pathToFileURL(path.join(NEST, 'subagents.mjs')).href}?cap-test`);
-    report(
-      'env cap parsed at module scope (null when unset, ms when set)',
-      fresh.CHILD_TIMEOUT_MS === 250 && fresh.CHILD_WRITE_TIMEOUT_MS === null,
-      JSON.stringify([fresh.CHILD_TIMEOUT_MS, fresh.CHILD_WRITE_TIMEOUT_MS]),
-    );
-    const cappedManager = fresh.createSubagentManager({
-      sessionsRoot: SESSIONS_ROOT,
-      getSession: (id) => (id === parentId ? parentSession : null),
-      limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
-    });
-    const capStart = Date.now();
-    const cappedWf = await cappedManager.runWorkflow(parentId, {
-      name: 'envcap',
-      nodes: [{ id: 'a', prompt: 'hang tight under env cap', model: 'stub/stub-pro', thinking: 'off' }],
-    });
-    const capMs = Date.now() - capStart;
-    report(
-      'env cap bounds a run without explicit timeout',
-      !cappedWf.ok && cappedWf.error.startsWith('a: envcap:a: timed out') && capMs < 2000,
-      `${cappedWf.error} (${capMs}ms)`,
-    );
-    delete process.env.PI_STUDIO_SUBAGENT_TIMEOUT_MS;
-  }
   manager.gc({ session: parentId });
+
+  console.log('flat storage (work.<node>.<run> files under one parent folder, legacy dirs stay listable)');
+  const flatParentFile = path.join(SESSIONS_ROOT, '--tmp--', 'parent-flat.jsonl');
+  fs.mkdirSync(path.dirname(flatParentFile), { recursive: true });
+  fs.writeFileSync(
+    flatParentFile,
+    `${JSON.stringify({ type: 'session', id: 'flatparent-header', timestamp: new Date().toISOString(), cwd: TMP })}\n`,
+  );
+  const flatManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === flatParentFile ? parentSession : null),
+    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
+  });
+  appendChildRule({ match: 'flat storage probe', behavior: 'reply', reply: 'flat done' });
+  const flatWf = await flatManager.runWorkflow(flatParentFile, {
+    name: 'flatwf',
+    nodes: [{ id: 'a', prompt: 'flat storage probe', model: 'stub/stub-pro', thinking: 'off' }],
+  });
+  const flatDir = path.join(SESSIONS_ROOT, '_subagents', 'flatparent-header');
+  const flatEntries = fs.readdirSync(flatDir, { withFileTypes: true });
+  const flatNames = flatEntries.map((e) => e.name).sort();
+  const flatStem = flatNames.find((n) => n.endsWith('.result.json'))?.slice(0, -'.result.json'.length) ?? '';
+  report(
+    'a run from a header-id parent writes work.<node>.<run>.jsonl + .result.json + .report.txt flat under _subagents/<parentSessionId> (no per-run directory)',
+    flatWf.ok &&
+      fs.existsSync(flatDir) &&
+      flatEntries.every((e) => e.isFile()) &&
+      flatStem.startsWith('work.a.') &&
+      flatNames.join(',') ===
+        [`${flatStem}.jsonl`, `${flatStem}.report.txt`, `${flatStem}.result.json`].join(','),
+    flatNames.join(','),
+  );
+  fs.mkdirSync(path.join(flatDir, 'legacy-child'), { recursive: true });
+  fs.writeFileSync(path.join(flatDir, 'legacy-child', 'transcript.jsonl'), '{}\n');
+  fs.writeFileSync(
+    path.join(flatDir, 'legacy-child', 'result.json'),
+    `${JSON.stringify({
+      id: 'legacy-child',
+      status: 'completed',
+      label: 'legacy-run',
+      role: 'legacy-role',
+      result: 'legacy result',
+      prompt: 'p',
+      startedAt: 1,
+      finishedAt: 2,
+    })}\n`,
+  );
+  const compFile = path.join(flatDir, 'comp.demo.jsonl');
+  fs.writeFileSync(compFile, '{}\n');
+  const flatRows = flatManager.list({ session: flatParentFile });
+  const rowOf = (id) => flatRows.find((r) => r.id === id);
+  report(
+    'list({ session }) matches the header-id folder and shows the flat run and the legacy directory run',
+    rowOf(flatStem)?.kind === 'subagent' &&
+      rowOf(flatStem)?.status === 'completed' &&
+      rowOf('legacy-child')?.label === 'legacy-run' &&
+      rowOf('legacy-child')?.status === 'completed' &&
+      rowOf('legacy-child')?.role === 'legacy-role',
+    JSON.stringify(flatRows.map((r) => [r.id, r.kind, r.status])),
+  );
+  report(
+    'a comp.<name>.jsonl file lists as an idle companion row sized to the file',
+    rowOf('comp.demo')?.kind === 'companion' &&
+      rowOf('comp.demo')?.label === 'demo' &&
+      rowOf('comp.demo')?.status === 'idle' &&
+      rowOf('comp.demo')?.role === null &&
+      rowOf('comp.demo')?.bytes === fs.statSync(compFile).size,
+    JSON.stringify(rowOf('comp.demo')),
+  );
+  const dryFlat = flatManager.gc({ session: flatParentFile, dryRun: true });
+  report(
+    'gc dry-run counts the flat run, the legacy dir and the companion',
+    dryFlat.ok && dryFlat.removed.length === 3,
+    JSON.stringify(dryFlat.removed.map((r) => r.id)),
+  );
+  fs.writeFileSync(path.join(flatDir, 'untracked.txt'), 'keep');
+  flatManager.gc({ session: flatParentFile });
+  report(
+    'gc removes the flat run three files + the legacy dir + the companion file and keeps the folder while a foreign file remains',
+    fs.existsSync(flatDir) &&
+      fs.existsSync(path.join(flatDir, 'untracked.txt')) &&
+      !fs.existsSync(path.join(flatDir, `${flatStem}.jsonl`)) &&
+      !fs.existsSync(path.join(flatDir, `${flatStem}.result.json`)) &&
+      !fs.existsSync(path.join(flatDir, `${flatStem}.report.txt`)) &&
+      !fs.existsSync(compFile) &&
+      !fs.existsSync(path.join(flatDir, 'legacy-child')),
+    JSON.stringify(fs.existsSync(flatDir) ? fs.readdirSync(flatDir) : null),
+  );
+  fs.rmSync(path.join(flatDir, 'untracked.txt'));
+  fs.writeFileSync(
+    path.join(flatDir, 'work.b.sweep.result.json'),
+    `${JSON.stringify({ id: 'work.b.sweep', status: 'running', label: 'sweep-run', prompt: 'p' })}\n`,
+  );
+  fs.writeFileSync(path.join(flatDir, 'work.c.orphan.jsonl'), '{}\n');
+  fs.mkdirSync(path.join(flatDir, 'legacy-orphan'), { recursive: true });
+  fs.writeFileSync(path.join(flatDir, 'legacy-orphan', 'transcript.jsonl'), '{}\n');
+  const orphanMtime = fs.statSync(path.join(flatDir, 'work.c.orphan.jsonl')).mtimeMs;
+  const swept = flatManager.sweepInterrupted();
+  const sweepMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'work.b.sweep.result.json'), 'utf8'));
+  report(
+    'sweepInterrupted flips a flat running result to interrupted',
+    swept >= 1 && sweepMeta.status === 'interrupted',
+    JSON.stringify([swept, sweepMeta.status]),
+  );
+  const orphanMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'work.c.orphan.result.json'), 'utf8'));
+  report(
+    'sweepInterrupted synthesizes an interrupted result for a transcript-only flat run',
+    orphanMeta.status === 'interrupted' &&
+      orphanMeta.error === 'backend restarted while the sub-agent was running' &&
+      orphanMeta.parent === 'flatparent-header' &&
+      orphanMeta.transcript === path.join(flatDir, 'work.c.orphan.jsonl') &&
+      Math.abs(orphanMeta.startedAt - orphanMtime) < 2 &&
+      Math.abs(orphanMeta.finishedAt - orphanMtime) < 2,
+    JSON.stringify(orphanMeta),
+  );
+  const legacyMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'legacy-orphan', 'result.json'), 'utf8'));
+  report(
+    'sweepInterrupted synthesizes an interrupted result for a transcript-only legacy dir',
+    legacyMeta.status === 'interrupted' &&
+      legacyMeta.id === 'legacy-orphan' &&
+      legacyMeta.error === 'backend restarted while the sub-agent was running' &&
+      legacyMeta.transcript === path.join(flatDir, 'legacy-orphan', 'transcript.jsonl'),
+    JSON.stringify(legacyMeta),
+  );
+  const sweepGc = flatManager.gc({ session: flatParentFile });
+  report(
+    'the synthesized interrupted rows are gc-able',
+    sweepGc.removed.some((r) => r.id === 'work.c.orphan') &&
+      sweepGc.removed.some((r) => r.id === 'legacy-orphan'),
+    JSON.stringify(sweepGc.removed.map((r) => r.id)),
+  );
+  report('flat storage fixtures cleaned up (empty parent folder pruned)', !fs.existsSync(flatDir));
+  fs.rmSync(flatParentFile);
 
   console.log('report files (workflow reports on disk)');
   const { createForumStore } = await import(pathToFileURL(path.join(NEST, 'forum-store.mjs')).href);
@@ -3154,7 +3217,7 @@ async function managerTests() {
       renderText.split('\n').slice(0, 8).join(' | '),
     );
     let threadErr = '';
-    const preThreadChildren = subagentDirs('parent-1').length;
+    const preThreadChildren = subagentRunIds('parent-1').length;
     try {
       await reportManager.runWorkflow(parentId, {
         name: 'ghostthread',
@@ -3168,7 +3231,7 @@ async function managerTests() {
     report(
       'spec.thread is rejected before spawn with the no-longer-supported error',
       threadErr.includes('spec.thread is no longer supported') &&
-        subagentDirs('parent-1').length === preThreadChildren,
+        subagentRunIds('parent-1').length === preThreadChildren,
       threadErr,
     );
     const renderedFan = await wfTool.execute('wf-render-2', {
@@ -3320,6 +3383,63 @@ async function managerTests() {
       'meta.db mirrors the topic tags',
       dbTags(boardId).join(',') === 'probe,tool:workflow',
       dbTags(boardId).join(','),
+    );
+    const headerSessionFile = path.join(SESSIONS_ROOT, '--tmp--', 'header-id-session.jsonl');
+    fs.mkdirSync(path.dirname(headerSessionFile), { recursive: true });
+    fs.writeFileSync(
+      headerSessionFile,
+      `${JSON.stringify({ type: 'session', id: 'header-id-1', timestamp: new Date().toISOString(), cwd: TMP })}\n`,
+    );
+    const headerWrite = reportManager.toolsFor(headerSessionFile).find((t) => t.name === 'forum-write');
+    const headerPosted = await headerWrite.execute('hdr-1', {
+      command: 'post',
+      title: 'header id probe',
+      body: 'b',
+      tags: ['probe'],
+    });
+    const headerTopicId = Number(
+      String(headerPosted?.content?.[0]?.text ?? '').match(/posted #(\d+)/)?.[1] ?? 0,
+    );
+    const headerTopicFile =
+      headerTopicId > 0 ? path.join(forumDir, 'topics', `${headerTopicId}-header-id-probe.jsonl`) : '';
+    const headerRoot =
+      headerTopicFile && fs.existsSync(headerTopicFile)
+        ? JSON.parse(fs.readFileSync(headerTopicFile, 'utf8').split('\n')[0])
+        : null;
+    report(
+      'forum-write author resolves the parent session header id (main:<header id>)',
+      headerRoot?.author === 'main:header-id-1' && headerRoot?.author_info?.role === 'main',
+      JSON.stringify([headerRoot?.author, headerRoot?.author_info]),
+    );
+    const lateHeaderFile = path.join(SESSIONS_ROOT, '--tmp--', 'late-header-session.jsonl');
+    const lateWrite = reportManager.toolsFor(lateHeaderFile).find((t) => t.name === 'forum-write');
+    await lateWrite.execute('hdr-pre', {
+      command: 'post',
+      title: 'late header pre',
+      body: 'b',
+      tags: ['probe'],
+    });
+    fs.writeFileSync(
+      lateHeaderFile,
+      `${JSON.stringify({ type: 'session', id: 'late-header-1', timestamp: new Date().toISOString(), cwd: TMP })}\n`,
+    );
+    const latePosted = await lateWrite.execute('hdr-late', {
+      command: 'post',
+      title: 'late header probe',
+      body: 'b',
+      tags: ['probe'],
+    });
+    const lateTopicId = Number(String(latePosted?.content?.[0]?.text ?? '').match(/posted #(\d+)/)?.[1] ?? 0);
+    const lateTopicFile =
+      lateTopicId > 0 ? path.join(forumDir, 'topics', `${lateTopicId}-late-header-probe.jsonl`) : '';
+    const lateRoot =
+      lateTopicFile && fs.existsSync(lateTopicFile)
+        ? JSON.parse(fs.readFileSync(lateTopicFile, 'utf8').split('\n')[0])
+        : null;
+    report(
+      'forum-write author resolves at execute time: a tool built before the parent header exists posts main:<header id>',
+      lateRoot?.author === 'main:late-header-1' && lateRoot?.author_info?.session === lateHeaderFile,
+      JSON.stringify(lateRoot?.author),
     );
     const replied = await plainWrite.execute('rp-1', {
       command: 'reply',
@@ -3817,6 +3937,17 @@ async function httpTests() {
       path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'result.json'),
       `${JSON.stringify({ id: 'child-1', status: 'completed', label: 'hidden-run', result: 'secret', prompt: 'p', startedAt: Date.now(), finishedAt: Date.now() })}\n`,
     );
+    fs.mkdirSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent'), { recursive: true });
+    fs.writeFileSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl'), '{}\n');
+    fs.writeFileSync(
+      path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.result.json'),
+      `${JSON.stringify({ id: 'work.a.r1', status: 'completed', label: 'flat-run', result: 'flat result', prompt: 'p', startedAt: Date.now(), finishedAt: Date.now() })}\n`,
+    );
+    fs.writeFileSync(
+      path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.report.txt'),
+      'flat report\n',
+    );
+    fs.writeFileSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'comp.demo.jsonl'), '{}\n');
 
     const sessions = await getJson(port, '/api/sessions');
     const files = (sessions?.sessions ?? []).map((s) => s.file ?? '');
@@ -3827,10 +3958,17 @@ async function httpTests() {
     );
 
     const runs = await getJson(port, '/api/subagents');
+    const runLabels = (runs?.runs ?? []).map((r) => r.label).sort();
     report(
-      'GET /api/subagents lists disk runs',
-      runs?.runs?.length === 1 && runs.runs[0].label === 'hidden-run',
-      JSON.stringify(runs?.runs?.map((r) => r.label)),
+      'GET /api/subagents lists legacy directory runs and flat work/comp rows',
+      runLabels.join(',') === 'demo,flat-run,hidden-run' &&
+        (runs?.runs ?? []).some(
+          (r) => r.id === 'work.a.r1' && r.kind === 'subagent' && r.status === 'completed',
+        ) &&
+        (runs?.runs ?? []).some(
+          (r) => r.id === 'comp.demo' && r.kind === 'companion' && r.status === 'idle' && r.role === null,
+        ),
+      JSON.stringify(runs?.runs?.map((r) => [r.id, r.kind, r.label, r.status])),
     );
 
     const filtered = await getJson(port, '/api/subagents?session=--tmp--%2Fnone.jsonl');
@@ -3841,20 +3979,22 @@ async function httpTests() {
 
     const dry = await postJson(port, '/api/subagents/gc', { all: true, dryRun: true });
     report(
-      'gc dry-run via http',
-      dry.status === 200 && dry.json.removed.length === 1,
-      JSON.stringify(dry.json?.removed),
+      'gc dry-run via http counts legacy + flat + companion rows',
+      dry.status === 200 && dry.json.removed.length === 3,
+      JSON.stringify(dry.json?.removed?.map((r) => r.id)),
     );
     report(
       'dry run did not delete',
-      fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'result.json')),
+      fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'result.json')) &&
+        fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.result.json')),
     );
 
     const wiped = await postJson(port, '/api/subagents/gc', { all: true });
-    report('gc via http deletes', wiped.status === 200 && wiped.json.removed.length === 1);
+    report('gc via http deletes', wiped.status === 200 && wiped.json.removed.length === 3);
     report(
-      'subagents dir empty after gc',
-      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1')),
+      'subagents dir empty after gc (legacy dirs and flat files removed, folders pruned)',
+      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden')) &&
+        !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent')),
     );
     const created = await postJson(port, '/api/jobs', {
       name: 'probe-job',

@@ -11,7 +11,7 @@ Run via the CLI: `node pi-agent-studio/bin/pi-agent-studio.mjs <cmd>` from the p
 
 - **One deployment per container.** Ports are fixed: web from `settings.json` `webPort` (the deployment's browser-facing port), backend on its fixed loopback port (`settings.json` `backendPort`) — no picking, no ranges; the host differentiates deployments through port mapping and container naming. Read live ports from `status` (`--json`); never hardcode or guess them.
 - **Volatile state lives at the XDG homes, never in the source tree.**
-  - **config** `$XDG_CONFIG_HOME/pi-agent-studio` (default `~/.config/pi-agent-studio`): `settings.json` (the deployment config — ports, host, cwd, serve mode) and `agent/` = the SDK profile home (`auth.json`, `settings.json`, `models.json`, `models-store.json`, `trust.json`, `tools/`, `prompts/`, `themes/`, `bin/`).
+  - **config** `$XDG_CONFIG_HOME/pi-agent-studio` (default `~/.config/pi-agent-studio`): `settings.json` (the deployment config — ports, host, cwd, serve mode), `team.json` (the team roles) and `agent/` = the SDK profile home (`auth.json`, `settings.json`, `models.json`, `models-store.json`, `trust.json`, `tools/`, `prompts/`, `themes/`, `bin/`).
   - **data** `$XDG_DATA_HOME/pi-agent-studio` (default `~/.local/share/pi-agent-studio`): `sessions/` (incl. `_subagents/`), the `studio.db` journal, `studio-session-states.json`, spill, the forum store — the work product, backup-worthy.
   - **state** `$XDG_STATE_HOME/pi-agent-studio` (default `~/.local/state/pi-agent-studio`): service logs, `audit.log`, pidfiles, `daemon-status.json` — regenerable bookkeeping.
   - **cache** `$XDG_CACHE_HOME/pi-agent-studio` (default `~/.cache/pi-agent-studio`): ephemera.

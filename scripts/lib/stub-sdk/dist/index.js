@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -95,7 +96,27 @@ export class SessionManager {
     this.cwd = cwd;
     this.dir = dir;
     this.file = file;
-    if (dir && file) fs.mkdirSync(dir, { recursive: true });
+    this.sessionId = randomUUID();
+    if (dir && file) {
+      fs.mkdirSync(dir, { recursive: true });
+      if (!fs.existsSync(file)) {
+        fs.writeFileSync(
+          file,
+          `${JSON.stringify({ type: 'session', id: this.sessionId, timestamp: new Date().toISOString(), cwd })}\n`,
+        );
+      } else {
+        try {
+          const header = JSON.parse(fs.readFileSync(file, 'utf8').split('\n', 1)[0]);
+          if (header?.type === 'session' && typeof header.id === 'string' && header.id) {
+            this.sessionId = header.id;
+          }
+        } catch {}
+      }
+    }
+  }
+
+  getSessionId() {
+    return this.sessionId;
   }
 
   static open(file) {
@@ -108,6 +129,24 @@ export class SessionManager {
 
   getCwd() {
     return this.cwd;
+  }
+
+  appendCustomEntry(customType, data) {
+    if (!this.file) return '';
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const id = `stub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    fs.appendFileSync(
+      this.file,
+      `${JSON.stringify({
+        type: 'custom',
+        id,
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        customType,
+        data,
+      })}\n`,
+    );
+    return id;
   }
 }
 
@@ -284,6 +323,7 @@ export async function createAgentSession(options = {}) {
       `${JSON.stringify({
         file,
         thinkingLevel: curThinking,
+        modelRuntime: options.modelRuntime != null,
         tools: Array.isArray(options.tools) ? options.tools : null,
         customTools: Array.isArray(options.customTools)
           ? options.customTools.map((t) => ({

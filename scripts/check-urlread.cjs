@@ -51,8 +51,8 @@ async function main() {
 
     console.log('tool registration and parseUrl');
     report(
-      'toolsFor names workflow,forum-read,forum-write,url-read (no docker)',
-      tools.map((t) => t.name).join(',') === 'workflow,forum-read,forum-write,url-read',
+      'toolsFor names workflow,forum-read,forum-write,url-read,ask (no docker)',
+      tools.map((t) => t.name).join(',') === 'workflow,forum-read,forum-write,url-read,ask',
       tools.map((t) => t.name).join(','),
     );
     const p = (u) => {

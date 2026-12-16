@@ -82,9 +82,10 @@ function leakHits(text) {
     'debug-runner': 'mid',
     'debug-fixer': 'mid',
     'debug-verifier': 'high',
+    'pdca-coordinator': 'high',
   };
   report(
-    'seeded team returns the eight product roles with their tiers',
+    'seeded team returns the nine product roles with their tiers',
     JSON.stringify([...team.roles.keys()].sort()) === JSON.stringify(Object.keys(expected).sort()) &&
       Object.entries(expected).every(([k, t]) => team.roles.get(k)?.tier === t),
     JSON.stringify([...team.roles.keys()].sort()),
@@ -100,11 +101,22 @@ function leakHits(text) {
         r.prompt.trim().length > 0,
     ),
   );
+  const coordinator = team.roles.get('pdca-coordinator');
   report(
-    'roles default to read mode and empty tools',
-    [...team.roles.values()].every(
-      (r) => r.mode === 'read' && Array.isArray(r.tools) && r.tools.length === 0,
-    ),
+    'the pdca-coordinator role exists: tier high, mode write, tools containing workflow',
+    !!coordinator &&
+      coordinator.tier === 'high' &&
+      coordinator.mode === 'write' &&
+      Array.isArray(coordinator.tools) &&
+      coordinator.tools.includes('workflow'),
+    JSON.stringify(coordinator?.tools ?? null),
+  );
+
+  report(
+    'roles without explicit config default to read mode and empty tools',
+    [...team.roles.values()]
+      .filter((r) => r.name !== 'pdca-coordinator')
+      .every((r) => r.mode === 'read' && Array.isArray(r.tools) && r.tools.length === 0),
   );
 
   const vRole = validateSpec({ nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }] }, team.roles);
@@ -134,7 +146,7 @@ function leakHits(text) {
   const editedTeam = loadTeam();
   report(
     'edited team file is read as-is (not re-seeded)',
-    editedTeam.roles.size === 8 &&
+    editedTeam.roles.size === 9 &&
       !editedTeam.roles.has('debug-verifier') &&
       editedTeam.roles.has('probe-extra') &&
       editedBytes.equals(fs.readFileSync(team.path)),
@@ -222,8 +234,8 @@ function leakHits(text) {
   fs.writeFileSync(team.path, seededBytes);
   const restored = loadTeam();
   report(
-    'restored team loads again with the eight roles',
-    restored.roles.size === 8 && fs.readFileSync(team.path).equals(seededBytes),
+    'restored team loads again with the nine roles',
+    restored.roles.size === 9 && fs.readFileSync(team.path).equals(seededBytes),
     String(restored.roles.size),
   );
 

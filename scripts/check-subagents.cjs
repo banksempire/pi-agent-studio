@@ -605,11 +605,12 @@ async function engineTests() {
     'debug-verifier': 'high',
     'pdca-checker': 'high',
     'pdca-coder': 'mid',
+    'pdca-coordinator': 'high',
     'pdca-ep-reviewer': 'high',
     'pdca-explorer': 'mid',
   };
   report(
-    'seeded team carries the eight product roles with their tiers and non-empty prompts',
+    'seeded team carries the nine product roles with their tiers and non-empty prompts',
     JSON.stringify([...team.roles.keys()].sort()) === JSON.stringify(Object.keys(expectedTiers)) &&
       Object.entries(expectedTiers).every(
         ([k, t]) =>
@@ -620,9 +621,11 @@ async function engineTests() {
     JSON.stringify([...team.roles.keys()].sort()),
   );
   report(
-    'team roles default to read mode and empty tools',
+    'team roles default to read mode and empty tools (the write-mode coordinator excepted)',
     [...team.roles.values()].every(
-      (r) => r.mode === 'read' && Array.isArray(r.tools) && r.tools.length === 0,
+      (r) =>
+        r.name === 'pdca-coordinator' ||
+        (r.mode === 'read' && Array.isArray(r.tools) && r.tools.length === 0),
     ),
   );
   const vRoleOnly = engine.validateSpec(
@@ -731,7 +734,7 @@ async function engineTests() {
   const editedTeam = loadTeam();
   report(
     'edited team file read as-is (removed role gone, no re-seed)',
-    editedTeam.roles.size === 7 &&
+    editedTeam.roles.size === 8 &&
       !editedTeam.roles.has('pdca-checker') &&
       editedBytes.equals(fs.readFileSync(team.path)),
     String(editedTeam.roles.size),
@@ -798,8 +801,8 @@ async function engineTests() {
   fs.writeFileSync(team.path, teamFileBytes);
   const restored = loadTeam();
   report(
-    'restored team loads again with the eight roles',
-    restored.roles.size === 8 && fs.readFileSync(team.path).equals(teamFileBytes),
+    'restored team loads again with the nine roles',
+    restored.roles.size === 9 && fs.readFileSync(team.path).equals(teamFileBytes),
     String(restored.roles.size),
   );
 

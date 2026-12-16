@@ -276,15 +276,20 @@ export class AgentRegistry extends EventEmitter {
 
   async close(agentId) {
     const live = this.#live.get(agentId);
+    try {
+      this.#subagents?.releaseCompanions(agentId);
+    } catch (e) {
+      console.error(
+        `[pi-nest][registry] companion release failed (${agentId.split('/').pop()}):`,
+        e?.message ?? e,
+      );
+    }
     if (live) {
       this.#live.delete(agentId);
       try {
         live.session.dispose();
       } catch {}
     }
-    try {
-      this.#subagents?.releaseCompanions(agentId);
-    } catch {}
     this.#pending.delete(agentId);
     this.#journal?.clearSessionPrefs(agentId);
     return { ok: true };
@@ -571,7 +576,12 @@ export class AgentRegistry extends EventEmitter {
       ) {
         try {
           this.#subagents?.releaseCompanions(agentId);
-        } catch {}
+        } catch (e) {
+          console.error(
+            `[pi-nest][registry] companion release failed (${agentId.split('/').pop()}):`,
+            e?.message ?? e,
+          );
+        }
         this.#live.delete(agentId);
         try {
           live.session.dispose();

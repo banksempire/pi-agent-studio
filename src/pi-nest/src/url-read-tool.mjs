@@ -82,14 +82,17 @@ function headingsOf(lines) {
   const out = [];
   let fence = null;
   for (let i = 0; i < lines.length; i++) {
-    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(lines[i]);
-    if (fenceMatch) {
-      const marker = fenceMatch[1][0];
-      if (fence === null) fence = marker;
-      else if (fence === marker) fence = null;
+    if (fence !== null) {
+      const closer = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(lines[i]);
+      if (closer && closer[1][0] === fence.char && closer[1].length >= fence.len) fence = null;
       continue;
     }
-    if (fence !== null) continue;
+    const opener = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+    if (opener) {
+      if (opener[1][0] === '`' && opener[2].includes('`')) continue;
+      fence = { char: opener[1][0], len: opener[1].length };
+      continue;
+    }
     const m = ATX_HEADING.exec(lines[i]);
     if (!m) continue;
     const base = githubSlug(m[2]);
@@ -247,6 +250,15 @@ function oversizedLine(n, line, abs) {
   return `[Line ${n} is ${formatSize(size)}, exceeds ${formatSize(MAX_BYTES)} limit. Use bash: sed -n '${n}p' ${abs} | head -c ${MAX_BYTES}]`;
 }
 
+function rewordHeader(header, first, kept, full) {
+  const fullEnd = first + full - 1;
+  const keptEnd = first + kept - 1;
+  const from = `lines ${first}-${fullEnd} of `;
+  const idx = header.lastIndexOf(from);
+  if (idx === -1) return header;
+  return `${header.slice(0, idx)}lines ${first}-${keptEnd} of ${header.slice(idx + from.length)}`;
+}
+
 function capSelection(parts, abs) {
   let dataCount = 0;
   let dataBytes = 0;
@@ -279,7 +291,13 @@ function capSelection(parts, abs) {
       used += size;
       count += 1;
     }
-    if (kept.length > 0) keptParts.push([part.header, ...kept]);
+    if (kept.length > 0) {
+      const header =
+        kept.length < part.lines.length
+          ? rewordHeader(part.header, part.first, kept.length, part.lines.length)
+          : part.header;
+      keptParts.push([header, ...kept]);
+    }
     if (stopped) break;
   }
   return `${keptParts.map((p) => p.join('\n')).join('\n\n')}\n\n[Selection truncated at the 2000-line / 50KB budget. Use narrower ranges.]`;

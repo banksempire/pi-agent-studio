@@ -277,6 +277,62 @@ async function main() {
         (fenceErr ?? '').includes("no heading 'not-a-heading'"),
       JSON.stringify(fenceText),
     );
+
+    const deepFencePath = path.join(fixDir, 'deep-fence.md');
+    fs.writeFileSync(
+      deepFencePath,
+      `${['## A', 'text', '````', '```bash', '# hidden', '```', '## B', '````', '## C'].join('\n')}\n`,
+    );
+    const deepText = textOf(
+      await tool.execute('u24', { url: `file://${deepFencePath}#a` }, undefined, undefined, { cwd }),
+    );
+    const deepBErr = await errorOf(() =>
+      tool.execute('u25', { url: `file://${deepFencePath}#b` }, undefined, undefined, { cwd }),
+    );
+    const deepCText = textOf(
+      await tool.execute('u26', { url: `file://${deepFencePath}#c` }, undefined, undefined, { cwd }),
+    );
+    report(
+      'a 4-backtick fence wraps a 3-backtick block: #a ends at the line before ## C, #b throws, #c resolves',
+      deepText.startsWith('[section "A" lines 1-8 of 9]') &&
+        (deepBErr ?? '').includes("no heading 'b'") &&
+        deepCText.startsWith('[section "C" lines 9-9 of 9]'),
+      JSON.stringify(deepText),
+    );
+
+    const indentFencePath = path.join(fixDir, 'indent-fence.md');
+    fs.writeFileSync(indentFencePath, `${['## A', '    ```', '## B', '    ```'].join('\n')}\n`);
+    const indentBText = textOf(
+      await tool.execute('u27', { url: `file://${indentFencePath}#b` }, undefined, undefined, { cwd }),
+    );
+    const indentAText = textOf(
+      await tool.execute('u28', { url: `file://${indentFencePath}#a` }, undefined, undefined, { cwd }),
+    );
+    report(
+      'a 4-space indented fence line is not a fence: #b is an anchor, #a ends at the line before ## B',
+      indentBText.startsWith('[section "B" lines 3-4 of 4]') &&
+        indentAText.startsWith('[section "A" lines 1-2 of 4]'),
+      JSON.stringify(indentAText),
+    );
+
+    const closeTextPath = path.join(fixDir, 'close-text.md');
+    fs.writeFileSync(
+      closeTextPath,
+      `${['## A', '```', '# hidden', '``` not closing', '```', '## B'].join('\n')}\n`,
+    );
+    const closeBText = textOf(
+      await tool.execute('u29', { url: `file://${closeTextPath}#b` }, undefined, undefined, { cwd }),
+    );
+    const hiddenErr = await errorOf(() =>
+      tool.execute('u30', { url: `file://${closeTextPath}#hidden` }, undefined, undefined, { cwd }),
+    );
+    report(
+      'a closing fence with trailing text does not close: #b resolves, #hidden throws',
+      closeBText.startsWith('[section "B" lines 6-6 of 6]') &&
+        (hiddenErr ?? '').includes("no heading 'hidden'"),
+      JSON.stringify(closeBText),
+    );
+
     const dupPath = path.join(fixDir, 'dup.md');
     fs.writeFileSync(dupPath, '# A\n# A\n# A-1\n');
     const dupTexts = [];
@@ -315,6 +371,17 @@ async function main() {
       'a 60KB single line addressed with :1-1 returns the exceeds 50.0KB limit sed hint',
       hugeRangeText.includes('exceeds 50.0KB limit') && hugeRangeText.includes(`sed -n '1p' ${hugePath}`),
       hugeRangeText,
+    );
+
+    const cutText = textOf(
+      await tool.execute('u31', { url: `file://${r2000Path}:1-1500:1-1500` }, undefined, undefined, { cwd }),
+    );
+    report(
+      'a part cut mid-span gets its header reworded to the kept span and keeps the truncation footer',
+      cutText.includes('[lines 1-500 of 2000]') &&
+        cutText.includes('[Selection truncated at the 2000-line / 50KB budget. Use narrower ranges.]') &&
+        cutText.split('[lines 1-1500 of 2000]').length === 2,
+      JSON.stringify(cutText.split('\n\n').map((block) => block.split('\n')[0])),
     );
 
     fs.writeFileSync(path.join(cwd, 'relative.txt'), 'alpha\nbeta\n');
@@ -486,6 +553,15 @@ async function main() {
       'Session:// parses like the lowercase form and resolves the fixture header id',
       upperSessText === sessText,
       upperSessText.split('\n')[0],
+    );
+
+    const sessOffsetErr = await errorOf(() =>
+      storeTool.execute('s8', { url: `session://${sid}`, offset: 999 }),
+    );
+    report(
+      'session offset 999 throws beyond end',
+      (sessOffsetErr ?? '').includes('offset 999 beyond end ('),
+      sessOffsetErr ?? 'no throw',
     );
 
     console.log('child tools');

@@ -1198,6 +1198,7 @@ export function createSubagentManager({
     return sdk.defineTool({
       name: 'ask',
       label: 'Ask',
+      executionMode: 'sequential',
       description: [
         'ask(companion, message, role?) talks to a persistent companion session of this main agent: the first ask creates it',
         'from a team role (prompt, tier, mode, tools) - role is required on the first ask and remembered afterwards - later asks',
@@ -1363,6 +1364,10 @@ export function createSubagentManager({
           run.childSession = session;
           const collected = createAnswerCollector();
           unsubscribe = subscribeChild(session, collected, feed);
+          if (run.status === 'aborted') {
+            run.error = run.error || 'parent aborted';
+            throw new Error(`ask failed for ${name}: ${run.error}`);
+          }
           try {
             await session.prompt(message);
           } catch (e) {
@@ -1786,6 +1791,7 @@ export function createSubagentManager({
         }
         if (!e.name.startsWith('work.') || !e.name.endsWith('.jsonl')) continue;
         const stem = e.name.slice(0, -'.jsonl'.length);
+        if (runs.has(stem)) continue;
         const resultPath = path.join(pdir, `${stem}.result.json`);
         if (existsSync(resultPath)) continue;
         const transcriptPath = path.join(pdir, e.name);

@@ -279,12 +279,12 @@ export class AgentRegistry extends EventEmitter {
     if (live) {
       this.#live.delete(agentId);
       try {
-        this.#subagents?.releaseCompanions(agentId);
-      } catch {}
-      try {
         live.session.dispose();
       } catch {}
     }
+    try {
+      this.#subagents?.releaseCompanions(agentId);
+    } catch {}
     this.#pending.delete(agentId);
     this.#journal?.clearSessionPrefs(agentId);
     return { ok: true };
@@ -569,6 +569,9 @@ export class AgentRegistry extends EventEmitter {
         !live.pumping &&
         now - live.lastEventAt > IDLE_EVICT_MS
       ) {
+        try {
+          this.#subagents?.releaseCompanions(agentId);
+        } catch {}
         this.#live.delete(agentId);
         try {
           live.session.dispose();

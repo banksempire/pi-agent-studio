@@ -10,10 +10,31 @@ const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'companions-'));
 const SESSIONS_ROOT = path.join(TMP, 'sessions');
 const STUB_STATE_DIR = path.join(TMP, 'stub-state');
+const WRAPPER_SDK = path.join(TMP, 'wrapper-sdk');
+const GATE_MARKER = 'comp.gatewindow.jsonl';
 
-process.env.PI_SDK_DIR = STUB_SDK;
+process.env.PI_SDK_DIR = WRAPPER_SDK;
 process.env.STUB_STATE_DIR = STUB_STATE_DIR;
+process.env.PI_NEST_IDLE_EVICT_MS = '1';
 Object.assign(process.env, xdgIsolationEnv(TMP));
+
+const STUB_INDEX_URL = pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href;
+fs.mkdirSync(path.join(WRAPPER_SDK, 'dist'), { recursive: true });
+fs.writeFileSync(
+  path.join(WRAPPER_SDK, 'dist', 'index.js'),
+  [
+    `import * as stub from ${JSON.stringify(STUB_INDEX_URL)};`,
+    'const delay = (ms) => new Promise((r) => setTimeout(r, ms));',
+    `const GATE_MARKER = ${JSON.stringify(GATE_MARKER)};`,
+    'export async function createAgentSession(options = {}) {',
+    "  const file = String(options?.sessionManager?.file ?? '');",
+    '  if (file.includes(GATE_MARKER)) await delay(400);',
+    '  return stub.createAgentSession(options);',
+    '}',
+    `export * from ${JSON.stringify(STUB_INDEX_URL)};`,
+    '',
+  ].join('\n'),
+);
 
 const TEAM = {
   roles: [
@@ -84,6 +105,22 @@ const errorOf = async (promise) => {
 };
 const textOf = (res) => String(res?.content?.[0]?.text ?? '');
 
+const fakeRegistrySession = () => ({
+  thinkingLevel: null,
+  subs: [],
+  subscribe(cb) {
+    this.subs.push(cb);
+  },
+  emit(ev) {
+    for (const cb of this.subs) cb(ev);
+  },
+  dispose() {},
+  prompt() {
+    return Promise.resolve();
+  },
+  abort() {},
+});
+
 async function main() {
   const configDir = path.join(TMP, 'config', 'pi-agent-studio');
   fs.mkdirSync(configDir, { recursive: true });
@@ -94,6 +131,7 @@ async function main() {
   const { createSubagentManager, CHILD_TOOLS, CHILD_TOOLS_WRITE, REPAIR_PROMPT } = await import(
     pathToFileURL(path.join(NEST, 'subagents.mjs')).href
   );
+  const { AgentRegistry } = await import(pathToFileURL(path.join(NEST, 'registry.mjs')).href);
   const { SlotGovernor } = await import(pathToFileURL(path.join(NEST, 'governor.mjs')).href);
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
 
@@ -178,6 +216,7 @@ async function main() {
 
   const tools = manager.toolsFor(parentId);
   const askTool = tools.find((t) => t.name === 'ask');
+  const workflowTool = tools.find((t) => t.name === 'workflow');
 
   console.log('tool registration');
   report(
@@ -207,6 +246,11 @@ async function main() {
       !askTool.description.includes('_subagents') &&
       askTool.promptSnippet.includes('the first ask names its role'),
     askTool.promptSnippet,
+  );
+  report(
+    'the ask tool declares sequential execution (one main turn runs its asks one at a time)',
+    askTool.executionMode === 'sequential',
+    String(askTool.executionMode),
   );
 
   console.log('first ask, role resolution, transcript');
@@ -490,6 +534,65 @@ async function main() {
     JSON.stringify(idleRow),
   );
 
+  console.log('abort during session creation');
+  const gatePromise = askTool.execute('aw1', {
+    companion: 'gatewindow',
+    message: 'gate window probe',
+    role: 'librarian',
+  });
+  gatePromise.catch(() => {});
+  await delay(250);
+  report(
+    'abortForParent reaches the ask while its session creation is still awaited',
+    manager.abortForParent(parentId) === 1,
+    String(manager.list({}).find((r) => r.id === 'comp.gatewindow')?.status),
+  );
+  const gateErr = await errorOf(gatePromise);
+  report(
+    'an abort issued during session creation fails the ask with parent aborted',
+    gateErr === 'ask failed for gatewindow: parent aborted',
+    gateErr ?? 'no throw',
+  );
+  const gateFile = compFileFor('gatewindow');
+  report(
+    'no user message reached the companion transcript during the creation window',
+    fs.existsSync(gateFile) && userCount(gateFile) === 0,
+    String(fs.existsSync(gateFile) ? userCount(gateFile) : 'no file'),
+  );
+
+  console.log('sweepInterrupted leaves a live run alone');
+  appendChildRule({ match: 'sweep hang probe', behavior: 'hang' });
+  const sweepWf = workflowTool.execute('sw1', {
+    spec: {
+      name: 'sweep-live',
+      nodes: [{ id: 'hang-node', prompt: 'sweep hang probe', model: 'stub/stub-pro', thinking: 'off' }],
+    },
+  });
+  sweepWf.catch(() => {});
+  await delay(300);
+  const liveRun = manager.list({}).find((r) => r.status === 'running' && r.id.startsWith('work.'));
+  report(
+    'the sweep hang leaves a live workflow run',
+    Boolean(liveRun),
+    JSON.stringify(manager.list({}).map((r) => [r.id, r.status])),
+  );
+  const sweepDir = path.join(SESSIONS_ROOT, '_subagents', 'parent-1');
+  report(
+    'the live run has a transcript-only stem',
+    Boolean(liveRun) &&
+      fs.existsSync(path.join(sweepDir, `${liveRun.id}.jsonl`)) &&
+      !fs.existsSync(path.join(sweepDir, `${liveRun.id}.result.json`)),
+    liveRun?.id ?? 'none',
+  );
+  const swept = manager.sweepInterrupted();
+  report(
+    'sweepInterrupted skips the live stem and writes no result file for it',
+    Boolean(liveRun) && swept === 0 && !fs.existsSync(path.join(sweepDir, `${liveRun.id}.result.json`)),
+    String(swept),
+  );
+  manager.abortForParent(parentId);
+  await errorOf(sweepWf);
+
   console.log('releaseCompanions and gc vs the live cache');
   appendChildRule({ match: 'keeper probe', behavior: 'reply', reply: 'keeper done' });
   await askTool.execute('a17', { companion: 'keeper', message: 'keeper probe', role: 'librarian' });
@@ -536,7 +639,7 @@ async function main() {
     askTool.execute('a20', { companion: 'cached', message: 'cache probe two' }),
   );
   report(
-    'an ask after gc fails with the first-ask message (cache evicted with the file)',
+    'an ask after gc fails with the first-ask message (the transcript file is gone)',
     firstAgainErr === 'ask failed for cached: a new companion needs a role (first ask)',
     firstAgainErr ?? 'no throw',
   );
@@ -587,6 +690,82 @@ async function main() {
     JSON.parse(fs.readFileSync(roverFile, 'utf8').split('\n', 1)[0])?.type === 'session' &&
       customEntry(roverFile)?.customType === 'companion-role',
     fs.readFileSync(roverFile, 'utf8').split('\n', 1)[0],
+  );
+
+  console.log('registry lifetime: close and idle eviction release the companion cache');
+  const regLiveFile = path.join(SESSIONS_ROOT, '--tmp--', 'registry-live.jsonl');
+  const regLiveParent = {
+    model: stub.STUB_RUNTIME_MODELS[0],
+    thinkingLevel: 'low',
+    modelRuntime: {
+      getAvailableSnapshot: () => stub.STUB_RUNTIME_MODELS,
+      getAvailable: async () => stub.STUB_RUNTIME_MODELS,
+    },
+    sessionManager: { getCwd: () => TMP, getSessionId: () => 'registry-live-id' },
+  };
+  const regManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === regLiveFile ? regLiveParent : null),
+    limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
+    resolveTierConfig: tierFixture,
+  });
+  const registry = new AgentRegistry({ journal: null });
+  registry.setSubagents(regManager);
+
+  const pendingFile = registry.createSession(TMP).file;
+  report(
+    'the pending session has no file on disk and is held by the registry',
+    !fs.existsSync(pendingFile) && registry.pendingInfo(pendingFile) !== null,
+    pendingFile,
+  );
+  const pendingAsk = regManager.toolsFor(pendingFile).find((t) => t.name === 'ask');
+  appendChildRule({ match: 'pal probe', behavior: 'reply', reply: 'pal done' });
+  await pendingAsk.execute('rg1', { companion: 'pal', message: 'pal probe', role: 'librarian' });
+  const palDir = path.join(SESSIONS_ROOT, '_subagents', path.basename(pendingFile, '.jsonl'));
+  const palRecords = () => childSessions().filter((s) => s.file === path.join(palDir, 'comp.pal.jsonl'));
+  report(
+    'the pending parent companion is cached with one session object',
+    palRecords().length === 1 && fs.existsSync(path.join(palDir, 'comp.pal.jsonl')),
+    JSON.stringify(palRecords().length),
+  );
+  await registry.close(pendingFile);
+  report(
+    'close retired the pending session',
+    !registry.has(pendingFile) && registry.pendingInfo(pendingFile) === null,
+    JSON.stringify([registry.has(pendingFile), registry.pendingInfo(pendingFile)]),
+  );
+  appendChildRule({ match: 'pal probe two', behavior: 'reply', reply: 'pal done two' });
+  const palAgain = await pendingAsk.execute('rg2', { companion: 'pal', message: 'pal probe two' });
+  report(
+    'close released the companion cache: the next ask built a new session object',
+    palRecords().length === 2 && textOf(palAgain) === 'pal done two',
+    JSON.stringify([palRecords().length, textOf(palAgain).slice(0, 40)]),
+  );
+
+  const regLiveAsk = regManager.toolsFor(regLiveFile).find((t) => t.name === 'ask');
+  appendChildRule({ match: 'beacon probe', behavior: 'reply', reply: 'beacon done' });
+  await regLiveAsk.execute('rg3', { companion: 'beacon', message: 'beacon probe', role: 'librarian' });
+  const regBeaconFile = path.join(SESSIONS_ROOT, '_subagents', 'registry-live-id', 'comp.beacon.jsonl');
+  const regBeaconRecords = () => childSessions().filter((s) => s.file === regBeaconFile);
+  report(
+    'the live parent companion is cached with one session object',
+    regBeaconRecords().length === 1 && fs.existsSync(regBeaconFile),
+    JSON.stringify(regBeaconRecords().length),
+  );
+  registry.attach(regLiveFile, fakeRegistrySession());
+  await delay(5);
+  registry.scanStaleRuns();
+  report(
+    'the idle session was evicted from the registry',
+    !registry.has(regLiveFile),
+    String(registry.has(regLiveFile)),
+  );
+  appendChildRule({ match: 'beacon probe two', behavior: 'reply', reply: 'beacon done two' });
+  const beaconAgain = await regLiveAsk.execute('rg4', { companion: 'beacon', message: 'beacon probe two' });
+  report(
+    'idle eviction released the companion cache: the next ask built a new session object',
+    regBeaconRecords().length === 2 && textOf(beaconAgain) === 'beacon done two',
+    JSON.stringify([regBeaconRecords().length, textOf(beaconAgain).slice(0, 40)]),
   );
 
   fs.rmSync(TMP, { recursive: true, force: true });

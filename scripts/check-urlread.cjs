@@ -300,6 +300,21 @@ async function main() {
       JSON.stringify(deepText),
     );
 
+    const crlfPath = path.join(fixDir, 'crlf.md');
+    fs.writeFileSync(crlfPath, `${['## A', '```', '# hidden', '```', '## B'].join('\r\n')}\r\n`);
+    const crlfAText = textOf(
+      await tool.execute('u29', { url: `file://${crlfPath}#a` }, undefined, undefined, { cwd }),
+    );
+    const crlfHiddenErr = await errorOf(() =>
+      tool.execute('u30', { url: `file://${crlfPath}#hidden` }, undefined, undefined, { cwd }),
+    );
+    report(
+      'a CRLF markdown file fences normally: #a ends at the line before ## B, #hidden throws',
+      crlfAText.startsWith('[section "A" lines 1-4 of 5]') &&
+        (crlfHiddenErr ?? '').includes("no heading 'hidden'"),
+      JSON.stringify(crlfAText),
+    );
+
     const indentFencePath = path.join(fixDir, 'indent-fence.md');
     fs.writeFileSync(indentFencePath, `${['## A', '    ```', '## B', '    ```'].join('\n')}\n`);
     const indentBText = textOf(

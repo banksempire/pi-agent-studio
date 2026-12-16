@@ -394,7 +394,7 @@ function fileTarget(parsed, cwd) {
 }
 
 function fileLines(abs) {
-  const content = readFileSync(abs, 'utf8');
+  const content = readFileSync(abs, 'utf8').replace(/\r\n/g, '\n');
   if (content.includes('\0')) throw new Error(`binary file ${abs} is not addressable`);
   const lines = content.split('\n');
   if (lines.length > 0 && content.endsWith('\n')) lines.pop();

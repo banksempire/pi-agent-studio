@@ -279,6 +279,9 @@ export class AgentRegistry extends EventEmitter {
     if (live) {
       this.#live.delete(agentId);
       try {
+        this.#subagents?.releaseCompanions(agentId);
+      } catch {}
+      try {
         live.session.dispose();
       } catch {}
     }

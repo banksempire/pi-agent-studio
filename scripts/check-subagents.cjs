@@ -257,7 +257,7 @@ async function engineTests() {
   report(
     'bare node rejected: the session model is no longer an implicit fallback',
     !vPlain.ok &&
-      vPlain.error.includes('must set a model (plus thinking), a tier, or a registered role') &&
+      vPlain.error.includes('must set a model (plus thinking), a tier, or a team role') &&
       vPlain.error.includes('no longer an implicit fallback'),
     vPlain.error ?? 'accepted',
   );
@@ -465,7 +465,7 @@ async function engineTests() {
   const vThinkOnly = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', thinking: 'high' }] });
   report(
     'node thinking alone rejected: no model, tier, or role to anchor it',
-    !vThinkOnly.ok && vThinkOnly.error.includes('a tier, or a registered role'),
+    !vThinkOnly.ok && vThinkOnly.error.includes('a tier, or a team role'),
     vThinkOnly.error,
   );
   const vToGone = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
@@ -633,31 +633,30 @@ async function engineTests() {
     team.roles,
   );
   report(
-    'team role satisfies resolution and normalizes prompt + roleTier (+ mode/tools)',
+    'team role satisfies resolution and normalizes prompt + roleTier with no roleMode/roleTools fields',
     vRoleOnly.ok &&
       vRoleOnly.normalized.nodes[0].role === 'pdca-checker' &&
       vRoleOnly.normalized.nodes[0].roleContract === team.roles.get('pdca-checker').prompt &&
       vRoleOnly.normalized.nodes[0].roleTier === 'high' &&
-      vRoleOnly.normalized.nodes[0].roleMode === 'read' &&
-      Array.isArray(vRoleOnly.normalized.nodes[0].roleTools),
+      !('roleMode' in vRoleOnly.normalized.nodes[0]) &&
+      !('roleTools' in vRoleOnly.normalized.nodes[0]),
     vRoleOnly.error ?? JSON.stringify(vRoleOnly.normalized?.nodes?.[0]),
   );
   const vCustomBare = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', role: 'custom' }] });
   report(
     'custom alone fails validation (satisfies nothing)',
-    !vCustomBare.ok && vCustomBare.error.includes('a tier, or a registered role'),
+    !vCustomBare.ok && vCustomBare.error.includes('a tier, or a team role'),
     vCustomBare.error ?? 'accepted',
   );
   const vCustomTier = engine.validateSpec({ tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 'custom' }] });
   report(
-    'custom with a tier passes with no contract and no roleTier',
+    'custom with a tier passes with no contract, no roleTier, and no roleMode/roleTools fields',
     vCustomTier.ok &&
       vCustomTier.normalized.nodes[0].role === 'custom' &&
       vCustomTier.normalized.nodes[0].roleContract === null &&
       vCustomTier.normalized.nodes[0].roleTier === null &&
-      vCustomTier.normalized.nodes[0].roleMode === null &&
-      Array.isArray(vCustomTier.normalized.nodes[0].roleTools) &&
-      vCustomTier.normalized.nodes[0].roleTools.length === 0,
+      !('roleMode' in vCustomTier.normalized.nodes[0]) &&
+      !('roleTools' in vCustomTier.normalized.nodes[0]),
     vCustomTier.error ?? '',
   );
   const vRoleType = engine.validateSpec({ tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 7 }] });
@@ -2283,7 +2282,7 @@ async function managerTests() {
   report(
     'custom with no model/tier/spec default fails validation before spawn',
     customBare instanceof Error &&
-      String(customBare.message).includes('a tier, or a registered role') &&
+      String(customBare.message).includes('a tier, or a team role') &&
       !readChildResults('parent-1').some((r) => r.label === 'role-custom-bare:a'),
     String(customBare?.message ?? 'accepted').slice(0, 160),
   );
@@ -2891,6 +2890,10 @@ async function managerTests() {
     path.join(flatDir, 'work.b.sweep.result.json'),
     `${JSON.stringify({ id: 'work.b.sweep', status: 'running', label: 'sweep-run', prompt: 'p' })}\n`,
   );
+  fs.writeFileSync(path.join(flatDir, 'work.c.orphan.jsonl'), '{}\n');
+  fs.mkdirSync(path.join(flatDir, 'legacy-orphan'), { recursive: true });
+  fs.writeFileSync(path.join(flatDir, 'legacy-orphan', 'transcript.jsonl'), '{}\n');
+  const orphanMtime = fs.statSync(path.join(flatDir, 'work.c.orphan.jsonl')).mtimeMs;
   const swept = flatManager.sweepInterrupted();
   const sweepMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'work.b.sweep.result.json'), 'utf8'));
   report(
@@ -2898,7 +2901,33 @@ async function managerTests() {
     swept >= 1 && sweepMeta.status === 'interrupted',
     JSON.stringify([swept, sweepMeta.status]),
   );
-  flatManager.gc({ session: flatParentFile });
+  const orphanMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'work.c.orphan.result.json'), 'utf8'));
+  report(
+    'sweepInterrupted synthesizes an interrupted result for a transcript-only flat run',
+    orphanMeta.status === 'interrupted' &&
+      orphanMeta.error === 'backend restarted while the sub-agent was running' &&
+      orphanMeta.parent === 'flatparent-header' &&
+      orphanMeta.transcript === path.join(flatDir, 'work.c.orphan.jsonl') &&
+      Math.abs(orphanMeta.startedAt - orphanMtime) < 2 &&
+      Math.abs(orphanMeta.finishedAt - orphanMtime) < 2,
+    JSON.stringify(orphanMeta),
+  );
+  const legacyMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'legacy-orphan', 'result.json'), 'utf8'));
+  report(
+    'sweepInterrupted synthesizes an interrupted result for a transcript-only legacy dir',
+    legacyMeta.status === 'interrupted' &&
+      legacyMeta.id === 'legacy-orphan' &&
+      legacyMeta.error === 'backend restarted while the sub-agent was running' &&
+      legacyMeta.transcript === path.join(flatDir, 'legacy-orphan', 'transcript.jsonl'),
+    JSON.stringify(legacyMeta),
+  );
+  const sweepGc = flatManager.gc({ session: flatParentFile });
+  report(
+    'the synthesized interrupted rows are gc-able',
+    sweepGc.removed.some((r) => r.id === 'work.c.orphan') &&
+      sweepGc.removed.some((r) => r.id === 'legacy-orphan'),
+    JSON.stringify(sweepGc.removed.map((r) => r.id)),
+  );
   report('flat storage fixtures cleaned up (empty parent folder pruned)', !fs.existsSync(flatDir));
   fs.rmSync(flatParentFile);
 
@@ -3381,6 +3410,36 @@ async function managerTests() {
       'forum-write author resolves the parent session header id (main:<header id>)',
       headerRoot?.author === 'main:header-id-1' && headerRoot?.author_info?.role === 'main',
       JSON.stringify([headerRoot?.author, headerRoot?.author_info]),
+    );
+    const lateHeaderFile = path.join(SESSIONS_ROOT, '--tmp--', 'late-header-session.jsonl');
+    const lateWrite = reportManager.toolsFor(lateHeaderFile).find((t) => t.name === 'forum-write');
+    await lateWrite.execute('hdr-pre', {
+      command: 'post',
+      title: 'late header pre',
+      body: 'b',
+      tags: ['probe'],
+    });
+    fs.writeFileSync(
+      lateHeaderFile,
+      `${JSON.stringify({ type: 'session', id: 'late-header-1', timestamp: new Date().toISOString(), cwd: TMP })}\n`,
+    );
+    const latePosted = await lateWrite.execute('hdr-late', {
+      command: 'post',
+      title: 'late header probe',
+      body: 'b',
+      tags: ['probe'],
+    });
+    const lateTopicId = Number(String(latePosted?.content?.[0]?.text ?? '').match(/posted #(\d+)/)?.[1] ?? 0);
+    const lateTopicFile =
+      lateTopicId > 0 ? path.join(forumDir, 'topics', `${lateTopicId}-late-header-probe.jsonl`) : '';
+    const lateRoot =
+      lateTopicFile && fs.existsSync(lateTopicFile)
+        ? JSON.parse(fs.readFileSync(lateTopicFile, 'utf8').split('\n')[0])
+        : null;
+    report(
+      'forum-write author resolves at execute time: a tool built before the parent header exists posts main:<header id>',
+      lateRoot?.author === 'main:late-header-1' && lateRoot?.author_info?.session === lateHeaderFile,
+      JSON.stringify(lateRoot?.author),
     );
     const replied = await plainWrite.execute('rp-1', {
       command: 'reply',

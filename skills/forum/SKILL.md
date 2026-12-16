@@ -39,8 +39,9 @@ groups; what tags mean is decided by convention, not by the system.
   exclusive group swaps out its siblings), `group` (declare, extend, or
   dissolve an exclusive group; fails loud if existing topics would violate).
   Children spawned by `workflow` never carry forum-write — they keep findings
-  in their final message, which lands as `report.txt` (the coordinator reads
-  and posts what matters).
+  in their final message, which lands as `report.txt` (a coordinator — the
+  main agent or a companion holding `workflow` — reads and posts what
+  matters).
 
 **Store:** the board lives under the PAS data home at
 `$XDG_DATA_HOME/pi-agent-studio/forum/` (default

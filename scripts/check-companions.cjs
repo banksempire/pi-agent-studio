@@ -294,6 +294,11 @@ async function main() {
         (records()[0].contract ?? '').indexOf('LIBRARIAN-CONTRACT-TEXT'),
     JSON.stringify([records()[0]?.tools, records()[0]?.contract?.slice(0, 80)]),
   );
+  report(
+    'the companion session inherits the parent modelRuntime',
+    records()[0].modelRuntime === true,
+    String(records()[0].modelRuntime),
+  );
 
   const second = await askTool.execute('a7', { companion: 'librarian', message: 'what changed today' });
   report(
@@ -450,7 +455,7 @@ async function main() {
     watcherRow?.kind === 'companion' && watcherRow?.status === 'running' && watcherRow?.label === 'watcher',
     JSON.stringify(watcherRow),
   );
-  report('the governor holds one slot for the ask', sharedGov.size === 1, String(sharedGov.size));
+  report('an in-flight ask holds no governor slot', sharedGov.size === 0, String(sharedGov.size));
   const busyErr = await errorOf(
     slotAsk.execute('a15', { companion: 'watcher', message: 'concurrent probe' }),
   );
@@ -466,7 +471,6 @@ async function main() {
     hangErr === 'ask failed for watcher: parent aborted',
     hangErr ?? 'no throw',
   );
-  report('the governor slot is released', sharedGov.size === 0, String(sharedGov.size));
   appendChildRule({ match: 'scribe probe', behavior: 'reply', reply: 'scribe done' });
   const afterAbort = await slotAsk.execute('a16', {
     companion: 'scribe',
@@ -484,6 +488,105 @@ async function main() {
     'the companion lists as idle after the ask settles',
     idleRow?.kind === 'companion' && idleRow?.status === 'idle' && idleRow?.role === null,
     JSON.stringify(idleRow),
+  );
+
+  console.log('releaseCompanions and gc vs the live cache');
+  appendChildRule({ match: 'keeper probe', behavior: 'reply', reply: 'keeper done' });
+  await askTool.execute('a17', { companion: 'keeper', message: 'keeper probe', role: 'librarian' });
+  const keeperFile = compFileFor('keeper');
+  const keeperRecords = () => childSessions().filter((s) => s.file === keeperFile);
+  report(
+    'the keeper companion is cached and on disk',
+    keeperRecords().length === 1 && fs.existsSync(keeperFile),
+    JSON.stringify([keeperRecords().length, fs.existsSync(keeperFile)]),
+  );
+  manager.releaseCompanions(parentId);
+  appendChildRule({ match: 'keeper probe two', behavior: 'reply', reply: 'keeper done two' });
+  const keeperReopen = await askTool.execute('a18', { companion: 'keeper', message: 'keeper probe two' });
+  report(
+    'ask after releaseCompanions reopens the companion from disk',
+    textOf(keeperReopen) === 'keeper done two',
+    textOf(keeperReopen),
+  );
+  report(
+    'the reopen built a new session object carrying the recorded role',
+    keeperRecords().length === 2 &&
+      (keeperRecords()[1].contract ?? '').includes('LIBRARIAN-CONTRACT-TEXT') &&
+      JSON.stringify(keeperRecords()[1].tools) === '["read","grep","find","ls","url-read"]',
+    JSON.stringify([keeperRecords().length, keeperRecords()[1]?.tools]),
+  );
+
+  appendChildRule({ match: 'cache probe one', behavior: 'reply', reply: 'cache one done' });
+  await askTool.execute('a19', { companion: 'cached', message: 'cache probe one', role: 'librarian' });
+  const cachedFile = compFileFor('cached');
+  const cachedRecords = () => childSessions().filter((s) => s.file === cachedFile);
+  report(
+    'the cached companion is on disk before gc',
+    cachedRecords().length === 1 && fs.existsSync(cachedFile),
+    JSON.stringify([cachedRecords().length, fs.existsSync(cachedFile)]),
+  );
+  const gcOut = manager.gc({ session: parentId });
+  report(
+    'gc removes the companion transcript',
+    gcOut.ok && gcOut.removed.some((r) => r.id === 'comp.cached'),
+    JSON.stringify(gcOut.removed.map((r) => r.id)),
+  );
+  report('the companion file is gone after gc', !fs.existsSync(cachedFile));
+  const firstAgainErr = await errorOf(
+    askTool.execute('a20', { companion: 'cached', message: 'cache probe two' }),
+  );
+  report(
+    'an ask after gc fails with the first-ask message (cache evicted with the file)',
+    firstAgainErr === 'ask failed for cached: a new companion needs a role (first ask)',
+    firstAgainErr ?? 'no throw',
+  );
+  appendChildRule({ match: 'cache probe two', behavior: 'reply', reply: 'cache two done' });
+  await askTool.execute('a21', { companion: 'cached', message: 'cache probe two', role: 'librarian' });
+  report(
+    'the ask after gc created a new session object and re-recorded the role',
+    cachedRecords().length === 2 && customEntry(cachedFile)?.data?.role === 'librarian',
+    JSON.stringify([cachedRecords().length, customEntry(cachedFile)?.data]),
+  );
+
+  console.log('live parent session id (stub manager header path)');
+  const liveParentFile = path.join(SESSIONS_ROOT, '--tmp--', 'live-parent.jsonl');
+  const liveSm = new stub.SessionManager(TMP, path.dirname(liveParentFile), liveParentFile, true);
+  const liveHeader = JSON.parse(fs.readFileSync(liveParentFile, 'utf8').split('\n', 1)[0]);
+  const liveId1 = liveSm.getSessionId();
+  const liveId2 = liveSm.getSessionId();
+  report(
+    'the stub SessionManager writes a session header first and returns a stable id',
+    liveHeader?.type === 'session' &&
+      liveHeader?.cwd === TMP &&
+      typeof liveId1 === 'string' &&
+      liveId1.length > 0 &&
+      liveId1 === liveId2 &&
+      liveHeader?.id === liveId1,
+    JSON.stringify(liveHeader),
+  );
+  const liveSession = { ...parentSession, sessionManager: liveSm };
+  const liveManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === liveParentFile ? liveSession : null),
+    limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
+    resolveTierConfig: tierFixture,
+  });
+  const liveAsk = liveManager.toolsFor(liveParentFile).find((t) => t.name === 'ask');
+  appendChildRule({ match: 'rover probe', behavior: 'reply', reply: 'rover done' });
+  await liveAsk.execute('a22', { companion: 'rover', message: 'rover probe', role: 'librarian' });
+  const liveDir = path.join(SESSIONS_ROOT, '_subagents', liveSm.getSessionId());
+  report(
+    'the companion folder is named by the live manager getSessionId, not the file stem',
+    fs.existsSync(path.join(liveDir, 'comp.rover.jsonl')) &&
+      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'live-parent')),
+    liveDir,
+  );
+  const roverFile = path.join(liveDir, 'comp.rover.jsonl');
+  report(
+    'the companion transcript starts with its session header (header first, then entries)',
+    JSON.parse(fs.readFileSync(roverFile, 'utf8').split('\n', 1)[0])?.type === 'session' &&
+      customEntry(roverFile)?.customType === 'companion-role',
+    fs.readFileSync(roverFile, 'utf8').split('\n', 1)[0],
   );
 
   fs.rmSync(TMP, { recursive: true, force: true });

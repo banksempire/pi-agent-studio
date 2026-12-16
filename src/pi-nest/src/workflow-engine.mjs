@@ -114,8 +114,6 @@ export function validateSpec(spec, teamRoles = new Map()) {
     const role = typeof roleRaw === 'string' && roleRaw.trim() ? roleRaw.trim() : null;
     let roleContract = null;
     let roleTier = null;
-    let roleMode = null;
-    let roleTools = [];
     if (role !== null && role !== RESERVED_ROLE) {
       const entry = teamRoles.get(role);
       if (!entry) {
@@ -128,15 +126,13 @@ export function validateSpec(spec, teamRoles = new Map()) {
       }
       roleContract = entry.prompt;
       roleTier = entry.tier;
-      roleMode = entry.mode ?? null;
-      roleTools = entry.tools ?? [];
     }
     const effectiveModel = model ?? specModel;
     const effectiveTier = raw.tier ?? spec.tier ?? roleTier;
     if (effectiveModel === null && effectiveTier === null) {
       return {
         ok: false,
-        error: `node '${raw.id}': must set a model (plus thinking), a tier, or a registered role - the session model is no longer an implicit fallback (set node model/tier, or spec.model+spec.thinking / spec.tier as workflow defaults)`,
+        error: `node '${raw.id}': must set a model (plus thinking), a tier, or a team role - the session model is no longer an implicit fallback (set node model/tier, or spec.model+spec.thinking / spec.tier as workflow defaults)`,
       };
     }
     if (raw.timeout !== undefined) {
@@ -181,8 +177,6 @@ export function validateSpec(spec, teamRoles = new Map()) {
       role,
       roleContract,
       roleTier,
-      roleMode,
-      roleTools,
     });
   }
   for (const [id, { needs, forEach }] of byId) {
@@ -230,19 +224,7 @@ export function validateSpec(spec, teamRoles = new Map()) {
       thinking: spec.thinking ?? null,
       failure: spec.failure ?? 'isolate',
       nodes: [...byId.values()].map(
-        ({
-          raw,
-          needs,
-          forEach,
-          model,
-          thinking,
-          tier,
-          role,
-          roleContract,
-          roleTier,
-          roleMode,
-          roleTools,
-        }) => ({
+        ({ raw, needs, forEach, model, thinking, tier, role, roleContract, roleTier }) => ({
           id: raw.id,
           prompt: raw.prompt,
           needs,
@@ -253,8 +235,6 @@ export function validateSpec(spec, teamRoles = new Map()) {
           role,
           roleContract,
           roleTier,
-          roleMode,
-          roleTools,
           thinking,
           mode: raw.mode ?? 'read',
           branch: raw.branch ?? null,

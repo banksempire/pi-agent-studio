@@ -949,8 +949,6 @@ export function createSubagentManager({
   }
 
   function buildForumWriteTool({ agentId } = {}) {
-    const author = `main:${parentSessionId(agentId)}`;
-    const mainInfo = { role: 'main', session: agentId };
     return sdk.defineTool({
       name: 'forum-write',
       label: 'Forum write',
@@ -961,7 +959,7 @@ export function createSubagentManager({
         'group (declare, extend, or dissolve a mutually exclusive tag group; fails loud if existing topics would violate it).',
         'Grounding: post requires excerpt when any tag is tool:*/skill:* (quote the relevant tool args/result or skill passage);',
         'replies accept grounding but never require it.',
-        'All commands are open to any main session; children never carry this tool.',
+        'All commands are open to any main session; workflow children never carry it; companions through role config.',
         'Learn the live tag vocabulary with forum-read tags before coining new ones,',
         'and reply to an existing topic instead of posting a near-duplicate (check topics with a filter first).',
       ].join(' '),
@@ -1013,6 +1011,8 @@ export function createSubagentManager({
       }),
       async execute(_callId, params) {
         if (!forumStore) return { content: [{ type: 'text', text: FORUM_UNCONFIGURED }] };
+        const author = `main:${parentSessionId(agentId)}`;
+        const mainInfo = { role: 'main', session: agentId };
         try {
           switch (params.command) {
             case 'post': {
@@ -1277,7 +1277,8 @@ export function createSubagentManager({
           }
         }
         const tools = [...new Set([...builtinTools, ...granted])];
-        const cwd = getSession(agentId)?.sessionManager?.getCwd?.() ?? process.cwd();
+        const parent = getSession(agentId);
+        const cwd = parent?.sessionManager?.getCwd?.() ?? process.cwd();
         const customTools = [];
         for (const t of granted) {
           if (t === 'workflow') customTools.push(buildWorkflowTool(agentId));
@@ -1315,16 +1316,6 @@ export function createSubagentManager({
         track(run);
         const feed = createFeed(`ask:${name}`, onUpdate);
         feed.status(run.status);
-        const writeLane = mode === 'write' ? cwd : null;
-        const slot = await governor.waitForSlot(modelKeyOf(model), writeLane, agentId);
-        if (run.status === 'aborted') {
-          run.error = run.error || 'parent aborted';
-          governor.release(slot);
-          run.finishedAt = Date.now();
-          release(run);
-          feed.stop();
-          throw new Error(`ask failed for ${name}: ${run.error}`);
-        }
         let reply = null;
         let unsubscribe = null;
         try {
@@ -1359,6 +1350,7 @@ export function createSubagentManager({
               sessionManager: sm,
               agentDir: layoutPaths().agentDir,
               resourceLoader: loader,
+              modelRuntime: parent?.modelRuntime,
               model,
               thinkingLevel: thinking ?? undefined,
               tools,
@@ -1428,13 +1420,12 @@ export function createSubagentManager({
           }
           throw e;
         } finally {
-          governor.release(slot);
           run.finishedAt = Date.now();
           run.childSession = null;
           release(run);
           unsubscribe?.();
-          feed.status(run.status);
           feed.stop();
+          feed.status(run.status);
         }
         return { content: [{ type: 'text', text: reply }] };
       },
@@ -1546,6 +1537,24 @@ export function createSubagentManager({
       return run;
     }
     return null;
+  }
+
+  function evictCompanion(compFile) {
+    const cached = companionSessions.get(compFile);
+    if (!cached) return;
+    companionSessions.delete(compFile);
+    askSeqs.delete(compFile);
+    try {
+      cached.session.dispose();
+    } catch {}
+  }
+
+  function releaseCompanions(parentAgentId) {
+    const dir = baseDir(parentAgentId);
+    for (const compFile of [...companionSessions.keys()]) {
+      if (path.dirname(compFile) !== dir) continue;
+      evictCompanion(compFile);
+    }
   }
 
   function companionRow(parentFolder, name) {
@@ -1670,8 +1679,11 @@ export function createSubagentManager({
           bytes += row.bytes;
           if (!dryRun) {
             if (t.legacy) rmSync(path.join(pdir, t.id), { recursive: true, force: true });
-            else if (t.comp) rmSync(path.join(pdir, `comp.${t.comp}.jsonl`), { force: true });
-            else
+            else if (t.comp) {
+              const compFile = path.join(pdir, `comp.${t.comp}.jsonl`);
+              rmSync(compFile, { force: true });
+              evictCompanion(compFile);
+            } else
               for (const suffix of ['.jsonl', '.result.json', '.report.txt'])
                 rmSync(path.join(pdir, `${t.id}${suffix}`), { force: true });
           }
@@ -1719,6 +1731,25 @@ export function createSubagentManager({
     return n;
   }
 
+  function flipRunningResult(resultPath) {
+    try {
+      const meta = JSON.parse(readFileSync(resultPath, 'utf8'));
+      if (meta.status !== 'running') return 0;
+      meta.status = 'interrupted';
+      meta.error = 'backend restarted while the sub-agent was running';
+      meta.updatedAt = nowLabel();
+      writeFileSync(resultPath, `${JSON.stringify(meta, null, 2)}\n`);
+      return 1;
+    } catch {
+      return 0;
+    }
+  }
+
+  function writeInterruptedResult(resultPath, meta) {
+    writeFileSync(resultPath, `${JSON.stringify(meta, null, 2)}\n`);
+    return 1;
+  }
+
   function sweepInterrupted() {
     const root = path.join(sessionsRoot, SUBAGENTS_DIRNAME);
     if (!existsSync(root)) return 0;
@@ -1727,21 +1758,47 @@ export function createSubagentManager({
       if (!p.isDirectory()) continue;
       const pdir = path.join(root, p.name);
       for (const e of readdirSync(pdir, { withFileTypes: true })) {
-        const resultPath = e.isDirectory()
-          ? path.join(pdir, e.name, 'result.json')
-          : e.isFile() && e.name.startsWith('work.') && e.name.endsWith('.result.json')
-            ? path.join(pdir, e.name)
-            : null;
-        if (!resultPath || !existsSync(resultPath)) continue;
-        try {
-          const meta = JSON.parse(readFileSync(resultPath, 'utf8'));
-          if (meta.status !== 'running') continue;
-          meta.status = 'interrupted';
-          meta.error = 'backend restarted while the sub-agent was running';
-          meta.updatedAt = nowLabel();
-          writeFileSync(resultPath, `${JSON.stringify(meta, null, 2)}\n`);
-          n++;
-        } catch {}
+        if (e.isDirectory()) {
+          const dir = path.join(pdir, e.name);
+          const resultPath = path.join(dir, 'result.json');
+          if (existsSync(resultPath)) {
+            n += flipRunningResult(resultPath);
+            continue;
+          }
+          const transcriptPath = path.join(dir, 'transcript.jsonl');
+          if (!existsSync(transcriptPath)) continue;
+          const ts = statSync(transcriptPath).mtimeMs;
+          n += writeInterruptedResult(resultPath, {
+            id: e.name,
+            parent: p.name,
+            status: 'interrupted',
+            error: 'backend restarted while the sub-agent was running',
+            startedAt: ts,
+            finishedAt: ts,
+            transcript: transcriptPath,
+          });
+          continue;
+        }
+        if (!e.isFile()) continue;
+        if (e.name.startsWith('work.') && e.name.endsWith('.result.json')) {
+          n += flipRunningResult(path.join(pdir, e.name));
+          continue;
+        }
+        if (!e.name.startsWith('work.') || !e.name.endsWith('.jsonl')) continue;
+        const stem = e.name.slice(0, -'.jsonl'.length);
+        const resultPath = path.join(pdir, `${stem}.result.json`);
+        if (existsSync(resultPath)) continue;
+        const transcriptPath = path.join(pdir, e.name);
+        const ts = statSync(transcriptPath).mtimeMs;
+        n += writeInterruptedResult(resultPath, {
+          id: stem,
+          parent: p.name,
+          status: 'interrupted',
+          error: 'backend restarted while the sub-agent was running',
+          startedAt: ts,
+          finishedAt: ts,
+          transcript: transcriptPath,
+        });
       }
     }
     return n;
@@ -1751,5 +1808,5 @@ export function createSubagentManager({
     governor.setLimits(next ?? {});
   }
 
-  return { toolsFor, runWorkflow, list, gc, abortForParent, sweepInterrupted, setLimits };
+  return { toolsFor, runWorkflow, list, gc, abortForParent, sweepInterrupted, setLimits, releaseCompanions };
 }

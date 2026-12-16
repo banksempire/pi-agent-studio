@@ -20,7 +20,7 @@ Structure for work too big for ad-hoc delegation. The consultant (the main agent
 
 ## Roles
 
-Roles are team entries — the team file in the XDG config home, seeded from the package default when absent. `pdca-explorer` and `pdca-ep-reviewer` serve the consultant side of Plan; `pdca-coordinator` is the companion that runs the rest of the loop and calls the implementation and check roles (`pdca-coder`, `pdca-checker`) itself through `workflow` — freshness comes from separate sessions, not from who calls.
+Roles are team entries — the team file in the XDG config home, seeded from the package default when absent. `pdca-explorer` and `pdca-ep-reviewer` serve the consultant side of Plan; `pdca-coordinator` is the companion that runs the rest of the loop and calls the implementation and check roles (`pdca-coder`, `pdca-checker`) itself through `workflow` — freshness comes from separate sessions, not from who calls. Work that must overlap with user turns runs in the foreground (the consultant's own `workflow`) instead of the coordinator.
 
 | Stage | Role |
 |---|---|
@@ -38,6 +38,6 @@ Seven steps, in order. Resume point: before continuing in-flight work, read the 
 4. **Go / no-go.** The owner reads that post and decides. No-go: the topic stays a record and the process ends. Go: the remaining steps run without further owner input until the final report — step 6 and the independent review stop and ask only when a finding would alter what was promised.
 5. **Promote and branch.** Give the topic its series tag and `ep:wip` — a change to an accepted EP flips `ep:accepted` → `ep:wip`. Open the branch with the env tool: a branch and worktree for every repository the work touches, plus a sandbox unless the work is docs-only. Post the go verdict under the DECISION anchor at once, so the topic always reflects the current state.
 6. **EP.** Write the EP on the branch, never on main, as `<series dir>/draft-<slug>.md` — the structured, formal version of the same-page post: the same content under the mandatory frontmatter and the six sections of WEP-0001. Fill the frontmatter as the form it is; the body is as simple or as long as the feature needs. Post the path as a reply to the topic. Nothing in the EP may be untraceable to the same-page post.
-7. **Hand off.** `ask('coordinator', "run the rest of the PDCA loop for <EP path> on branch <branch>: spec, independent review, Do, Check, Act; return the exit report", { role: 'pdca-coordinator' })` — the coordinator returns when the loop is done; report its exit report to the owner and stop.
+7. **Hand off.** `ask('coordinator', "run the rest of the PDCA loop for <EP path> on branch <branch>: spec, independent review, Do, Check, Act; return the exit report", { role: 'pdca-coordinator' })` — the role rides the first hand-off only. The coordinator returns when the loop is done; report its exit report to the owner and stop. A later PDCA in the same session continues the same companion and omits the role; a fresh loop that must not carry the previous coordinator's context picks a new companion name and passes the role again.
 
 The EP form and the forum topic anatomy: `wep/wep-0001.md`. Board mechanics — tags, anchors, status flips: the `ep` skill.

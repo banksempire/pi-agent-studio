@@ -121,12 +121,12 @@ function leakHits(text) {
 
   const vRole = validateSpec({ nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }] }, team.roles);
   report(
-    'validateSpec resolves a seeded role (prompt as roleContract, tier, mode, tools)',
+    'validateSpec resolves a seeded role (prompt as roleContract, tier; no roleMode/roleTools fields)',
     vRole.ok &&
       vRole.normalized.nodes[0].roleContract === team.roles.get('pdca-checker').prompt &&
       vRole.normalized.nodes[0].roleTier === 'high' &&
-      vRole.normalized.nodes[0].roleMode === 'read' &&
-      Array.isArray(vRole.normalized.nodes[0].roleTools),
+      !('roleMode' in vRole.normalized.nodes[0]) &&
+      !('roleTools' in vRole.normalized.nodes[0]),
     vRole.error ?? '',
   );
 
@@ -163,10 +163,11 @@ function leakHits(text) {
   );
   const vExtra = validateSpec({ nodes: [{ id: 'a', prompt: 'x', role: 'probe-extra' }] }, editedTeam.roles);
   report(
-    'an added team role resolves with its mode and tools',
+    'an added team role resolves with its contract and tier',
     vExtra.ok &&
-      vExtra.normalized.nodes[0].roleMode === 'write' &&
-      JSON.stringify(vExtra.normalized.nodes[0].roleTools) === JSON.stringify(['read']),
+      vExtra.normalized.nodes[0].role === 'probe-extra' &&
+      vExtra.normalized.nodes[0].roleContract === 'PROBE-EXTRA-PROMPT' &&
+      vExtra.normalized.nodes[0].roleTier === 'low',
     vExtra.error ?? '',
   );
 

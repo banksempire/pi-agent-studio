@@ -16,7 +16,7 @@ created: 2026-12-16
 
 ## Abstract
 
-A companion is a named, multi-turn session the main agent talks to through one synchronous tool, `ask(companion, message) → lastReply`, bound to the parent session's lifetime. Roles for both `workflow` nodes and companions come from one product-level team file. No PAS-level timeout applies to any sub-agent tool; Stop cascades. All sub-agents of one main agent live in one folder with self-describing filenames. Amends PAEP-0002.
+A companion is a named, multi-turn session the main agent talks to through one synchronous tool, `ask(companion, message) → lastReply`, bound to the parent session's lifetime. Roles for both `workflow` nodes and companions come from one product-level team file. No PAS-level timeout applies to any sub-agent tool; Stop cascades. All sub-agents of one main agent live in one folder with self-describing filenames. Amends PAEP-0002 and PAEP-0003.
 
 ## Motivation
 
@@ -33,12 +33,12 @@ Today's children are one-shot because PAS disposes them after one answer — not
 - **Timeouts.** None at the PAS level, for `workflow` and `ask` alike: the per-node `timeout` and both env caps are removed. A stalled LLM stream is the engine's job — its HTTP idle timeout, five minutes by default, surfaces as a provider error to the parent. A child sets its own tool-call timeouts like a main agent. Stop on the main agent stops everything beneath it — parent → companion → children — mid-generation or mid-tool-call, and leaves no orphans.
 - **Storage.** `_subagents/<main-agent-id>/` holds every sub-agent of one main agent, named by the session id as the chat shows it. `comp.<name>.jsonl` is a companion, one file growing with the conversation; `work.<node-id>.<run-id>.jsonl` is a one-off workflow child, keeping its result and report files alongside, relocated. Parent is the folder, type the prefix, identity the rest — no database. `subagents ls|gc` read the folder and take the chat's session id.
 
-### PAEP-0002 amendments
+### PAEP-0002 and PAEP-0003 amendments
 
-- "Children cannot spawn children" applies to workflow children only; a companion may hold `workflow` when its role grants it.
-- "The coordinator owns version control" is reworded for two coordinators — the main agent and the coordinator companion.
-- "The parent waits for the whole DAG" is unchanged: `ask` is synchronous.
-- "Timeouts leave no orphans" becomes "No PAS timeouts; Stop cascades and leaves no orphans."
+- PAEP-0002, "Children cannot spawn children" applies to workflow children only; a companion may hold `workflow` when its role grants it.
+- PAEP-0003, "VCS belongs to the coordinator" is reworded for two coordinators — the main agent and the coordinator companion. (The record filed this bullet under PAEP-0002; it lives in PAEP-0003 — a placement correction, noted on the topic.)
+- PAEP-0002, "The parent waits for the whole DAG" is unchanged: `ask` is synchronous.
+- PAEP-0002, "Timeouts leave no orphans" becomes "No PAS timeouts; Stop cascades and leaves no orphans."
 
 ## Scope
 
@@ -57,4 +57,4 @@ Today's children are one-shot because PAS disposes them after one answer — not
 
 ## Backwards Compatibility
 
-PAEP-0002 amended as listed. `pdca/roles.json` and `debug/roles.json` migrate into the team file; `check:skills`' roles.json assertions retire. `PI_STUDIO_SUBAGENT_TIMEOUT_MS` and `PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS` cease to be read. Existing `_subagents/` run directories remain listable and gc-able; they are not migrated.
+PAEP-0002 and PAEP-0003 amended as listed. `pdca/roles.json` and `debug/roles.json` migrate into the team file; `check:skills`' roles.json assertions retire. `PI_STUDIO_SUBAGENT_TIMEOUT_MS` and `PI_STUDIO_SUBAGENT_WRITE_TIMEOUT_MS` cease to be read. Existing `_subagents/` run directories remain listable and gc-able; they are not migrated.

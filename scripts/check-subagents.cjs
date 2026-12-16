@@ -654,6 +654,7 @@ async function engineTests() {
         'delta-probe',
         'pdca-checker',
         'pdca-coder',
+        'pdca-ep-reviewer',
         'pdca-explorer',
         'twin-r1',
       ]),
@@ -668,9 +669,11 @@ async function engineTests() {
       'debug-verifier',
       'pdca-checker',
       'pdca-coder',
+      'pdca-ep-reviewer',
       'pdca-explorer',
     ].every((k) => reg.get(k)?.contract?.length > 0 && ['high', 'mid', 'low'].includes(reg.get(k)?.tier)) &&
       reg.get('pdca-checker')?.tier === 'high' &&
+      reg.get('pdca-ep-reviewer')?.tier === 'high' &&
       reg.get('debug-verifier')?.tier === 'high',
     JSON.stringify(reg.get('pdca-checker')),
   );

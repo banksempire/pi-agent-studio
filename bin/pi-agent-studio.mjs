@@ -96,7 +96,7 @@ commands:
                             toggle a window
   doctor [--fix]            diagnostics; --fix clears stale pidfiles and
                             installs the git guard hooks when missing
-  guard [install|status]    install/inspect core.hooksPath on all three repos
+  guard [install|status]    install/inspect core.hooksPath on every repository
                             (workspace-level hooks dir; pre-commit: main-branch
                             rule + biome gate; pre-push: typecheck)
   clean [--snapshots] [--pidfiles]

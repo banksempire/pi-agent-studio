@@ -58,7 +58,7 @@ Run via the CLI: `node pi-agent-studio/bin/pi-agent-studio.mjs <cmd>` from the p
 
 ## Service-side config surface
 
-Backend tunables resolve argv > env > default: `--port` (7494) / `PI_STUDIO_PORT`; `--host` (127.0.0.1) / `PI_STUDIO_HOST` (loopback — the web /api proxy is the only intended entry); `--sessions` (data home `sessions/`); `--cwd` (home; the deployment pins it via settings `cwd`); `--db` (data home `studio.db`) / `PI_STUDIO_DB_PATH`; `--spill` (legacy spill import) / `PI_STUDIO_SPILL_PATH`; `--states` (legacy states import / stub-mode persist); `PI_API_PROXY` (web proxy target, default `http://127.0.0.1:7494`; CLI-spawned webs read the pid-matched pidfile record instead); `PI_STUDIO_CACHE_MAX_BYTES` (128 MB session-parse cache, LRU whole-file eviction); `PI_STUDIO_DRAIN_MS` (45000 SIGTERM drain deadline; CLI stop grace = deadline + 20 s); `PI_STUDIO_DRAFT_ALIAS_TTL_MS` (120000 — the draft-adoption clientId alias TTL, swept every 30 s); web bind via `PI_STUDIO_WEB_HOST`/`PI_STUDIO_WEB_PORT` beneath args, above settings. Test seams (`PI_STUDIO_CLIENT_MODULE`, `PI_SDK_DIR`/`PI_REAL_SDK_DIR`/`STUB_*`) are inherited, never injected.
+Backend tunables resolve argv > env > default: `--port` / `PI_STUDIO_PORT` (default: `DEFAULT_BACKEND_PORT`); `--host` (127.0.0.1) / `PI_STUDIO_HOST` (loopback — the web /api proxy is the only intended entry); `--sessions` (data home `sessions/`); `--cwd` (home; the deployment pins it via settings `cwd`); `--db` (data home `studio.db`) / `PI_STUDIO_DB_PATH`; `--spill` (legacy spill import) / `PI_STUDIO_SPILL_PATH`; `--states` (legacy states import / stub-mode persist); `PI_API_PROXY` (web proxy target, default: the backend at `DEFAULT_BACKEND_PORT` on the loopback host; CLI-spawned webs read the pid-matched pidfile record instead); `PI_STUDIO_CACHE_MAX_BYTES` (128 MB session-parse cache, LRU whole-file eviction); `PI_STUDIO_DRAIN_MS` (45000 SIGTERM drain deadline; CLI stop grace = deadline + 20 s); `PI_STUDIO_DRAFT_ALIAS_TTL_MS` (120000 — the draft-adoption clientId alias TTL, swept every 30 s); web bind via `PI_STUDIO_WEB_HOST`/`PI_STUDIO_WEB_PORT` beneath args, above settings. Test seams (`PI_STUDIO_CLIENT_MODULE`, `PI_SDK_DIR`/`PI_REAL_SDK_DIR`/`STUB_*`) are inherited, never injected.
 
 ## doctor checks
 
@@ -80,7 +80,7 @@ Compose runs `pi-agent-studio daemon` as the container entrypoint (`init: true` 
 
 - **Frontend/framework change → `restart web` only** (source serve mode). The backend does not serve frontend code; never restart it for frontend changes. Pass `--allow-host <host>` on every `up`/`restart web` (per the environment's allowed-hosts guidance). In dist serve mode there is no web service — the command refuses naming the mode; ship frontend changes as a new image.
 - **Backend change (`src/pi-nest/**`, `src/pi-studio/server/**`) → `restart backend`.** Refused with exit 5 when nothing under those paths changed since it started (`--yes` overrides). Live agents are drained (queue spill + journal restore), never silently discarded. It reuses the recorded backend port so the running web proxy keeps working, and completes via a detached `__finish-restart` helper even if its caller dies.
-- **After merging into the main checkout and pulling:** `pi-agent-studio up --allow-host <host>` (re-adopts) **and** `pi-agent-studio restart web --allow-host <host>` — a long-running vite serves stale transformed modules. If backend code changed, `restart backend` too (guard permits it — the tree changed).
+- **After the owner-ordered dev → main merge:** `pi-agent-studio up --allow-host <host>` (re-adopts) **and** `pi-agent-studio restart web --allow-host <host>` — a long-running vite serves stale transformed modules. If backend code changed, `restart backend` too (guard permits it — the tree changed).
 - Adoption is pidfile + health on this deployment's own state home.
 
 ## Env inheritance
@@ -104,4 +104,4 @@ Compose runs `pi-agent-studio daemon` as the container entrypoint (`init: true` 
 1. `pi-agent-studio status` — every expected row up (all rows of the deployment's shape, no missing services).
 2. `curl -s -o /dev/null -w '%{http_code}'` through the web proxy — the web port `/` and `/api/health` — both 200 (proxy wiring intact). In dist serve mode the web port is the backend itself.
 3. Backend log tail (`logs backend`): clean boot lines (`journal recovery: …`, `agent event stream wired`), no error spam.
-4. If the restart followed a release merge: confirm the served code is new (web was restarted, not just the backend).
+4. If the restart followed the owner-ordered dev → main merge: confirm the served code is new (web was restarted, not just the backend).

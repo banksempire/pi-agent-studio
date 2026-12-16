@@ -24,7 +24,7 @@ Agents cannot address content by identity today. Files and forum posts are cited
 
 ## Specification
 
-- **Schemes.** `file://<relative-path>` resolves against the session's working directory; `file:///<absolute-path>` addresses anything outside it; `file://<path>:<a>-<b>:<c>-<d>` is a list of line ranges; `file://<doc>.md#<section>` is a markdown heading section (GitHub-style slug). `forum://post/<id>` and `forum://topic/<id>` — the citation form of what `forum-read show` renders, over the same store. `session://<id>` and `session://<id>#<entryId>`.
+- **Schemes.** `file://<relative-path>` resolves against the session's working directory; `file:///<absolute-path>` addresses anything outside it; `file://<path>:<a>-<b>:<c>-<d>` is a list of line ranges; `file://<doc>.md#<section>` is a markdown heading section (GitHub-style slug, ATX headings). `forum://post/<id>` and `forum://topic/<id>` — the citation form of what `forum-read show` renders, over the same store. `session://<id>` and `session://<id>#<entryId>`.
 - **`url-read`.** One tool: a URL in, the addressed content out, paged for long content. A malformed URL, an unknown scheme, or a missing target is an error naming the URL — never an empty success. Available to the main agent.
 - **Sessions by id.** `session://` resolves the id the chat shows and the filename id alike, and renders the active branch, paged; the `#<entryId>` form renders one message.
 - **Scope of address.** EPs are plain files (`file://`). No report URLs exist.
@@ -45,4 +45,4 @@ A new tool module under `src/pi-nest/src/` and its registration in the main agen
 
 ## Backwards Compatibility
 
-Additive. A new tool; no existing tool, file format, or EP changes. The pdca and debug role contracts may reference URLs once the team (topic #250) carries them.
+Additive. A new tool; no existing tool, file format, or EP changes.

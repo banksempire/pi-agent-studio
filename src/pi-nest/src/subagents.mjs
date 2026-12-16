@@ -8,6 +8,7 @@ import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 import { buildSandboxTool } from './sandbox-tool.mjs';
 import { sdk, supportedThinkingLevels, textOf, typebox } from './sdk-bridge.mjs';
 import { buildSessionResourceLoader, childLoaderOptions, productSkillsDir } from './skills-injection.mjs';
+import { buildUrlReadTool } from './url-read-tool.mjs';
 import {
   applyItem,
   interpolatePrompt,
@@ -186,7 +187,7 @@ const SHOW_RESULT_MAX_BYTES = 50 * 1024;
 const FORUM_UNCONFIGURED =
   'forum store is not configured on this backend (stub client mode - no forum store attached) - the forum is unavailable, keep everything in your messages';
 
-function showPaged(rendered, offset, limit) {
+export function showPaged(rendered, offset, limit) {
   const all = String(rendered ?? '').split('\n');
   const start = Math.min(Math.max(0, Math.trunc(Number(offset) || 0)), all.length);
   const n = Number(limit);
@@ -1207,6 +1208,7 @@ export function createSubagentManager({
       workflowTool,
       buildForumReadTool(),
       buildForumWriteTool({ agentId }),
+      buildUrlReadTool({ forumStore, sessionsRoot }),
       ...(dockerCliAvailable() ? [buildSandboxTool(cwd ?? process.cwd()), buildEnvTool()] : []),
     ];
   }

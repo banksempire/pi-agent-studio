@@ -56,6 +56,7 @@
     "check:toolusage": "node scripts/check-toolusage.cjs",
     "check:transcript": "node scripts/check-transcript.cjs",
     "check:transcript-race": "node scripts/check-transcript-race.cjs",
+    "check:urlread": "node scripts/check-urlread.cjs",
     "check:workspaces": "node scripts/check-workspaces.cjs",
     "check:workgroups": "node scripts/check-workgroups.cjs",
     "dev": "vite --host 0.0.0.0 --port 17000",

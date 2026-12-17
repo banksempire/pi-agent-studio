@@ -10,13 +10,19 @@ const FAILURE_MODES = ['isolate', 'abort-all'];
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const REF_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
-export function describeRoles(roles) {
+export function describeRoles(roles, shadowed = []) {
   const entries = [...roles.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  if (entries.length === 0) return 'none';
-  return entries.map(([name, entry]) => (entry?.skill ? `${name} (${entry.skill})` : name)).join(', ');
+  const list =
+    entries.length === 0
+      ? 'none'
+      : entries.map(([name, entry]) => (entry?.skill ? `${name} (${entry.skill})` : name)).join(', ');
+  const hidden = (Array.isArray(shadowed) ? shadowed : [])
+    .filter((s) => s && typeof s.loserPath === 'string' && typeof s.winnerPath === 'string')
+    .map((s) => `${s.name} - ${s.loserPath} is shadowed by ${s.winnerPath}, its roles are not loaded`);
+  return hidden.length > 0 ? `${list}; shadowed skills: ${hidden.join('; ')}` : list;
 }
 
-export function validateSpec(spec, roles = new Map()) {
+export function validateSpec(spec, roles = new Map(), shadowed = []) {
   if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) {
     return { ok: false, error: 'spec must be a JSON object' };
   }
@@ -125,7 +131,7 @@ export function validateSpec(spec, roles = new Map()) {
       if (!entry) {
         return {
           ok: false,
-          error: `node '${raw.id}': unknown role '${role}' (roles: ${describeRoles(roles)}; '${RESERVED_ROLE}' runs with no contract)`,
+          error: `node '${raw.id}': unknown role '${role}' (roles: ${describeRoles(roles, shadowed)}; '${RESERVED_ROLE}' runs with no contract)`,
         };
       }
       roleContract = entry.prompt;

@@ -556,7 +556,8 @@ export function createSubagentManager({
     const parent = getSession(parentAgentId);
     if (!parent) throw new Error('parent session is not live');
     const cwd = parent?.sessionManager?.getCwd?.() ?? process.cwd();
-    const v = validateSpec(spec, rolesLoader({ cwd, resourceLoader: parent?.resourceLoader ?? null }).roles);
+    const { roles, shadowed } = rolesLoader({ cwd, resourceLoader: parent?.resourceLoader ?? null });
+    const v = validateSpec(spec, roles, shadowed);
     if (!v.ok) throw new Error(`invalid workflow spec: ${v.error}`);
     const norm = v.normalized;
     const byId = new Map(norm.nodes.map((n) => [n.id, n]));
@@ -1117,7 +1118,7 @@ export function createSubagentManager({
         "A node role names an entry of a discovered skill's roles.json (beside its SKILL.md - package, project, user and session skill paths; re-read on every call):",
         'the role injects a canned child system-prompt contract after the mode contract plus a preset tier',
         '(precedence: node model+thinking > node tier > role tier > spec model/tier; node thinking alone overrides role-tier thinking);',
-        '"custom" is the explicit no-contract choice and satisfies nothing alone; unknown role names fail validation, listing the available roles with their skill.',
+        '"custom" is the explicit no-contract choice and satisfies nothing alone; unknown role names fail validation, listing the available roles with their skill and any skill shadowed by name.',
         'Role-only default: for any node carrying a role, pass only role for model/tier selection - omit node tier, model, thinking, and workflow-level spec.tier / spec.model+spec.thinking.',
         "Never pick or override a role's tier, model, or thinking on your own judgment; only when the user explicitly asks for a different tier, model, or thinking level,",
         'keep role (so its contract still applies) and add a node-level tier, model+thinking, or thinking override (spec.tier / spec.model cannot override a role tier).',
@@ -1247,7 +1248,7 @@ export function createSubagentManager({
         }
         const parent = getSession(agentId);
         const cwd = parent?.sessionManager?.getCwd?.() ?? process.cwd();
-        const roles = rolesLoader({ cwd, resourceLoader: parent?.resourceLoader ?? null }).roles;
+        const { roles, shadowed } = rolesLoader({ cwd, resourceLoader: parent?.resourceLoader ?? null });
         let recorded = null;
         let roleName = wantedRole;
         if (existed) {
@@ -1259,7 +1260,7 @@ export function createSubagentManager({
         }
         const entry = roles.get(roleName) ?? null;
         if (!entry) {
-          throw new Error(`unknown role '${roleName}' (roles: ${describeRoles(roles)})`);
+          throw new Error(`unknown role '${roleName}' (roles: ${describeRoles(roles, shadowed)})`);
         }
         const mode = recorded?.mode === 'read' || recorded?.mode === 'write' ? recorded.mode : entry.mode;
         const granted = Array.isArray(recorded?.tools) ? recorded.tools : entry.tools;

@@ -46,23 +46,41 @@ function logSkillDiagnostics(diagnostics) {
   }
 }
 
-export function discoverSkills({ cwd = process.cwd(), resourceLoader = null } = {}) {
+export function discoverSkillsWithDiagnostics({ cwd = process.cwd(), resourceLoader = null } = {}) {
+  let result;
   if (resourceLoader && typeof resourceLoader.getSkills === 'function') {
-    const result = resourceLoader.getSkills();
-    logSkillDiagnostics(result?.diagnostics);
-    return result.skills;
+    result = resourceLoader.getSkills();
+  } else {
+    if (typeof sdk.loadSkills !== 'function') {
+      throw new Error('pi SDK exposes no loadSkills - roles cannot be discovered');
+    }
+    result = sdk.loadSkills({
+      cwd,
+      agentDir: layoutPaths().agentDir,
+      skillPaths: sessionSkillPaths(),
+      includeDefaults: true,
+    });
   }
-  if (typeof sdk.loadSkills !== 'function') {
-    throw new Error('pi SDK exposes no loadSkills - roles cannot be discovered');
-  }
-  const result = sdk.loadSkills({
-    cwd,
-    agentDir: layoutPaths().agentDir,
-    skillPaths: sessionSkillPaths(),
-    includeDefaults: true,
-  });
   logSkillDiagnostics(result?.diagnostics);
-  return result.skills;
+  return {
+    skills: Array.isArray(result?.skills) ? result.skills : [],
+    diagnostics: Array.isArray(result?.diagnostics) ? result.diagnostics : [],
+  };
+}
+
+export function discoverSkills(options = {}) {
+  return discoverSkillsWithDiagnostics(options).skills;
+}
+
+export function shadowedSkills(diagnostics) {
+  const out = [];
+  for (const d of Array.isArray(diagnostics) ? diagnostics : []) {
+    const c = d?.collision;
+    if (d?.type !== 'collision' || typeof c?.winnerPath !== 'string' || typeof c?.loserPath !== 'string')
+      continue;
+    out.push({ name: c.name, winnerPath: c.winnerPath, loserPath: c.loserPath });
+  }
+  return out;
 }
 
 export function readRolesFile(filePath) {
@@ -119,5 +137,10 @@ export function mergeSkillRoles(skills) {
 }
 
 export function loadRoles({ cwd = process.cwd(), resourceLoader = null, skills = null } = {}) {
-  return { roles: mergeSkillRoles(skills ?? discoverSkills({ cwd, resourceLoader })) };
+  if (skills) return { roles: mergeSkillRoles(skills), shadowed: [] };
+  const discovered = discoverSkillsWithDiagnostics({ cwd, resourceLoader });
+  return {
+    roles: mergeSkillRoles(discovered.skills),
+    shadowed: shadowedSkills(discovered.diagnostics),
+  };
 }

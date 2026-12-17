@@ -531,6 +531,64 @@ function findWorkTranscripts(root) {
   fs.rmSync(shadowDir, { recursive: true, force: true });
   fs.rmSync(userShadowDir, { recursive: true, force: true });
 
+  const debugShadowDir = writeSkill(
+    PROJECT_SKILLS,
+    'debug',
+    'project fixture shadowing the role-shipping product debug skill',
+  );
+  const productDebugSkill = path.join(PRODUCT_ROOT, 'skills', 'debug', 'SKILL.md');
+  const projectDebugSkill = path.join(debugShadowDir, 'SKILL.md');
+  const shadowNote = `shadowed skills: debug - ${productDebugSkill} is shadowed by ${projectDebugSkill}, its roles are not loaded`;
+  console.error = () => {};
+  let shadowedLoad = null;
+  let shadowV = null;
+  let shadowAskError = null;
+  let shadowWfError = null;
+  try {
+    shadowedLoad = loadRoles({ cwd: PROJ });
+    shadowV = engine.validateSpec(
+      { nodes: [{ id: 'a', prompt: 'x', role: 'debug-fixer' }] },
+      shadowedLoad.roles,
+      shadowedLoad.shadowed,
+    );
+    shadowAskError = await errorOfAsync(
+      askTool.execute('c3', { companion: 'scout3', message: 'hi', role: 'debug-fixer' }),
+    );
+    shadowWfError = await errorOfAsync(
+      askManager.runWorkflow('p1', { nodes: [{ id: 'a', prompt: 'x', role: 'debug-fixer' }] }),
+    );
+  } finally {
+    console.error = realConsoleError;
+  }
+  report(
+    'a same-named skill shadowing a role-shipping skill removes its roles and reports the shadowing',
+    !shadowedLoad.roles.has('debug-fixer') &&
+      JSON.stringify(shadowedLoad.shadowed) ===
+        JSON.stringify([{ name: 'debug', winnerPath: projectDebugSkill, loserPath: productDebugSkill }]),
+    JSON.stringify(shadowedLoad.shadowed),
+  );
+  report(
+    'validateSpec names the shadowing in the unknown-role error',
+    !shadowV.ok && shadowV.error.includes("unknown role 'debug-fixer'") && shadowV.error.includes(shadowNote),
+    shadowV.error ?? 'accepted',
+  );
+  report(
+    'the ask tool names the shadowing in the unknown-role error and creates no companion',
+    shadowAskError?.includes("unknown role 'debug-fixer'") &&
+      shadowAskError.includes(shadowNote) &&
+      findCompanionTranscripts(SESSIONS_ROOT, 'scout3').length === 0,
+    shadowAskError ?? 'no throw',
+  );
+  report(
+    'runWorkflow names the shadowing in the unknown-role error and creates no child',
+    typeof shadowWfError === 'string' &&
+      shadowWfError.includes('invalid workflow spec:') &&
+      shadowWfError.includes(shadowNote) &&
+      findWorkTranscripts(SESSIONS_ROOT).length === 0,
+    shadowWfError ?? 'no throw',
+  );
+  fs.rmSync(debugShadowDir, { recursive: true, force: true });
+
   const quietDir = path.join(PROJECT_SKILLS, 'quiet');
   fs.mkdirSync(quietDir, { recursive: true });
   const quietSkillPath = path.join(quietDir, 'SKILL.md');

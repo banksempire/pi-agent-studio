@@ -501,7 +501,53 @@ function findWorkTranscripts(root) {
       JSON.stringify([...shadowedRoles.keys()].sort()) === JSON.stringify(Object.keys(SHIPPED_ROLES).sort()),
     JSON.stringify({ lines: captured, roles: [...shadowedRoles.keys()].sort() }),
   );
+  const userShadowDir = writeSkill(
+    USER_SKILLS,
+    'forum',
+    'user fixture shadowing both the project and the product forum skills',
+  );
+  const capturedAgain = [];
+  console.error = (...args) => capturedAgain.push(args.map((a) => String(a)).join(' '));
+  let doublyShadowedRoles = null;
+  try {
+    doublyShadowedRoles = loadRoles({ cwd: PROJ }).roles;
+  } finally {
+    console.error = realConsoleError;
+  }
+  const secondLines = capturedAgain.filter((line) => line.includes('shadowed by'));
+  report(
+    'a same-named collision with different paths is logged again (the once-only key carries the paths)',
+    secondLines.length === 2 &&
+      secondLines.every((line) => line.includes(path.join(userShadowDir, 'SKILL.md'))) &&
+      secondLines.some((line) =>
+        line.includes(`${path.join(PRODUCT_ROOT, 'skills', 'forum', 'SKILL.md')} is shadowed by`),
+      ) &&
+      secondLines.some((line) => line.includes(`${path.join(shadowDir, 'SKILL.md')} is shadowed by`)) &&
+      JSON.stringify([...doublyShadowedRoles.keys()].sort()) ===
+        JSON.stringify(Object.keys(SHIPPED_ROLES).sort()),
+    JSON.stringify({ lines: capturedAgain, roles: [...doublyShadowedRoles.keys()].sort() }),
+  );
   fs.rmSync(shadowDir, { recursive: true, force: true });
+  fs.rmSync(userShadowDir, { recursive: true, force: true });
+
+  const quietDir = path.join(PROJECT_SKILLS, 'quiet');
+  fs.mkdirSync(quietDir, { recursive: true });
+  const quietSkillPath = path.join(quietDir, 'SKILL.md');
+  fs.writeFileSync(quietSkillPath, '---\nname: quiet\n---\n\n# quiet\n');
+  const capturedWarning = [];
+  console.error = (...args) => capturedWarning.push(args.map((a) => String(a)).join(' '));
+  try {
+    loadRoles({ cwd: PROJ });
+  } finally {
+    console.error = realConsoleError;
+  }
+  const warningLines = capturedWarning.filter((line) => line.startsWith('[pi-nest] skill diagnostic:'));
+  report(
+    'a skill the harness drops with a warning (no description) is logged once naming its SKILL.md',
+    warningLines.length === 1 && warningLines[0].includes(quietSkillPath),
+    JSON.stringify(capturedWarning),
+  );
+  fs.rmSync(quietDir, { recursive: true, force: true });
 
   report(
     'no team file was written under the isolated config home',

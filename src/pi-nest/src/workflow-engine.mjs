@@ -66,7 +66,7 @@ export function validateSpec(spec, roles = new Map(), shadowed = []) {
     return {
       ok: false,
       error:
-        "spec.thread is no longer supported - the workflow tool no longer records forum run threads; children's reports land as report files (absolute paths in the result)",
+        "spec.thread is no longer supported - the workflow tool no longer records forum run threads; children's findings ride the workflow result inline (the child transcript is the only artifact)",
     };
   }
   if (
@@ -325,31 +325,27 @@ export function splitForEachEntries(text) {
   return unique;
 }
 
-export const REF_PREVIEW_CHARS = 500;
-
-export function previewOf(text, cap = REF_PREVIEW_CHARS) {
-  const t = String(text ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return t.length <= cap ? t : `${t.slice(0, cap)}…`;
+export function renderResultText(r) {
+  if (!r) return '';
+  if (Array.isArray(r.items)) {
+    return r.items
+      .map(
+        (item) =>
+          `#${item.index}${item.status !== 'completed' ? ` (${item.status}): ${item.error ?? ''}` : ''}\n${item.text ?? ''}`,
+      )
+      .join('\n\n');
+  }
+  return r.text ?? '';
 }
 
-export function interpolatePrompt(template, results, reportPaths = null) {
+export function interpolatePrompt(template, results) {
   return String(template).replace(REF_RE, (_, refRaw) => {
     const ref = refRaw.trim();
     if (ref === 'item') return '{{item}}';
     const r = results.get(ref);
     if (!r) return `[no result from ${ref}]`;
-    const reportPath = reportPaths?.get(ref);
-    if (Array.isArray(reportPath)) {
-      const paths = reportPath.filter((p) => typeof p === 'string' && p);
-      if (paths.length > 0) {
-        return `[node '${ref}' ${r.status} — reports: ${paths.join(', ')} — preview: ${previewOf(r.text)}]`;
-      }
-    } else if (typeof reportPath === 'string' && reportPath) {
-      return `[node '${ref}' ${r.status} — report: ${reportPath} — preview: ${previewOf(r.text)}]`;
-    }
-    return r.text ?? '';
+    if (r.status !== 'completed') return `[node '${ref}' ${r.status} — ${r.error ?? ''}]`;
+    return renderResultText(r);
   });
 }
 

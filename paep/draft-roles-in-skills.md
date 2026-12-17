@@ -16,7 +16,7 @@ created: 2026-12-17
 
 ## Abstract
 
-Roles for `workflow` nodes and companions are skill files: every skill the harness discovers may carry a `roles.json` beside its `SKILL.md`. There is no team file — none shipped with the product, none read from or seeded into the XDG config home. A role name belongs to one skill; a collision fails loud. A skill references only its own roles. Replaces the Team decision of PAEP-0013; its companion decisions stay in force.
+Roles for `workflow` nodes and companions are skill files: every skill the harness discovers may carry a `roles.json` beside its `SKILL.md`. There is no team file — none shipped with the product, none read from or seeded into the XDG config home. A role name belongs to one skill; a collision fails loud. A skill references only its own roles. Replaces the Team decision of PAEP-0013; its other companion decisions stay in force.
 
 ## Motivation
 
@@ -29,7 +29,7 @@ PAEP-0013 folded the per-skill `roles.json` files into one product-level team fi
 - **One name, one skill.** Two skills defining the same role name is an error naming both skill files. There is no override and no shadowing; changing a shipped role means editing its skill on a branch.
 - **Same seam for `workflow` and `ask`.** Both resolve a role from the merged skill set; an unknown role errors listing the available roles with their skill. Companions keep their frozen-at-creation behaviour — a recorded role name resolves unchanged; the `ask` description's example role is `pdca-librarian`.
 - **Skills reference only their own roles.** A skill's `SKILL.md` and its role prompts name no other skill's roles; routing mentions between skills ("planned work → the `pdca` skill") stay allowed. Role files pass the skills' leak guard: no workspace paths, hosts or recipes.
-- **Shipped roles.** `pdca` ships `pdca-explorer`, `pdca-ep-reviewer`, `pdca-coordinator`, `pdca-coder`, `pdca-checker` and `pdca-librarian` — a read-only companion for the consultant that reads corpora (EPs, forum topics, large code areas) and answers with `url-read` citations so the main agent's context receives only the useful answer; tier mid, mode read, tools `url-read`. `debug` ships `debug-explorer`, `debug-runner`, `debug-fixer`, `debug-verifier`. Prompts move verbatim from PAEP-0013's team default, except that the coordinator states its mutation-check procedure in its own words instead of pointing at another skill's.
+- **Shipped roles.** `pdca` ships `pdca-explorer`, `pdca-ep-reviewer`, `pdca-coordinator`, `pdca-coder`, `pdca-checker` and `pdca-librarian` — a read-only companion for the consultant that reads corpora (EPs, forum topics, large code areas) and answers with `url-read` citations so the main agent's context receives only the useful answer; tier mid, mode read, tools `url-read`. `debug` ships `debug-explorer`, `debug-runner`, `debug-fixer`, `debug-verifier`. Prompts move verbatim from PAEP-0013's team default, except that the coordinator states its mutation-check procedure in its own words instead of pointing at another skill's, and points at this skill's `roles.json` instead of the team.
 - **Guards.** `check:roles` covers discovery across skills, collision fail-loud, unknown-role errors, the leak guard and the ten shipped roles (`pdca-coordinator` on mode write with the `workflow` grant); `check:skills` gains the cross-skill guard.
 
 ## Scope
@@ -38,7 +38,8 @@ PAEP-0013 folded the per-skill `roles.json` files into one product-level team fi
 
 ## Rejected Ideas
 
-- A team file kept as an override layer over skill roles — rejected: no shadowing (PAEP-0013's decision stands); a shipped role changes through its skill on a branch.
+- A team file kept as an override layer over skill roles — rejected: no shadowing layer over roles; a role name belongs to one skill (PAEP-0013's no-role-shadowing decision stands), and skill-name precedence stays PAEP-0007's item 8, unchanged here; a shipped role changes through its skill on a branch.
+- `supersedes: PAEP-0013` — rejected: that would replace the whole EP against "the companion decisions stay"; the frontmatter carries `requires: PAEP-0013` and the Team bullet gets a pointer.
 - The team file wins on collision — rejected: fail loud.
 - Only package skills may ship roles — rejected: any discovered skill.
 - Amending PAEP-0013 in place instead of a new EP — rejected: a replaced decision gets its own EP, and the board's status tag is exclusive per topic.

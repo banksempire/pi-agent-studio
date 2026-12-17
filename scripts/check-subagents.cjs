@@ -7,6 +7,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { pathToFileURL } = require('node:url');
 const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
+const { transcriptFacts } = require('./lib/transcript-facts.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
@@ -133,59 +134,6 @@ function transcriptEntries(file) {
   } catch {
     return [];
   }
-}
-
-function transcriptFacts(file) {
-  let header = null;
-  let book = null;
-  let firstUser = null;
-  let lastAssistant = null;
-  let lastEntry = null;
-  for (const e of transcriptEntries(file)) {
-    if (!e || typeof e !== 'object') continue;
-    lastEntry = e;
-    if (e.type === 'session') header = e;
-    else if (e.type === 'custom' && e.customType === 'subagent-run') book = e;
-    else if (e.type === 'message' && e.message?.role === 'user') firstUser = firstUser ?? e.message;
-    else if (e.type === 'message' && e.message?.role === 'assistant') lastAssistant = e.message;
-  }
-  const textOf = (content) =>
-    (Array.isArray(content) ? content : [])
-      .map((b) => (b?.type === 'text' ? String(b.text ?? '') : ''))
-      .join('\n')
-      .trim();
-  const stopReason = lastAssistant?.stopReason;
-  const status =
-    stopReason === 'stop' || stopReason === 'length'
-      ? 'completed'
-      : stopReason === 'error' || stopReason === 'aborted'
-        ? 'failed'
-        : 'interrupted';
-  return {
-    parent: book?.data?.parent ?? null,
-    label: book?.data?.label ?? null,
-    node: book?.data?.node ?? null,
-    item: book?.data?.item ?? null,
-    role: book?.data?.role ?? null,
-    tier: book?.data?.tier ?? null,
-    model: book?.data?.model ?? null,
-    thinking: book?.data?.thinking ?? null,
-    modelApplied: book?.data?.modelApplied ?? null,
-    thinkingApplied: book?.data?.thinkingApplied ?? null,
-    mode: book?.data?.mode ?? null,
-    branch: book?.data?.branch ?? null,
-    prompt: textOf(firstUser?.content),
-    result: textOf(lastAssistant?.content),
-    status,
-    error:
-      status === 'failed'
-        ? lastAssistant?.errorMessage || stopReason
-        : status === 'interrupted'
-          ? 'interrupted before completion'
-          : '',
-    startedAt: header?.timestamp ? Date.parse(header.timestamp) : null,
-    finishedAt: lastEntry?.timestamp ? Date.parse(lastEntry.timestamp) : null,
-  };
 }
 
 function readChildRuns(parent) {
@@ -1832,6 +1780,26 @@ async function managerTests() {
       !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1', `${truncMeta?.id}.report.txt`)),
     String(truncMeta?.result?.length),
   );
+  appendChildRule({ match: 'big node probe', behavior: 'reply', reply: 'x'.repeat(6000) });
+  appendChildRule({ match: 'big final probe', behavior: 'reply', reply: 'done text' });
+  const bigCall = await wfDef.execute('big-1', {
+    spec: {
+      name: 'bigprobe',
+      nodes: [
+        { id: 'big', prompt: 'big node probe', model: 'stub/stub-pro', thinking: 'off' },
+        { id: 'final', needs: ['big'], prompt: 'big final probe', model: 'stub/stub-pro', thinking: 'off' },
+      ],
+    },
+  });
+  const bigText = bigCall?.content?.[0]?.text ?? '';
+  report(
+    'a non-output node carries its full 6000-char text under its completed heading and the dependent output completes inline',
+    bigText.includes(`\nbig (completed)\n${'x'.repeat(6000)}`) &&
+      bigText.includes('output (bigprobe/ok):\ndone text') &&
+      !bigText.includes('… [truncated') &&
+      !bigText.includes('reports:'),
+    JSON.stringify([bigText.length, bigText.includes('… [truncated'), bigText.slice(-60)]),
+  );
 
   let threw = '';
   try {
@@ -3080,7 +3048,35 @@ async function managerTests() {
     JSON.stringify(fs.existsSync(flatDir) ? fs.readdirSync(flatDir) : null),
   );
   fs.rmSync(path.join(flatDir, 'untracked.txt'));
-  const danglingAt = Date.now() - 3000;
+  const orphanResultFile = path.join(flatDir, 'work.z.orphan.result.json');
+  const orphanReportFile = path.join(flatDir, 'work.z.orphan.report.txt');
+  fs.writeFileSync(orphanResultFile, '{"legacy":true}\n');
+  fs.writeFileSync(orphanReportFile, 'orphan debris\n');
+  const orphanBytes = fs.statSync(orphanResultFile).size + fs.statSync(orphanReportFile).size;
+  const orphanRows = flatManager.list({ session: flatParentFile });
+  report(
+    'an orphan legacy stem (result and report files without a transcript) lists no row',
+    orphanRows.every((r) => r.id !== 'work.z.orphan'),
+    JSON.stringify(orphanRows.map((r) => r.id)),
+  );
+  const dryOrphan = flatManager.gc({ session: flatParentFile, dryRun: true });
+  report(
+    'gc dry-run counts the orphan stem as unknown with the two files bytes',
+    dryOrphan.ok &&
+      dryOrphan.removed.length === 1 &&
+      dryOrphan.removed[0].id === 'work.z.orphan' &&
+      dryOrphan.removed[0].label === 'work.z.orphan' &&
+      dryOrphan.removed[0].status === 'unknown' &&
+      dryOrphan.bytes === orphanBytes,
+    JSON.stringify([dryOrphan.removed, dryOrphan.bytes, orphanBytes]),
+  );
+  flatManager.gc({ session: flatParentFile });
+  report(
+    'gc removes the orphan stem result and report files',
+    !fs.existsSync(orphanResultFile) && !fs.existsSync(orphanReportFile),
+    JSON.stringify(fs.existsSync(flatDir) ? fs.readdirSync(flatDir) : null),
+  );
+  const danglingAt = Date.now() - 2 * 3_600_000;
   const dangling = { prompt: 'p', reply: '', startedAt: danglingAt, toolUse: true };
   seedTranscript(path.join(flatDir, 'work.b.sweep.jsonl'), {
     id: 'work.b.sweep',
@@ -3106,7 +3102,7 @@ async function managerTests() {
     label: 'keep-done',
     prompt: 'p',
     reply: 'done text',
-    startedAt: danglingAt,
+    startedAt: Date.now() - 1000,
   });
   seedTranscript(path.join(flatDir, 'work.keepfail.jsonl'), {
     id: 'work.keepfail',
@@ -3116,7 +3112,7 @@ async function managerTests() {
     reply: '',
     stopReason: 'error',
     errorMessage: 'boom at provider',
-    startedAt: danglingAt,
+    startedAt: Date.now() - 1000,
   });
   fs.writeFileSync(path.join(flatDir, 'comp.demo.jsonl'), '{}\n');
   appendChildRule({ match: 'sweep live hang probe', behavior: 'hang' });
@@ -3187,6 +3183,22 @@ async function managerTests() {
       .readdirSync(flatDir, { recursive: true })
       .every((f) => !f.endsWith('.result.json') && !f.endsWith('.report.txt')),
     JSON.stringify(fs.readdirSync(flatDir, { recursive: true })),
+  );
+  const beforeGc = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
+  report(
+    'gc --before 1h lists exactly the swept ids (the recent completed and failed runs and the live stem stay)',
+    beforeGc.ok &&
+      JSON.stringify(beforeGc.removed.map((r) => r.id).sort()) ===
+        JSON.stringify(['legacy-orphan', 'work.b.sweep', 'work.c.orphan']),
+    JSON.stringify(beforeGc.removed.map((r) => r.id)),
+  );
+  report(
+    'a swept row keeps its real end time (finishedAt predates the sweep entry)',
+    sweptIds.every((id) => {
+      const ts = sweepRowOf(id)?.finishedAt;
+      return typeof ts === 'number' && ts < Date.now() - 60_000;
+    }),
+    JSON.stringify(sweptIds.map((id) => sweepRowOf(id)?.finishedAt)),
   );
   flatManager.abortForParent(flatParentFile);
   await sweepLiveWf.catch(() => {});

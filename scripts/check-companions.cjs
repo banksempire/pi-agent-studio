@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
+const { transcriptFacts } = require('./lib/transcript-facts.cjs');
 const { SHIPPED_ROLES, shippedSkillPath } = require('./lib/shipped-roles.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -171,43 +172,8 @@ async function main() {
       .readdirSync(dir)
       .filter((f) => f.startsWith('work.') && f.endsWith('.jsonl'))
       .map((f) => {
-        const file = path.join(dir, f);
-        let book = null;
-        let firstUser = null;
-        let lastAssistant = null;
-        for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-          if (!line.trim()) continue;
-          let e = null;
-          try {
-            e = JSON.parse(line);
-          } catch {
-            continue;
-          }
-          if (!e || typeof e !== 'object') continue;
-          if (e.type === 'custom' && e.customType === 'subagent-run') book = e;
-          else if (e.type === 'message' && e.message?.role === 'user') firstUser = firstUser ?? e.message;
-          else if (e.type === 'message' && e.message?.role === 'assistant') lastAssistant = e.message;
-        }
-        const text = (content) =>
-          (Array.isArray(content) ? content : [])
-            .map((b) => (b?.type === 'text' ? String(b.text ?? '') : ''))
-            .join('\n')
-            .trim();
-        const stop = lastAssistant?.stopReason;
-        return {
-          id: f.slice(0, -6),
-          transcript: file,
-          parent: book?.data?.parent ?? null,
-          label: book?.data?.label ?? null,
-          prompt: text(firstUser?.content),
-          result: text(lastAssistant?.content),
-          status:
-            stop === 'stop' || stop === 'length'
-              ? 'completed'
-              : stop === 'error' || stop === 'aborted'
-                ? 'failed'
-                : 'interrupted',
-        };
+        const facts = transcriptFacts(path.join(dir, f));
+        return { parent: facts.parent, prompt: facts.prompt, status: facts.status };
       });
   };
   const compFileFor = (name) => path.join(SESSIONS_ROOT, '_subagents', 'parent-1', `comp.${name}.jsonl`);

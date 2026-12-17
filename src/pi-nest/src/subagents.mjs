@@ -1443,10 +1443,13 @@ export function createSubagentManager({
     let lastEntry = null;
     for (const e of sdk.parseSessionEntries(raw)) {
       if (!e || typeof e !== 'object') continue;
+      if (e.type === 'custom' && e.customType === 'interrupted') {
+        interruptedEntry = e;
+        continue;
+      }
       lastEntry = e;
       if (e.type === 'session') header = e;
       else if (e.type === 'custom' && e.customType === 'subagent-run') book = e;
-      else if (e.type === 'custom' && e.customType === 'interrupted') interruptedEntry = e;
       else if (e.type === 'model_change') modelChange = e;
       else if (e.type === 'thinking_level_change') thinkingChange = e;
       else if (e.type === 'message' && e.message?.role === 'user') firstUser = firstUser ?? e.message;
@@ -1517,12 +1520,13 @@ export function createSubagentManager({
     const root = path.join(sessionsRoot, SUBAGENTS_DIRNAME, parentId);
     const legacy = [];
     const work = new Set();
+    const orphans = new Set();
     const comps = [];
     let entries = [];
     try {
       entries = readdirSync(root, { withFileTypes: true });
     } catch {
-      return { legacy, work: [], comps };
+      return { legacy, work: [], orphans: [], comps };
     }
     for (const e of entries) {
       if (e.isDirectory()) {
@@ -1533,10 +1537,19 @@ export function createSubagentManager({
           if (name) comps.push(name);
         } else if (e.name.startsWith('work.') && e.name.endsWith('.jsonl')) {
           work.add(e.name.slice(0, -6));
+        } else if (
+          e.name.startsWith('work.') &&
+          (e.name.endsWith('.result.json') || e.name.endsWith('.report.txt'))
+        ) {
+          const stem = e.name.endsWith('.result.json')
+            ? e.name.slice(0, -'.result.json'.length)
+            : e.name.slice(0, -'.report.txt'.length);
+          orphans.add(stem);
         }
       }
     }
-    return { legacy, work: [...work], comps };
+    for (const stem of work) orphans.delete(stem);
+    return { legacy, work: [...work], orphans: [...orphans], comps };
   }
 
   function liveCompanion(parentFolder, name) {
@@ -1667,7 +1680,7 @@ export function createSubagentManager({
       const pdir = path.join(root, p);
       if (!existsSync(pdir)) continue;
       touchedParents.add(pdir);
-      const { legacy, work, comps } = walkParent(p);
+      const { legacy, work, orphans, comps } = walkParent(p);
       const targets = [
         ...legacy.map((id) => ({ id, legacy: true })),
         ...work.map((id) => ({ id, legacy: false })),
@@ -1696,6 +1709,26 @@ export function createSubagentManager({
                 rmSync(path.join(pdir, `${t.id}${suffix}`), { force: true });
           }
           removed.push({ parent: p, id: t.id, label: row.label, status: row.status, bytes: row.bytes });
+        } catch (err) {
+          console.error('[subagents] gc remove failed:', err?.message ?? err);
+        }
+      }
+      for (const stem of orphans) {
+        if (runs.has(stem)) continue;
+        if (isLive(stem, null)) continue;
+        let orphanBytes = 0;
+        for (const suffix of ['.result.json', '.report.txt']) {
+          try {
+            const f = path.join(pdir, `${stem}${suffix}`);
+            if (existsSync(f)) orphanBytes += statSync(f).size;
+          } catch {}
+        }
+        try {
+          if (!dryRun)
+            for (const suffix of ['.result.json', '.report.txt'])
+              rmSync(path.join(pdir, `${stem}${suffix}`), { force: true });
+          bytes += orphanBytes;
+          removed.push({ parent: p, id: stem, label: stem, status: 'unknown', bytes: orphanBytes });
         } catch (err) {
           console.error('[subagents] gc remove failed:', err?.message ?? err);
         }

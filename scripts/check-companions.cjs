@@ -454,13 +454,13 @@ async function main() {
     path.join(FIXTURE_SKILL_DIR, 'roles.json'),
     `${JSON.stringify({ roles: FIXTURE_ROLES }, null, 2)}\n`,
   );
+  const otherRoleNames = Object.keys(SHIPPED_ROLES).filter((n) => n !== 'pdca-librarian');
+  const otherRolesRe = new RegExp(`\\b(${otherRoleNames.join('|')})\\b`);
   report(
     'the ask surface names pdca-librarian as its example role and no other skill role',
     askTool.parameters.properties.role.description.includes('pdca-librarian') &&
       askTool.promptSnippet.includes('pdca-librarian') &&
-      !/debug-(explorer|runner|fixer|verifier)|pdca-(checker|coder|ep-reviewer|explorer|coordinator)/.test(
-        JSON.stringify([askTool.description, askTool.promptSnippet, askTool.parameters]),
-      ),
+      !otherRolesRe.test(JSON.stringify([askTool.description, askTool.promptSnippet, askTool.parameters])),
     askTool.parameters.properties.role.description,
   );
   report(

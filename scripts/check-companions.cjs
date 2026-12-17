@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
+const { transcriptFacts } = require('./lib/transcript-facts.cjs');
 const { SHIPPED_ROLES, shippedSkillPath } = require('./lib/shipped-roles.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
@@ -169,8 +170,11 @@ async function main() {
     if (!fs.existsSync(dir)) return [];
     return fs
       .readdirSync(dir)
-      .filter((f) => f.startsWith('work.') && f.endsWith('.result.json'))
-      .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')));
+      .filter((f) => f.startsWith('work.') && f.endsWith('.jsonl'))
+      .map((f) => {
+        const facts = transcriptFacts(path.join(dir, f));
+        return { parent: facts.parent, prompt: facts.prompt, status: facts.status };
+      });
   };
   const compFileFor = (name) => path.join(SESSIONS_ROOT, '_subagents', 'parent-1', `comp.${name}.jsonl`);
   const customEntry = (file) =>

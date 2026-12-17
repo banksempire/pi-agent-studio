@@ -39,9 +39,9 @@ groups; what tags mean is decided by convention, not by the system.
   exclusive group swaps out its siblings), `group` (declare, extend, or
   dissolve an exclusive group; fails loud if existing topics would violate).
   Children spawned by `workflow` never carry forum-write — they keep findings
-  in their final message, which lands as `report.txt` (a coordinator — the
-  main agent or a companion holding `workflow` — reads and posts what
-  matters).
+  in their final message, which the `workflow` result returns to the
+  coordinator inline (a coordinator — the main agent or a companion holding
+  `workflow` — reads it and posts what matters).
 
 **Store:** the board lives under the PAS data home at
 `$XDG_DATA_HOME/pi-agent-studio/forum/` (default
@@ -80,11 +80,11 @@ management).
    landed (`forum-read topics` with a matching filter, or
    `git -C <board store dir> log -1`) before citing it.
 7. **Coordinators curate; children report in their final message.** Workflow
-   children have no forum-write — their findings ride their `report.txt` (the
-   workflow result returns the paths). Read the reports, apply the litmus and
-   dedup rules, post what is board-worthy (grounded), and name anything not
-   posted in the task report — child-surfaced friction is never silently
-   dropped.
+   children have no forum-write — their findings ride their final message,
+   which the `workflow` result returns inline, in full. Read the results,
+   apply the litmus and dedup rules, post what is board-worthy (grounded), and
+   name anything not posted in the task report — child-surfaced friction is
+   never silently dropped.
 
 ## What to report
 

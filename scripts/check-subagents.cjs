@@ -7,6 +7,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { pathToFileURL } = require('node:url');
 const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
+const { transcriptFacts } = require('./lib/transcript-facts.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
@@ -21,10 +22,57 @@ Object.assign(process.env, xdgIsolationEnv(TMP));
 process.env.STUB_STATE_DIR = STUB_STATE_DIR;
 
 let failed = false;
+let skipped = 0;
 const report = (name, ok, extra = '') => {
   console.log(`  ${ok ? '✓' : '✗ FAIL'} ${name}${extra ? ` — ${extra}` : ''}`);
   if (!ok) failed = true;
 };
+const skip = (name, why) => {
+  console.log(`  - SKIP ${name} — ${why}`);
+  skipped += 1;
+};
+function debrisDirectoryPins(manager, parentFile, parentDir, shape) {
+  const dir = path.join(parentDir, shape.dirName);
+  const bytes = shape.seed(dir);
+  const rows = manager.list({ session: parentFile });
+  report(
+    shape.noRowName,
+    rows.every((r) => r.id !== shape.dirName),
+    JSON.stringify(rows.map((r) => r.id)),
+  );
+  const beforeFresh = manager.gc({ session: parentFile, before: '1h', dryRun: true });
+  report(
+    shape.skipFreshName,
+    beforeFresh.ok && beforeFresh.removed.length === 0,
+    JSON.stringify(beforeFresh.removed.map((r) => r.id)),
+  );
+  const dry = manager.gc({ session: parentFile, dryRun: true });
+  const row = dry.removed.find((r) => r.id === shape.dirName);
+  report(
+    shape.dryRunName,
+    dry.ok &&
+      dry.removed.length === 1 &&
+      row?.label === shape.dirName &&
+      row?.status === 'unknown' &&
+      row?.bytes === bytes &&
+      dry.bytes === bytes,
+    JSON.stringify([dry.removed, dry.bytes, bytes]),
+  );
+  const staleAt = new Date(Date.now() - 2 * 3_600_000);
+  fs.utimesSync(shape.touchTarget(dir), staleAt, staleAt);
+  const beforeOld = manager.gc({ session: parentFile, before: '1h', dryRun: true });
+  report(
+    shape.listOldName,
+    beforeOld.ok && beforeOld.removed.map((r) => r.id).join(',') === shape.dirName,
+    JSON.stringify(beforeOld.removed.map((r) => r.id)),
+  );
+  manager.gc({ session: parentFile });
+  report(
+    shape.removeName,
+    !fs.existsSync(dir) && !fs.existsSync(parentDir),
+    JSON.stringify([fs.existsSync(dir), fs.existsSync(parentDir)]),
+  );
+}
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function freePort() {
@@ -115,30 +163,116 @@ function subagentRunIds(parent) {
   const ids = new Set();
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (e.isDirectory()) {
-      if (fs.existsSync(path.join(dir, e.name, 'result.json'))) ids.add(e.name);
-    } else if (e.name.startsWith('work.')) {
-      if (e.name.endsWith('.jsonl')) ids.add(e.name.slice(0, -6));
-      else if (e.name.endsWith('.result.json')) ids.add(e.name.slice(0, -12));
+      if (fs.existsSync(path.join(dir, e.name, 'transcript.jsonl'))) ids.add(e.name);
+    } else if (e.name.startsWith('work.') && e.name.endsWith('.jsonl')) {
+      ids.add(e.name.slice(0, -6));
     }
   }
   return [...ids];
 }
 
-function readChildResults(parent) {
+function transcriptEntries(file) {
+  try {
+    return fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .filter((l) => l.trim())
+      .map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
+}
+
+function readChildRuns(parent) {
   const dir = path.join(SESSIONS_ROOT, '_subagents', parent);
   if (!fs.existsSync(dir)) return [];
   const out = [];
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    let f = null;
-    if (e.isDirectory()) f = path.join(dir, e.name, 'result.json');
-    else if (e.isFile() && e.name.startsWith('work.') && e.name.endsWith('.result.json'))
-      f = path.join(dir, e.name);
-    if (!f || !fs.existsSync(f)) continue;
-    try {
-      out.push(JSON.parse(fs.readFileSync(f, 'utf8')));
-    } catch {}
+  for (const id of subagentRunIds(parent)) {
+    const flat = path.join(dir, `${id}.jsonl`);
+    const legacy = path.join(dir, id, 'transcript.jsonl');
+    const file = fs.existsSync(flat) ? flat : legacy;
+    out.push({ id, transcript: file, ...transcriptFacts(file) });
   }
   return out;
+}
+
+function seedTranscript(
+  file,
+  {
+    id,
+    parent = null,
+    label = null,
+    role = null,
+    node = null,
+    item = null,
+    prompt = 'p',
+    reply = 'r',
+    stopReason = 'stop',
+    errorMessage = null,
+    toolUse = false,
+    startedAt = Date.now() - 1000,
+  },
+) {
+  const ts = (ms) => new Date(ms).toISOString();
+  const lines = [JSON.stringify({ type: 'session', id, timestamp: ts(startedAt), cwd: TMP })];
+  lines.push(
+    JSON.stringify({
+      type: 'custom',
+      id: `${id}-book`,
+      parentId: null,
+      timestamp: ts(startedAt + 1),
+      customType: 'subagent-run',
+      data: {
+        kind: 'workflow',
+        parent,
+        label,
+        node,
+        item,
+        role,
+        tier: null,
+        model: null,
+        thinking: null,
+        modelApplied: null,
+        thinkingApplied: null,
+        mode: 'read',
+        branch: null,
+      },
+    }),
+  );
+  lines.push(
+    JSON.stringify({
+      type: 'message',
+      id: `${id}-u`,
+      parentId: null,
+      timestamp: ts(startedAt + 2),
+      message: { role: 'user', content: [{ type: 'text', text: prompt }], timestamp: startedAt + 2 },
+    }),
+  );
+  const assistant = toolUse
+    ? {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: `call-${startedAt}`, name: 'read', arguments: { path: 'x' } }],
+        stopReason: 'toolUse',
+        timestamp: startedAt + 3,
+      }
+    : {
+        role: 'assistant',
+        content: [{ type: 'text', text: reply }],
+        stopReason,
+        timestamp: startedAt + 3,
+      };
+  if (errorMessage !== null && !toolUse) assistant.errorMessage = errorMessage;
+  lines.push(
+    JSON.stringify({
+      type: 'message',
+      id: `${id}-a`,
+      parentId: null,
+      timestamp: ts(startedAt + 3),
+      message: assistant,
+    }),
+  );
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${lines.join('\n')}\n`);
 }
 
 async function engineTests() {
@@ -278,7 +412,7 @@ async function engineTests() {
 
   const results = new Map([['a', { status: 'completed', text: 'RESULT-A' }]]);
   report(
-    'interpolation without report paths falls back to the full result text',
+    'a double-brace ref interpolates the full upstream text',
     engine.interpolatePrompt('before {{a}} after', results) === 'before RESULT-A after',
   );
   report(
@@ -290,58 +424,34 @@ async function engineTests() {
     engine.interpolatePrompt('{{zz}}', results) === '[no result from zz]',
   );
   report('applyItem', engine.applyItem('audit {{item}} now', 'f.ts') === 'audit f.ts now');
-  const refBlockText = engine.interpolatePrompt(
-    'see {{a}}',
-    new Map([['a', { status: 'completed', text: 'RESULT-A' }]]),
-    new Map([['a', '/abs/sessions/_subagents/p1/child-1/report.txt']]),
+  const fanRef = new Map([
+    [
+      'a',
+      {
+        status: 'completed',
+        text: 'FAN-A\n\nFAN-B',
+        items: [
+          { index: 1, status: 'completed', text: 'FAN-A', error: '' },
+          { index: 2, status: 'completed', text: 'FAN-B', error: '' },
+        ],
+      },
+    ],
+  ]);
+  report(
+    'a double-brace ref to a forEach node interpolates the stacked items',
+    engine.interpolatePrompt('see {{a}}', fanRef) === 'see #1\nFAN-A\n\n#2\nFAN-B',
+    engine.interpolatePrompt('see {{a}}', fanRef),
+  );
+  const failedRef = new Map([['a', { status: 'failed', text: '', error: 'boom' }]]);
+  report(
+    'a double-brace ref to a failed node renders the status marker',
+    engine.interpolatePrompt('{{a}}', failedRef) === "[node 'a' failed — boom]",
+    engine.interpolatePrompt('{{a}}', failedRef),
   );
   report(
-    'interpolation with a report path inlines the report reference block',
-    refBlockText ===
-      "see [node 'a' completed — report: /abs/sessions/_subagents/p1/child-1/report.txt — preview: RESULT-A]",
-    refBlockText,
-  );
-  const previewBlockText = engine.interpolatePrompt(
-    '{{a}}',
-    new Map([['a', { status: 'failed', text: 'x'.repeat(600) }]]),
-    new Map([['a', '/abs/report.txt']]),
-  );
-  report(
-    'report reference block previews truncate near 500 chars with ellipsis',
-    previewBlockText.startsWith("[node 'a' failed — report: /abs/report.txt — preview: ") &&
-      previewBlockText.endsWith('…]') &&
-      previewBlockText.length < 560,
-    String(previewBlockText.length),
-  );
-  const fanBlock = engine.interpolatePrompt(
-    '{{a}}',
-    new Map([['a', { status: 'completed', text: 'FAN-A' }]]),
-    new Map([['a', ['/r1.txt', '/r2.txt', '/r3.txt']]]),
-  );
-  report(
-    'forEach upstream (array report paths) inlines the aggregate reference block',
-    fanBlock === "[node 'a' completed — reports: /r1.txt, /r2.txt, /r3.txt — preview: FAN-A]",
-    fanBlock,
-  );
-  report(
-    'forEach array with null slots joins only the surviving paths',
-    engine.interpolatePrompt(
-      '{{a}}',
-      new Map([['a', { status: 'failed', text: 'F' }]]),
-      new Map([['a', ['/r1.txt', null, '']]]),
-    ) === "[node 'a' failed — reports: /r1.txt — preview: F]",
-  );
-  report(
-    'empty forEach report array keeps the full-text fallback',
-    engine.interpolatePrompt('{{a}}', results, new Map([['a', []]])) === 'RESULT-A',
-  );
-  report(
-    'forEach array of null slots keeps the full-text fallback',
-    engine.interpolatePrompt('{{a}}', results, new Map([['a', [null, null]]])) === 'RESULT-A',
-  );
-  report(
-    'null report path keeps the full-text fallback',
-    engine.interpolatePrompt('{{a}}', results, new Map([['a', null]])) === 'RESULT-A',
+    'interpolatePrompt takes the template and the results map only',
+    engine.interpolatePrompt.length === 2,
+    String(engine.interpolatePrompt.length),
   );
   const threadForms = [
     ['positive integer', { thread: 41 }],
@@ -353,7 +463,9 @@ async function engineTests() {
     const r = engine.validateSpec({ ...extra, nodes: [{ id: 'a', prompt: 'x' }] });
     report(
       `spec.thread rejected in ${form} form with the no-longer-supported error`,
-      !r.ok && r.error.includes('spec.thread is no longer supported') && r.error.includes('report files'),
+      !r.ok &&
+        r.error.includes('spec.thread is no longer supported') &&
+        r.error.includes('ride the workflow result inline'),
       r.error ?? 'accepted',
     );
   }
@@ -1030,10 +1142,11 @@ async function managerTests() {
     wfDef.promptGuidelines.some((g) => /runs to natural completion/.test(g)),
   );
   report(
-    'workflow description documents report files',
-    wfDef.description.includes('report.txt') &&
-      wfDef.description.includes('absolute report paths') &&
-      wfDef.description.includes('reports map'),
+    'workflow description documents inline results and the transcript-only artifact',
+    wfDef.description.includes('inline') &&
+      wfDef.description.includes('no report file') &&
+      !wfDef.description.includes('report.txt') &&
+      !wfDef.description.includes('reports map'),
   );
   report(
     'workflow description and spec schema drop the spec.thread surface',
@@ -1056,27 +1169,90 @@ async function managerTests() {
     JSON.stringify(par.nodes),
   );
   report(
-    'node result = stub reply',
-    readChildResults('parent-1').find((r) => r.prompt === 'audit the config file')?.result ===
+    'child transcript last assistant text = stub reply',
+    readChildRuns('parent-1').find((r) => r.prompt === 'audit the config file')?.result ===
       'stub sub-agent result: audit the config file',
   );
   const runIds = subagentRunIds('parent-1');
-  report('result.json written per child (flat run files)', runIds.length === 2, String(runIds.length));
+  report(
+    'one work.<node>.<run>.jsonl transcript per child on disk',
+    runIds.length === 2 && runIds.every((id) => id.startsWith('work.')),
+    String(runIds.length),
+  );
   const parentRunDir = path.join(SESSIONS_ROOT, '_subagents', 'parent-1');
   report(
-    'flat runs carry work.<node>.<run>.jsonl + .result.json + .report.txt with no per-run directory',
-    runIds.every((id) =>
-      ['.jsonl', '.result.json', '.report.txt'].every((sfx) =>
-        fs.existsSync(path.join(parentRunDir, `${id}${sfx}`)),
-      ),
-    ) && fs.readdirSync(parentRunDir, { withFileTypes: true }).every((e) => e.isFile()),
+    'flat runs carry exactly work.<node>.<run>.jsonl with no per-run directory and no report or result files',
+    runIds.every((id) => fs.existsSync(path.join(parentRunDir, `${id}.jsonl`))) &&
+      fs
+        .readdirSync(parentRunDir, { withFileTypes: true })
+        .every((e) => e.isFile() && e.name.endsWith('.jsonl')),
     JSON.stringify(fs.readdirSync(parentRunDir).sort()),
+  );
+  const runBooks = () =>
+    readChildRuns('parent-1').map((r) => ({ run: r, book: transcriptEntries(r.transcript)[1] ?? null }));
+  report(
+    'the second entry of each transcript is the subagent-run bookkeeping carrying all 13 fields',
+    runBooks().every(
+      ({ book }) =>
+        book?.type === 'custom' &&
+        book?.customType === 'subagent-run' &&
+        JSON.stringify(Object.keys(book.data).sort()) ===
+          JSON.stringify([
+            'branch',
+            'item',
+            'kind',
+            'label',
+            'mode',
+            'model',
+            'modelApplied',
+            'node',
+            'parent',
+            'role',
+            'thinking',
+            'thinkingApplied',
+            'tier',
+          ]),
+    ),
+    JSON.stringify(runBooks().map(({ book }) => book?.customType)),
+  );
+  report(
+    'the bookkeeping entries carry the run values (requested + applied model/thinking, read mode, no branch)',
+    runBooks().every(
+      ({ run, book }) =>
+        book?.data?.kind === 'workflow' &&
+        book?.data?.parent === parentId &&
+        book?.data?.label === run.label &&
+        book?.data?.node === run.id.split('.')[1] &&
+        book?.data?.item === null &&
+        book?.data?.role === null &&
+        book?.data?.tier === null &&
+        book?.data?.model === 'stub/stub-pro' &&
+        book?.data?.thinking === 'off' &&
+        book?.data?.modelApplied === 'stub/stub-pro' &&
+        book?.data?.thinkingApplied === 'off' &&
+        book?.data?.mode === 'read' &&
+        book?.data?.branch === null,
+    ),
+    JSON.stringify(runBooks().map(({ book }) => book?.data)),
   );
   const listed = manager.list({});
   report('list() finds runs', listed.length === 2, String(listed.length));
   report(
     'list() status completed',
     listed.every((r) => r.status === 'completed'),
+  );
+  const listedRow = listed.find((r) => r.label === 'parallel:audit');
+  const listedTranscript = listedRow ? path.join(parentRunDir, `${listedRow.id}.jsonl`) : '';
+  report(
+    'list rows derive from the transcript (model/thinking from the change entries, header and last-entry timestamps, file size, entry label, no role)',
+    listedRow?.model === 'stub/stub-pro' &&
+      listedRow?.thinking === 'off' &&
+      listedRow?.startedAt === Date.parse(transcriptEntries(listedTranscript)[0]?.timestamp ?? '') &&
+      listedRow?.finishedAt === Date.parse(transcriptEntries(listedTranscript).at(-1)?.timestamp ?? '') &&
+      listedRow?.bytes === fs.statSync(listedTranscript).size &&
+      listedRow?.label === 'parallel:audit' &&
+      listedRow?.role === null,
+    JSON.stringify(listedRow),
   );
 
   appendChildRule({ match: 'repair me', behavior: 'tool-then-empty' });
@@ -1086,7 +1262,7 @@ async function managerTests() {
   });
   report(
     'repair re-prompt recovers result',
-    repairWf.ok && repairWf.output.startsWith('stub sub-agent result'),
+    repairWf.ok && (repairWf.outputResult?.text ?? '').startsWith('stub sub-agent result'),
     `${repairWf.ok}:${repairWf.error}`,
   );
   const repairChildPrompts = childPrompts().filter(
@@ -1109,10 +1285,13 @@ async function managerTests() {
     failWf.error,
   );
   report(
-    'failing child surfaces error on disk',
-    readChildResults('parent-1').some(
+    'failing child transcript ends with the error assistant message and lists failed',
+    readChildRuns('parent-1').some(
       (r) => r.prompt === 'explode now' && r.status === 'failed' && r.error === 'stub child failure',
-    ),
+    ) &&
+      manager
+        .list({})
+        .some((r) => r.prompt === 'explode now' && r.status === 'failed' && r.error === 'stub child failure'),
   );
 
   const childSessionRecords = () => {
@@ -1348,7 +1527,7 @@ async function managerTests() {
     const [fair1, fair2] = await Promise.all([fair1Promise, fair2Promise]);
     const fairMs = Date.now() - fairStart;
     const fairRowsOf = (dir, prefix) =>
-      readChildResults(dir).filter(
+      readChildRuns(dir).filter(
         (r) => r.label?.startsWith(prefix) && r.startedAt != null && r.finishedAt != null,
       );
     const rows1 = fairRowsOf('parent-fair-1', 'fair1:');
@@ -1495,9 +1674,9 @@ async function managerTests() {
     'child contracts carry the grep glob-root warning',
     childSessionRecords().some((s) => s.contract?.includes('grep resolves glob against the session root')),
   );
-  const wfMeta = readChildResults('parent-1').find((r) => r.prompt === 'wf write task');
+  const wfMeta = readChildRuns('parent-1').find((r) => r.prompt === 'wf write task');
   report(
-    'workflow write node records mode + branch',
+    'the subagent-run entry records write mode + branch',
     wfMeta?.mode === 'write' && wfMeta?.branch === 'feat-x/task-2',
     JSON.stringify([wfMeta?.mode, wfMeta?.branch]),
   );
@@ -1520,8 +1699,8 @@ async function managerTests() {
   );
   report(
     'feed child completes without feed leaking into answer',
-    feedWf.ok && feedWf.output === 'streamed final answer',
-    `${feedWf.ok}:${feedWf.error}:${feedWf.output}`,
+    feedWf.ok && (feedWf.outputResult?.text ?? '') === 'streamed final answer',
+    `${feedWf.ok}:${feedWf.error}:${feedWf.outputResult?.text ?? ''}`,
   );
   report(
     'feed carries status transitions',
@@ -1587,16 +1766,16 @@ async function managerTests() {
   report('workflow completes', result.ok, result.error);
   report(
     'workflow output is the verify node result',
-    result.output.includes('verify these findings'),
-    result.output.slice(0, 80),
+    (result.outputResult?.text ?? '').includes('verify these findings'),
+    (result.outputResult?.text ?? '').slice(0, 80),
   );
   report('workflow node lines', result.nodes.length === 3, JSON.stringify(result.nodes));
   report(
-    'workflow reports output file on disk',
-    (result.outputFiles ?? []).length === 1 && fs.existsSync(result.outputFiles[0]),
-    JSON.stringify(result.outputFiles),
+    'runWorkflow returns no outputFiles and the output result carries the verify text inline',
+    result.outputFiles === undefined && (result.outputResult?.text ?? '').includes('verify these findings'),
+    JSON.stringify(result.outputFiles ?? null),
   );
-  const wfResults = readChildResults('parent-1');
+  const wfResults = readChildRuns('parent-1');
   const auditResults = wfResults.filter((r) => String(r.label).startsWith('audit:audit#'));
   report(
     'forEach fanned out to 2 audit children',
@@ -1609,8 +1788,17 @@ async function managerTests() {
       auditResults.some((r) => r.result.includes('src/b.ts')),
     JSON.stringify(auditResults.map((r) => r.result)),
   );
+  const auditBooks = auditResults.map((r) => transcriptEntries(r.transcript)[1]?.data ?? null);
+  report(
+    'forEach item transcripts carry label <name>:<node>#<n> and the item in the bookkeeping entry',
+    auditResults.length === 2 &&
+      auditBooks.every((d) => d?.label?.startsWith('audit:audit#')) &&
+      auditBooks.some((d) => d?.item === 'src/a.ts') &&
+      auditBooks.some((d) => d?.item === 'src/b.ts'),
+    JSON.stringify(auditBooks.map((d) => [d?.label, d?.item])),
+  );
 
-  console.log('tool result disk paths');
+  console.log('tool result inline rendering');
   appendChildRule({ match: 'truncate probe', behavior: 'reply', reply: 'x'.repeat(6000) });
   const truncCall = await wfDef.execute('trunc-1', {
     spec: {
@@ -1619,28 +1807,45 @@ async function managerTests() {
     },
   });
   const truncText = truncCall?.content?.[0]?.text ?? '';
-  const truncMetas = readChildResults('parent-1');
-  const truncMeta = truncMetas.find((r) => r.prompt === 'truncate probe');
-  const truncPath = truncMeta
-    ? path.join(SESSIONS_ROOT, '_subagents', 'parent-1', `${truncMeta.id}.result.json`)
-    : '';
-  const truncMarker = truncText.match(/\[truncated - full result: ([^\]]+)\]/);
+  const truncMeta = readChildRuns('parent-1').find((r) => r.prompt === 'truncate probe');
   report(
-    'oversized tool result text carries truncation marker',
-    truncText.includes('\n… [truncated - full result: ') && truncMarker !== null,
-    truncText.slice(-90),
+    'oversized node text is carried inline in full under its output heading',
+    truncText.includes(`output (truncate/ok):\n${'x'.repeat(6000)}`),
+    String(truncText.length),
   );
   report(
-    'truncation marker names the absolute result.json path',
-    truncMarker !== null && path.isAbsolute(truncMarker[1]) && truncMarker[1] === truncPath,
-    JSON.stringify([truncMarker?.[1], truncPath]),
+    'oversized tool result text carries no truncation marker',
+    !truncText.includes('… [truncated') && !truncText.includes('[truncated - full result'),
+    String(truncText.length),
   );
   report(
-    'full result persists on disk while tool text truncates',
-    truncMeta?.result === 'x'.repeat(6000) &&
-      truncText.includes('x'.repeat(4000)) &&
-      !truncText.includes('x'.repeat(5000)),
+    'oversized tool result text names no report or result file on disk',
+    !truncText.includes('full results on disk') &&
+      !truncText.includes('reports:') &&
+      truncMeta?.result === 'x'.repeat(6000) &&
+      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1', `${truncMeta?.id}.result.json`)) &&
+      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1', `${truncMeta?.id}.report.txt`)),
     String(truncMeta?.result?.length),
+  );
+  appendChildRule({ match: 'big node probe', behavior: 'reply', reply: 'x'.repeat(6000) });
+  appendChildRule({ match: 'big final probe', behavior: 'reply', reply: 'done text' });
+  const bigCall = await wfDef.execute('big-1', {
+    spec: {
+      name: 'bigprobe',
+      nodes: [
+        { id: 'big', prompt: 'big node probe', model: 'stub/stub-pro', thinking: 'off' },
+        { id: 'final', needs: ['big'], prompt: 'big final probe', model: 'stub/stub-pro', thinking: 'off' },
+      ],
+    },
+  });
+  const bigText = bigCall?.content?.[0]?.text ?? '';
+  report(
+    'a non-output node carries its full 6000-char text under its completed heading and the dependent output completes inline',
+    bigText.includes(`\nbig (completed)\n${'x'.repeat(6000)}`) &&
+      bigText.includes('output (bigprobe/ok):\ndone text') &&
+      !bigText.includes('… [truncated') &&
+      !bigText.includes('reports:'),
+    JSON.stringify([bigText.length, bigText.includes('… [truncated'), bigText.slice(-60)]),
   );
 
   let threw = '';
@@ -1675,6 +1880,46 @@ async function managerTests() {
     gcRunning.removed.every((r) => !runningIds.includes(r.id)),
     JSON.stringify(gcRunning.removed.map((r) => r.id)),
   );
+  {
+    const gcProbeRoot = path.join(TMP, 'gc-probe-sessions');
+    const gcProbeFile = path.join(gcProbeRoot, '--tmp--', 'parent-gc.jsonl');
+    const gcProbeManager = createSubagentManager({
+      sessionsRoot: gcProbeRoot,
+      getSession: (id) => (id === gcProbeFile ? parentSession : null),
+      limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
+    });
+    appendChildRule({ match: 'hang tight', behavior: 'hang' });
+    const gcHangWf = gcProbeManager.runWorkflow(gcProbeFile, {
+      name: 'hanggc',
+      nodes: [{ id: 'a', prompt: 'hang tight forever', model: 'stub/stub-pro', thinking: 'off' }],
+    });
+    gcHangWf.catch(() => {});
+    await delay(300);
+    const gcLive = gcProbeManager.gc({ all: true });
+    const gcLiveRow = gcProbeManager.list({}).find((r) => r.status === 'running');
+    const gcLiveFile = gcLiveRow
+      ? path.join(gcProbeRoot, '_subagents', 'parent-gc', `${gcLiveRow.id}.jsonl`)
+      : '';
+    report(
+      'gc({ all }) mid-run removes nothing and leaves the running transcript in place',
+      gcLive.ok &&
+        gcLive.removed.length === 0 &&
+        gcLiveRow?.status === 'running' &&
+        fs.existsSync(gcLiveFile),
+      JSON.stringify([gcLive.removed.length, gcLiveRow?.id]),
+    );
+    gcProbeManager.abortForParent(gcProbeFile);
+    await gcHangWf.catch(() => {});
+    report(
+      'the aborted child lists failed via its aborted assistant message',
+      gcProbeManager
+        .list({})
+        .some((r) => r.label === 'hanggc:a' && r.status === 'failed' && r.error === 'aborted'),
+      JSON.stringify(gcProbeManager.list({}).map((r) => [r.label, r.status, r.error])),
+    );
+    gcProbeManager.gc({ all: true });
+    fs.rmSync(gcProbeRoot, { recursive: true, force: true });
+  }
   manager.abortForParent(parentId);
   const hangResult = await hangPromise;
   report(
@@ -1701,7 +1946,33 @@ async function managerTests() {
   report('journal-free list after gc', manager.list({}).length === 0);
 
   const noTarget = manager.gc({});
-  report('gc without target refused', !noTarget.ok);
+  const gcKeysOf = (r) => JSON.stringify(Object.keys(r).sort());
+  const gcFailureKeys = JSON.stringify(['bytes', 'dryRun', 'error', 'failed', 'ok', 'removed']);
+  report(
+    'gc without target refused with the full failure shape',
+    noTarget.ok === false &&
+      typeof noTarget.error === 'string' &&
+      noTarget.error.length > 0 &&
+      gcKeysOf(noTarget) === gcFailureKeys &&
+      noTarget.dryRun === false &&
+      noTarget.removed.length === 0 &&
+      noTarget.failed.length === 0 &&
+      noTarget.bytes === 0,
+    JSON.stringify(noTarget),
+  );
+  const badBefore = manager.gc({ before: 'yesterdayish' });
+  report(
+    'gc with an unparseable --before refused with the full failure shape',
+    badBefore.ok === false &&
+      typeof badBefore.error === 'string' &&
+      badBefore.error.includes('cannot parse --before') &&
+      gcKeysOf(badBefore) === gcFailureKeys &&
+      badBefore.dryRun === false &&
+      badBefore.removed.length === 0 &&
+      badBefore.failed.length === 0 &&
+      badBefore.bytes === 0,
+    JSON.stringify(badBefore),
+  );
 
   console.log('optimization hardening');
   const parent2Id = parentId.replace('parent-1', 'parent-2');
@@ -1727,12 +1998,13 @@ async function managerTests() {
   );
   queuedManager.abortForParent(parent2Id);
   const queuedResult = await twoSlow;
-  const queuedDisk = readChildResults('parent-2');
+  const queuedDisk = readChildRuns('parent-2');
   report(
     'running child aborted',
     !queuedResult.ok &&
       queuedResult.nodes.some((l) => l.includes('queued:slow') && l.includes('parent aborted')) &&
-      queuedDisk.find((r) => r.label === 'queued:slow')?.status === 'aborted',
+      queuedDisk.find((r) => r.label === 'queued:slow')?.status === 'failed' &&
+      queuedDisk.find((r) => r.label === 'queued:slow')?.error === 'aborted',
     JSON.stringify(queuedResult.nodes),
   );
   report(
@@ -1742,15 +2014,25 @@ async function managerTests() {
   );
   const queuedSlowMeta = queuedDisk.find((r) => r.label === 'queued:slow');
   report(
-    'aborted running child report.txt records status: aborted',
-    typeof queuedSlowMeta?.report === 'string' &&
-      fs.readFileSync(queuedSlowMeta.report, 'utf8') === 'status: aborted\nerror: parent aborted',
-    String(queuedSlowMeta?.report),
+    'the aborted running child transcript ends with an aborted assistant message and no report or result file',
+    queuedSlowMeta?.status === 'failed' &&
+      queuedSlowMeta?.error === 'aborted' &&
+      !fs.existsSync(
+        path.join(SESSIONS_ROOT, '_subagents', 'parent-2', `${queuedSlowMeta?.id}.report.txt`),
+      ) &&
+      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-2', `${queuedSlowMeta?.id}.result.json`)),
+    JSON.stringify([queuedSlowMeta?.status, queuedSlowMeta?.error]),
   );
   report(
-    'aborted children settle the reports map: written path for the runner, null for the queued',
-    typeof queuedResult.reports.slow === 'string' && queuedResult.reports.quick === null,
-    JSON.stringify(queuedResult.reports),
+    'aborted children settle inline in the return results with no reports map',
+    queuedResult.reports === undefined &&
+      queuedResult.results.some(
+        (r) => r.id === 'slow' && r.status === 'failed' && r.error.includes('parent aborted'),
+      ) &&
+      queuedResult.results.some(
+        (r) => r.id === 'quick' && r.status === 'failed' && r.error.includes('parent aborted'),
+      ),
+    JSON.stringify(queuedResult.results?.map((r) => [r.id, r.status, r.error])),
   );
   const promptsForParent2 = childPrompts().filter((p) => p.file.includes('parent-2'));
   report(
@@ -1768,7 +2050,7 @@ async function managerTests() {
     'unknown model fails fast without child',
     !unknownWf.ok &&
       unknownWf.error.includes("unknown model 'nope/missing'") &&
-      readChildResults('parent-1').every((r) => r.prompt !== 'unknown model probe'),
+      readChildRuns('parent-1').every((r) => r.prompt !== 'unknown model probe'),
     unknownWf.error,
   );
 
@@ -1800,8 +2082,15 @@ async function managerTests() {
     childSessions().some((s) => s.thinkingLevel === 'high'),
     JSON.stringify(childSessions().map((s) => s.thinkingLevel)),
   );
-  const highMeta = readChildResults('parent-1').find((r) => r.label === 'think:a');
-  report('result.json records thinking level', highMeta?.thinking === 'high', String(highMeta?.thinking));
+  const highMeta = readChildRuns('parent-1').find((r) => r.label === 'think:a');
+  const highRow = manager.list({}).find((r) => r.label === 'think:a');
+  report(
+    'the child transcript carries a thinking_level_change entry saying high and the row reads it',
+    transcriptEntries(highMeta?.transcript ?? '').some(
+      (e) => e?.type === 'thinking_level_change' && e?.thinkingLevel === 'high',
+    ) && highRow?.thinking === 'high',
+    String(highRow?.thinking),
+  );
 
   const rXhigh = await manager.runWorkflow(parentId, {
     name: 'tx',
@@ -1953,7 +2242,7 @@ async function managerTests() {
     nodes: [{ id: 'a', prompt: 'tier probe' }],
   });
   report('workflow spec.tier runs the node', rTierSpec.ok, rTierSpec.error);
-  const tierSpecMeta = readChildResults('parent-1').find((r) => r.label === 'tier-spec:a');
+  const tierSpecMeta = readChildRuns('parent-1').find((r) => r.label === 'tier-spec:a');
   report(
     'spec.tier child runs the configured model+thinking and records tier',
     tierSpecMeta?.modelApplied === 'stub/stub-pro' &&
@@ -1966,7 +2255,7 @@ async function managerTests() {
     tier: 'high',
     nodes: [{ id: 'a', prompt: 'tier probe', tier: 'low' }],
   });
-  const tierNodeMeta = readChildResults('parent-1').find((r) => r.label === 'tier-node:a');
+  const tierNodeMeta = readChildRuns('parent-1').find((r) => r.label === 'tier-node:a');
   report(
     'node tier overrides the workflow tier',
     rTierNode.ok &&
@@ -1979,7 +2268,7 @@ async function managerTests() {
     tier: 'high',
     nodes: [{ id: 'a', prompt: 'tier probe', thinking: 'low' }],
   });
-  const tierThinkMeta = readChildResults('parent-1').find((r) => r.label === 'tier-think:a');
+  const tierThinkMeta = readChildRuns('parent-1').find((r) => r.label === 'tier-think:a');
   report(
     'node thinking overrides the tier thinking while keeping the tier model',
     rTierThink.ok &&
@@ -1992,7 +2281,7 @@ async function managerTests() {
     tier: 'high',
     nodes: [{ id: 'a', prompt: 'tier probe', model: 'stub/stub-mini', thinking: 'off' }],
   });
-  const explicitMeta = readChildResults('parent-1').find((r) => r.label === 'tier-explicit:a');
+  const explicitMeta = readChildRuns('parent-1').find((r) => r.label === 'tier-explicit:a');
   report(
     'explicit node model wins over the workflow tier',
     rExplicit.ok &&
@@ -2067,7 +2356,7 @@ async function managerTests() {
       ...spec,
       nodes: [{ id: 'a', prompt: 'role probe', ...node }],
     });
-    const meta = readChildResults('parent-1').find((r) => r.label === `${name}:a`);
+    const meta = readChildRuns('parent-1').find((r) => r.label === `${name}:a`);
     return { wf, meta };
   };
   appendChildRule({ match: 'role probe', behavior: 'reply', reply: 'roled' });
@@ -2093,7 +2382,7 @@ async function managerTests() {
     String(roleBasicSession?.contract ?? '').slice(0, 160),
   );
   report(
-    'result.json holds the short role name, never the contract text',
+    'the subagent-run entry holds the short role name, never the contract text',
     !JSON.stringify(roleBasic.meta).includes('ROLE-CHECK-CONTRACT-TEXT'),
   );
   const roleScan = await roleRun('role-scan', { role: 'probe-scan' });
@@ -2196,7 +2485,7 @@ async function managerTests() {
     'custom with no model/tier/spec default fails validation before spawn',
     customBare instanceof Error &&
       String(customBare.message).includes('a tier, or a role') &&
-      !readChildResults('parent-1').some((r) => r.label === 'role-custom-bare:a'),
+      !readChildRuns('parent-1').some((r) => r.label === 'role-custom-bare:a'),
     String(customBare?.message ?? 'accepted').slice(0, 160),
   );
   const ghost = await roleManager
@@ -2216,10 +2505,7 @@ async function managerTests() {
       String(ghost.message).includes('probe-scan'),
     String(ghost?.message ?? 'accepted').slice(0, 160),
   );
-  report(
-    'unknown role spawns no child',
-    !readChildResults('parent-1').some((r) => r.label === 'role-ghost:a'),
-  );
+  report('unknown role spawns no child', !readChildRuns('parent-1').some((r) => r.label === 'role-ghost:a'));
   const roleRows = roleManager.list({ session: parentId });
   report(
     'list() rows show the short role name, never contract text',
@@ -2257,7 +2543,7 @@ async function managerTests() {
     name: 'role-disk',
     nodes: [{ id: 'a', prompt: 'role probe', role: 'disk-role' }],
   });
-  const diskMeta = readChildResults('parent-1').find((r) => r.label === 'role-disk:a');
+  const diskMeta = readChildRuns('parent-1').find((r) => r.label === 'role-disk:a');
   report(
     "default loader reads roles from a discovered skill's roles.json (contract + tier from disk, no team file written)",
     diskWf.ok &&
@@ -2292,13 +2578,23 @@ async function managerTests() {
     .slice(promptsBeforeErr)
     .map((p) => p.message);
   report('no repair nudge after provider error', errPrompts.length === 1, JSON.stringify(errPrompts));
-  const errMeta = readChildResults('parent-1').find((r) => r.prompt === 'provider dies now');
+  const errMeta = readChildRuns('parent-1').find((r) => r.prompt === 'provider dies now');
   report(
-    'result.json carries errorDetail + transcript path',
-    String(errMeta?.errorDetail ?? '').includes('401') &&
+    'the provider-error transcript carries the 401 text in its error assistant message',
+    errMeta?.status === 'failed' &&
+      String(errMeta?.error ?? '').includes('401') &&
       typeof errMeta?.transcript === 'string' &&
       fs.existsSync(errMeta.transcript),
-    JSON.stringify([errMeta?.errorDetail, errMeta?.transcript]),
+    JSON.stringify([errMeta?.error, errMeta?.transcript]),
+  );
+  report(
+    'the provider-error child lists failed with the 401 text from its transcript',
+    manager
+      .list({})
+      .some(
+        (r) => r.prompt === 'provider dies now' && r.status === 'failed' && String(r.error).includes('401'),
+      ),
+    JSON.stringify(manager.list({}).find((r) => r.prompt === 'provider dies now')),
   );
 
   console.log('thinking floor mapping');
@@ -2308,10 +2604,14 @@ async function managerTests() {
     nodes: [{ id: 'a', prompt: 'flash probe off', model: 'stub/stub-flash', thinking: 'off' }],
   });
   report('off maps to model floor on ladder without off', flashWf.ok, flashWf.error);
-  const flashMeta = readChildResults('parent-1').find((r) => r.label === 'floormap:a');
+  const flashMeta = readChildRuns('parent-1').find((r) => r.label === 'floormap:a');
   report(
-    'result.json records requested + applied thinking',
-    flashMeta?.thinking === 'off' && flashMeta?.thinkingApplied === 'low',
+    'the bookkeeping entry records requested + applied thinking and the change entry agrees',
+    flashMeta?.thinking === 'off' &&
+      flashMeta?.thinkingApplied === 'low' &&
+      transcriptEntries(flashMeta?.transcript ?? '').some(
+        (e) => e?.type === 'thinking_level_change' && e?.thinkingLevel === 'low',
+      ),
     JSON.stringify([flashMeta?.thinking, flashMeta?.thinkingApplied]),
   );
   report(
@@ -2341,13 +2641,16 @@ async function managerTests() {
     nodes: [{ id: 'a', prompt: 'inherit probe' }],
   });
   report('workflow spec.model default runs the node', wfSpecModel.ok, wfSpecModel.error);
-  const specModelMeta = readChildResults('parent-1').find((r) => r.label === 'specmodel:a');
+  const specModelMeta = readChildRuns('parent-1').find((r) => r.label === 'specmodel:a');
   report(
-    'result.json records the workflow default model as applied (no session-model fallback)',
+    'the bookkeeping entry records the workflow default model as applied and the model_change entry agrees (no session-model fallback)',
     specModelMeta?.model === 'stub/stub-pro' &&
       specModelMeta?.modelApplied === 'stub/stub-pro' &&
       specModelMeta?.thinking === 'off' &&
-      specModelMeta?.thinkingApplied === 'off',
+      specModelMeta?.thinkingApplied === 'off' &&
+      transcriptEntries(specModelMeta?.transcript ?? '').some(
+        (e) => e?.type === 'model_change' && e?.provider === 'stub' && e?.modelId === 'stub-pro',
+      ),
     JSON.stringify([
       specModelMeta?.model,
       specModelMeta?.modelApplied,
@@ -2364,7 +2667,7 @@ async function managerTests() {
     name: 'thinkonly',
     nodes: [{ id: 'a', prompt: 'thinking alone probe', model: 'stub/stub-pro', thinking: 'high' }],
   });
-  const thinkOnlyMeta = readChildResults('parent-1').find((r) => r.label === 'thinkonly:a');
+  const thinkOnlyMeta = readChildRuns('parent-1').find((r) => r.label === 'thinkonly:a');
   report(
     'node model + explicit high thinking applies both',
     thinkOnlyWf.ok &&
@@ -2475,33 +2778,84 @@ async function managerTests() {
     abortFanCtrl.abort();
     const abortFanResult = await abortFanRun;
     const abortFanText = String(abortFanResult?.message ?? '');
-    const abortFanSlot = abortFanText.match(/^ {2}fan: (.+)$/m)?.[1] ?? '';
     report(
-      'aborted forEach slots join without null entries or stray commas',
+      'aborted forEach items stack inline with their errors in launch order',
       abortFanResult instanceof Error &&
-        abortFanSlot.startsWith('/') &&
-        !abortFanSlot.includes(', ') &&
-        !abortFanSlot.includes('null') &&
-        abortFanSlot.endsWith('report.txt'),
-      abortFanSlot,
+        /^fan \(failed\)$/m.test(abortFanText) &&
+        abortFanText.includes('#1 (aborted): parent aborted') &&
+        abortFanText.includes('#2 (aborted): parent aborted') &&
+        abortFanText.includes('#3 (aborted): parent aborted') &&
+        abortFanText.indexOf('#1 (aborted)') < abortFanText.indexOf('#2 (aborted)') &&
+        abortFanText.indexOf('#2 (aborted)') < abortFanText.indexOf('#3 (aborted)'),
+      abortFanText.split('\n').slice(0, 10).join(' | '),
     );
     report(
-      'aborted-run dependent renders a dash reports slot',
-      /^ {2}gather: -$/m.test(abortFanText),
-      abortFanText.match(/^ {2}gather: .*$/m)?.[0] ?? '',
+      'the aborted-run dependent renders its abort reason inline',
+      abortFanResult instanceof Error &&
+        abortFanText.includes('failed\tgather (parent aborted)') &&
+        abortFanText.includes("workflow 'abortfan' did not complete: parent aborted"),
+      abortFanText.split('\n').slice(0, 5).join(' | '),
     );
-    const abortFanMetas = readChildResults('parent-1').filter((r) =>
+    const abortFanMetas = readChildRuns('parent-1').filter((r) =>
       String(r.label).startsWith('abortfan:fan#'),
     );
     report(
-      'aborted fan child report.txt records status: aborted',
+      'the aborted fan child transcript ends with an aborted assistant message and no report or result file',
       abortFanMetas.length === 1 &&
-        typeof abortFanMetas[0]?.report === 'string' &&
-        fs.readFileSync(abortFanMetas[0].report, 'utf8') === 'status: aborted\nerror: parent aborted',
-      JSON.stringify([abortFanMetas.length, abortFanMetas[0]?.report]),
+        abortFanMetas[0]?.status === 'failed' &&
+        abortFanMetas[0]?.error === 'aborted' &&
+        !fs.existsSync(`${abortFanMetas[0].transcript.slice(0, -'.jsonl'.length)}.report.txt`) &&
+        !fs.existsSync(`${abortFanMetas[0].transcript.slice(0, -'.jsonl'.length)}.result.json`),
+      JSON.stringify([abortFanMetas.length, abortFanMetas[0]?.status, abortFanMetas[0]?.error]),
     );
   }
   manager.gc({ session: parentId });
+
+  console.log('forEach items carry each per-item error once');
+  appendChildRule({ match: 'once list probe', behavior: 'reply', reply: 'once one\nonce two\nonce three' });
+  appendChildRule({ match: 'once two', behavior: 'fail' });
+  const onceItemRef = '{' + '{item}' + '}';
+  const onceRun = await manager
+    .toolsFor(parentId)
+    .find((t) => t.name === 'workflow')
+    .execute('wf-once', {
+      spec: {
+        name: 'once',
+        nodes: [
+          { id: 'list', prompt: 'once list probe', model: 'stub/stub-pro', thinking: 'off' },
+          {
+            id: 'fan',
+            needs: ['list'],
+            forEach: 'list',
+            prompt: `fan once item ${onceItemRef} probe`,
+            model: 'stub/stub-pro',
+            thinking: 'off',
+          },
+          {
+            id: 'gather',
+            needs: ['fan'],
+            prompt: 'once gather probe',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+          },
+        ],
+      },
+    })
+    .then(
+      (v) => v,
+      (e) => e,
+    );
+  const onceText = String(onceRun?.message ?? '');
+  const onceTail = onceText.slice(onceText.indexOf('\n') + 1);
+  report(
+    'a failed forEach item names its error exactly once across the nodes lines and the fan section',
+    onceRun instanceof Error &&
+      /^ {2}failed\tfan$/m.test(onceText) &&
+      /^fan \(failed\)$/m.test(onceText) &&
+      (onceTail.match(/stub child failure/g) ?? []).length === 1 &&
+      onceText.includes('#2 (failed): stub child failure'),
+    JSON.stringify(onceText.split('\n').slice(0, 8)),
+  );
 
   console.log('dynamic readiness (event-driven scheduling)');
   const promptTsOf = (prefix) =>
@@ -2518,7 +2872,7 @@ async function managerTests() {
     ],
   });
   const dynMs = Date.now() - dynStart;
-  const a1Row = readChildResults('parent-1').find((r) => r.label === 'dyn:a1');
+  const a1Row = readChildRuns('parent-1').find((r) => r.label === 'dyn:a1');
   const b2StartedAt = promptTsOf('dyn b2 follows b1');
   const a2StartedAt = promptTsOf('dyn a2 waits a1');
   report(
@@ -2570,8 +2924,8 @@ async function managerTests() {
   report(
     'skipped dependent never launched and never interpolated',
     !childPrompts().some((p) => p.message.startsWith('dyn a2 never runs')) &&
-      !readChildResults('parent-1').some((r) => r.label === 'isolate:a2'),
-    JSON.stringify(readChildResults('parent-1').map((r) => r.label)),
+      !readChildRuns('parent-1').some((r) => r.label === 'isolate:a2'),
+    JSON.stringify(readChildRuns('parent-1').map((r) => r.label)),
   );
 
   console.log('spec.failure abort-all');
@@ -2601,7 +2955,7 @@ async function managerTests() {
     abortAllWf.nodes.filter((l) => l.startsWith('skipped')).length === 2 &&
       abortAllWf.nodes.some((l) => l === 'skipped\tb2') &&
       !childPrompts().some((p) => p.message.startsWith('dyn b2 never runs')) &&
-      !readChildResults('parent-1').some((r) => r.label === 'abortall:b2'),
+      !readChildRuns('parent-1').some((r) => r.label === 'abortall:b2'),
     JSON.stringify(abortAllWf.nodes),
   );
 
@@ -2617,8 +2971,8 @@ async function managerTests() {
   });
   report(
     'onFailure continue: independent output completes and ok stays true',
-    cont.ok && cont.error === '' && cont.output.includes('dyn out node ok'),
-    JSON.stringify([cont.ok, cont.error, cont.output.slice(0, 60)]),
+    cont.ok && cont.error === '' && (cont.outputResult?.text ?? '').includes('dyn out node ok'),
+    JSON.stringify([cont.ok, cont.error, (cont.outputResult?.text ?? '').slice(0, 60)]),
   );
   report(
     'onFailure continue still skips the dependents of the failed node',
@@ -2652,7 +3006,7 @@ async function managerTests() {
   report(
     'forEach never launches over a failed upstream',
     !childPrompts().some((p) => p.message.startsWith('dyn fan item')) &&
-      !readChildResults('parent-1').some((r) => r.label === 'fanfail:fan'),
+      !readChildRuns('parent-1').some((r) => r.label === 'fanfail:fan'),
     JSON.stringify(fan.nodes),
   );
 
@@ -2734,32 +3088,41 @@ async function managerTests() {
   const flatDir = path.join(SESSIONS_ROOT, '_subagents', 'flatparent-header');
   const flatEntries = fs.readdirSync(flatDir, { withFileTypes: true });
   const flatNames = flatEntries.map((e) => e.name).sort();
-  const flatStem = flatNames.find((n) => n.endsWith('.result.json'))?.slice(0, -'.result.json'.length) ?? '';
+  const flatStem =
+    flatNames.find((n) => n.startsWith('work.') && n.endsWith('.jsonl'))?.slice(0, -'.jsonl'.length) ?? '';
+  const flatBook = flatStem
+    ? (transcriptEntries(path.join(flatDir, `${flatStem}.jsonl`))[1]?.data ?? null)
+    : null;
   report(
-    'a run from a header-id parent writes work.<node>.<run>.jsonl + .result.json + .report.txt flat under _subagents/<parentSessionId> (no per-run directory)',
+    'a run from a header-id parent writes exactly work.<node>.<run>.jsonl flat under _subagents/<parentSessionId> (no per-run directory, no report or result files)',
     flatWf.ok &&
       fs.existsSync(flatDir) &&
-      flatEntries.every((e) => e.isFile()) &&
+      flatEntries.every((e) => e.isFile() && e.name.endsWith('.jsonl')) &&
       flatStem.startsWith('work.a.') &&
-      flatNames.join(',') ===
-        [`${flatStem}.jsonl`, `${flatStem}.report.txt`, `${flatStem}.result.json`].join(','),
+      flatNames.join(',') === `${flatStem}.jsonl`,
     flatNames.join(','),
   );
-  fs.mkdirSync(path.join(flatDir, 'legacy-child'), { recursive: true });
-  fs.writeFileSync(path.join(flatDir, 'legacy-child', 'transcript.jsonl'), '{}\n');
-  fs.writeFileSync(
-    path.join(flatDir, 'legacy-child', 'result.json'),
-    `${JSON.stringify({
-      id: 'legacy-child',
-      status: 'completed',
-      label: 'legacy-run',
-      role: 'legacy-role',
-      result: 'legacy result',
-      prompt: 'p',
-      startedAt: 1,
-      finishedAt: 2,
-    })}\n`,
+  report(
+    'the header-id parent run bookkeeping carries kind, parent, label, node and the applied model',
+    flatBook?.kind === 'workflow' &&
+      flatBook?.parent === flatParentFile &&
+      flatBook?.label === 'flatwf:a' &&
+      flatBook?.node === 'a' &&
+      flatBook?.item === null &&
+      flatBook?.mode === 'read' &&
+      flatBook?.model === 'stub/stub-pro' &&
+      flatBook?.modelApplied === 'stub/stub-pro',
+    JSON.stringify(flatBook),
   );
+  seedTranscript(path.join(flatDir, 'legacy-child', 'transcript.jsonl'), {
+    id: 'legacy-child',
+    parent: 'flatparent-header',
+    label: 'legacy-run',
+    role: 'legacy-role',
+    prompt: 'p',
+    reply: 'legacy result',
+    startedAt: Date.now() - 5000,
+  });
   const compFile = path.join(flatDir, 'comp.demo.jsonl');
   fs.writeFileSync(compFile, '{}\n');
   const flatRows = flatManager.list({ session: flatParentFile });
@@ -2788,10 +3151,23 @@ async function managerTests() {
     dryFlat.ok && dryFlat.removed.length === 3,
     JSON.stringify(dryFlat.removed.map((r) => r.id)),
   );
+  fs.writeFileSync(path.join(flatDir, `${flatStem}.result.json`), '{}\n');
+  fs.writeFileSync(path.join(flatDir, `${flatStem}.report.txt`), 'legacy debris\n');
   fs.writeFileSync(path.join(flatDir, 'untracked.txt'), 'keep');
+  const dryDebris = flatManager.gc({ session: flatParentFile, dryRun: true });
+  const debrisStemRow = dryDebris.removed.find((r) => r.id === flatStem);
+  const debrisStemBytes =
+    fs.statSync(path.join(flatDir, `${flatStem}.jsonl`)).size +
+    fs.statSync(path.join(flatDir, `${flatStem}.result.json`)).size +
+    fs.statSync(path.join(flatDir, `${flatStem}.report.txt`)).size;
+  report(
+    'gc dry-run counts a transcript stem with legacy debris siblings exactly once with bytes = transcript + siblings',
+    dryDebris.ok && dryDebris.removed.length === 3 && debrisStemRow?.bytes === debrisStemBytes,
+    JSON.stringify([dryDebris.removed.map((r) => [r.id, r.bytes]), debrisStemBytes]),
+  );
   flatManager.gc({ session: flatParentFile });
   report(
-    'gc removes the flat run three files + the legacy dir + the companion file and keeps the folder while a foreign file remains',
+    'gc removes the transcript + the seeded legacy siblings + the legacy dir + the companion file and keeps the folder while a foreign file remains',
     fs.existsSync(flatDir) &&
       fs.existsSync(path.join(flatDir, 'untracked.txt')) &&
       !fs.existsSync(path.join(flatDir, `${flatStem}.jsonl`)) &&
@@ -2802,52 +3178,543 @@ async function managerTests() {
     JSON.stringify(fs.existsSync(flatDir) ? fs.readdirSync(flatDir) : null),
   );
   fs.rmSync(path.join(flatDir, 'untracked.txt'));
+  const orphanResultFile = path.join(flatDir, 'work.z.orphan.result.json');
+  const orphanReportFile = path.join(flatDir, 'work.z.orphan.report.txt');
+  fs.writeFileSync(orphanResultFile, '{"legacy":true}\n');
+  fs.writeFileSync(orphanReportFile, 'orphan debris\n');
+  const orphanBytes = fs.statSync(orphanResultFile).size + fs.statSync(orphanReportFile).size;
+  const orphanRows = flatManager.list({ session: flatParentFile });
+  report(
+    'an orphan legacy stem (result and report files without a transcript) lists no row',
+    orphanRows.every((r) => r.id !== 'work.z.orphan'),
+    JSON.stringify(orphanRows.map((r) => r.id)),
+  );
+  const dryOrphan = flatManager.gc({ session: flatParentFile, dryRun: true });
+  report(
+    'gc dry-run counts the orphan stem as unknown with the two files bytes',
+    dryOrphan.ok &&
+      dryOrphan.removed.length === 1 &&
+      dryOrphan.removed[0].id === 'work.z.orphan' &&
+      dryOrphan.removed[0].label === 'work.z.orphan' &&
+      dryOrphan.removed[0].status === 'unknown' &&
+      dryOrphan.bytes === orphanBytes,
+    JSON.stringify([dryOrphan.removed, dryOrphan.bytes, orphanBytes]),
+  );
+  const beforeOrphan = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
+  report(
+    'gc --before 1h skips a fresh orphan stem (the cutoff applies to the debris mtime)',
+    beforeOrphan.ok && beforeOrphan.removed.length === 0,
+    JSON.stringify(beforeOrphan.removed.map((r) => r.id)),
+  );
+  const oldOrphanResult = path.join(flatDir, 'work.z.old.result.json');
+  const oldOrphanReport = path.join(flatDir, 'work.z.old.report.txt');
+  fs.writeFileSync(oldOrphanResult, '{"old":true}\n');
+  fs.writeFileSync(oldOrphanReport, 'old debris\n');
+  const oldOrphanAt = new Date(Date.now() - 2 * 3_600_000);
+  fs.utimesSync(oldOrphanResult, oldOrphanAt, oldOrphanAt);
+  fs.utimesSync(oldOrphanReport, oldOrphanAt, oldOrphanAt);
+  const beforeOldOrphan = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
+  report(
+    'gc --before 1h lists an orphan whose debris mtime is two hours old (the fresh one stays)',
+    beforeOldOrphan.ok && beforeOldOrphan.removed.map((r) => r.id).join(',') === 'work.z.old',
+    JSON.stringify(beforeOldOrphan.removed.map((r) => r.id)),
+  );
+  flatManager.gc({ session: flatParentFile });
+  report(
+    'gc removes the orphan stem result and report files',
+    !fs.existsSync(orphanResultFile) && !fs.existsSync(orphanReportFile),
+    JSON.stringify(fs.existsSync(flatDir) ? fs.readdirSync(flatDir) : null),
+  );
+  const legacyDebrisDir = path.join(flatDir, 'legacy-debris');
+  fs.mkdirSync(legacyDebrisDir, { recursive: true });
+  const legacyDebrisFile = path.join(legacyDebrisDir, 'result.json');
+  fs.writeFileSync(legacyDebrisFile, '{"abandoned":true}\n');
+  const legacyDebrisBytes = fs.statSync(legacyDebrisFile).size;
+  const legacyDebrisRows = flatManager.list({ session: flatParentFile });
+  report(
+    'a legacy directory holding only result.json lists no row',
+    legacyDebrisRows.every((r) => r.id !== 'legacy-debris'),
+    JSON.stringify(legacyDebrisRows.map((r) => r.id)),
+  );
+  const dryLegacyDebris = flatManager.gc({ session: flatParentFile, dryRun: true });
+  report(
+    'gc dry-run counts the transcript-less legacy dir as unknown with its result.json bytes',
+    dryLegacyDebris.ok &&
+      dryLegacyDebris.removed.length === 1 &&
+      dryLegacyDebris.removed[0].id === 'legacy-debris' &&
+      dryLegacyDebris.removed[0].label === 'legacy-debris' &&
+      dryLegacyDebris.removed[0].status === 'unknown' &&
+      dryLegacyDebris.bytes === legacyDebrisBytes,
+    JSON.stringify([dryLegacyDebris.removed, dryLegacyDebris.bytes, legacyDebrisBytes]),
+  );
+  flatManager.gc({ session: flatParentFile });
+  report(
+    'gc removes the transcript-less legacy directory',
+    !fs.existsSync(legacyDebrisDir),
+    JSON.stringify(fs.existsSync(flatDir) ? fs.readdirSync(flatDir) : null),
+  );
+  const linkSource = path.join(TMP, 'legacy-link-source.jsonl');
+  seedTranscript(linkSource, {
+    id: 'legacy-link',
+    parent: 'flatparent-header',
+    label: 'linked-run',
+    prompt: 'p',
+    reply: 'linked result',
+    startedAt: Date.now() - 5000,
+  });
+  fs.mkdirSync(path.join(flatDir, 'legacy-link'), { recursive: true });
+  fs.symlinkSync(linkSource, path.join(flatDir, 'legacy-link', 'transcript.jsonl'));
+  const linkRow = flatManager.list({ session: flatParentFile }).find((r) => r.id === 'legacy-link');
+  report(
+    'a legacy directory whose transcript.jsonl is a symlink lists as a completed row derived through the link',
+    linkRow?.kind === 'subagent' &&
+      linkRow?.status === 'completed' &&
+      linkRow?.label === 'linked-run' &&
+      linkRow?.bytes === fs.statSync(linkSource).size,
+    JSON.stringify(linkRow),
+  );
+  flatManager.gc({ session: flatParentFile });
+  report(
+    'gc removes the symlinked legacy directory whole and keeps the symlink target file',
+    !fs.existsSync(path.join(flatDir, 'legacy-link')) && fs.existsSync(linkSource),
+    JSON.stringify([fs.existsSync(path.join(flatDir, 'legacy-link')), fs.existsSync(linkSource)]),
+  );
+  fs.rmSync(linkSource);
+  const danglingDir = path.join(flatDir, 'legacy-dangling');
+  fs.mkdirSync(danglingDir, { recursive: true });
+  fs.symlinkSync(path.join(TMP, 'missing-target.jsonl'), path.join(danglingDir, 'transcript.jsonl'));
+  const danglingRows = flatManager.list({ session: flatParentFile });
+  report(
+    'a legacy directory whose transcript.jsonl is a dangling symlink lists no row',
+    danglingRows.every((r) => r.id !== 'legacy-dangling'),
+    JSON.stringify(danglingRows.map((r) => r.id)),
+  );
+  const dryDangling = flatManager.gc({ session: flatParentFile, dryRun: true });
+  report(
+    'gc dry-run counts the dangling-symlink legacy dir as unknown with the symlink bytes',
+    dryDangling.ok &&
+      dryDangling.removed.length === 1 &&
+      dryDangling.removed[0].id === 'legacy-dangling' &&
+      dryDangling.removed[0].label === 'legacy-dangling' &&
+      dryDangling.removed[0].status === 'unknown' &&
+      dryDangling.removed[0].bytes > 0 &&
+      dryDangling.bytes === dryDangling.removed[0].bytes,
+    JSON.stringify([dryDangling.removed, dryDangling.bytes]),
+  );
+  flatManager.gc({ session: flatParentFile });
+  report(
+    'gc removes the dangling-symlink legacy directory whole and the empty parent folder goes with it',
+    !fs.existsSync(danglingDir) && !fs.existsSync(flatDir),
+    JSON.stringify([fs.existsSync(danglingDir), fs.existsSync(flatDir)]),
+  );
+  debrisDirectoryPins(flatManager, flatParentFile, flatDir, {
+    dirName: 'empty-legacy',
+    seed: (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return 0;
+    },
+    touchTarget: (dir) => dir,
+    noRowName: 'an empty legacy directory (no transcript, no entries) lists no row',
+    skipFreshName:
+      'gc --before 1h skips the fresh empty legacy directory (listed only once its own mtime is older than the cutoff)',
+    dryRunName: 'gc dry-run counts an empty legacy directory as unknown with exactly 0 bytes',
+    listOldName: 'gc --before 1h lists the empty legacy directory once its own mtime is two hours old',
+    removeName: 'gc removes an empty legacy directory and the empty parent folder goes with it',
+  });
+  debrisDirectoryPins(flatManager, flatParentFile, flatDir, {
+    dirName: 'nested-legacy',
+    seed: (dir) => {
+      fs.mkdirSync(path.join(dir, 'inner'), { recursive: true });
+      const bin = path.join(dir, 'inner', 'big.bin');
+      fs.writeFileSync(bin, 'x'.repeat(4567));
+      return fs.statSync(bin).size;
+    },
+    touchTarget: (dir) => path.join(dir, 'inner', 'big.bin'),
+    noRowName: 'a nested-only legacy directory (holding only a sub-directory) lists no row',
+    skipFreshName:
+      'gc --before 1h skips the fresh nested-only legacy directory (listed only once its nested file mtime is older than the cutoff)',
+    dryRunName:
+      'gc dry-run counts a nested-only legacy directory as unknown with exactly the nested file bytes',
+    listOldName:
+      'gc --before 1h lists the nested-only legacy directory once its nested file mtime is two hours old',
+    removeName: 'gc removes a nested-only legacy directory whole and the empty parent folder goes with it',
+  });
+  if (process.getuid() !== 0) {
+    const unreadDir = path.join(flatDir, 'unreadable-dir');
+    fs.mkdirSync(unreadDir, { recursive: true });
+    fs.writeFileSync(path.join(unreadDir, 'mystery.bin'), 'x');
+    fs.chmodSync(unreadDir, 0o000);
+    try {
+      const unreadRow = flatManager.list({ session: flatParentFile }).find((r) => r.id === 'unreadable-dir');
+      report(
+        'an unreadable legacy directory lists as one unknown row with the unreadable error and empty/null fields',
+        Boolean(unreadRow) &&
+          unreadRow.parent === 'flatparent-header' &&
+          unreadRow.kind === 'subagent' &&
+          unreadRow.label === 'unreadable-dir' &&
+          unreadRow.status === 'unknown' &&
+          unreadRow.error.startsWith('unreadable directory: ') &&
+          unreadRow.error.includes('unreadable-dir') &&
+          unreadRow.prompt === '' &&
+          unreadRow.resultPreview === '' &&
+          unreadRow.startedAt === null &&
+          unreadRow.finishedAt === null &&
+          unreadRow.bytes === 0 &&
+          unreadRow.role === null &&
+          unreadRow.model === null &&
+          unreadRow.thinking === null,
+        JSON.stringify(unreadRow),
+      );
+      const dryUnread = flatManager.gc({ session: flatParentFile, dryRun: true });
+      report(
+        'gc dry-run reports the unreadable directory under failed with ok false and removes nothing',
+        dryUnread.ok === false &&
+          /1 run\(s\) could not be removed/.test(dryUnread.error ?? '') &&
+          dryUnread.failed.length === 1 &&
+          dryUnread.failed[0].parent === 'flatparent-header' &&
+          dryUnread.failed[0].id === 'unreadable-dir' &&
+          dryUnread.failed[0].error.startsWith('unreadable directory: ') &&
+          dryUnread.removed.length === 0 &&
+          dryUnread.bytes === 0 &&
+          fs.existsSync(unreadDir),
+        JSON.stringify([dryUnread.ok, dryUnread.error, dryUnread.failed, dryUnread.removed, dryUnread.bytes]),
+      );
+    } finally {
+      fs.chmodSync(unreadDir, 0o755);
+      fs.rmSync(unreadDir, { recursive: true, force: true });
+    }
+  } else {
+    skip(
+      'an unreadable legacy directory lists as one unknown row with the unreadable error and empty/null fields',
+      'running as root',
+    );
+    skip(
+      'gc dry-run reports the unreadable directory under failed with ok false and removes nothing',
+      'running as root',
+    );
+  }
+  if (process.getuid() !== 0) {
+    const lockedDir = path.join(flatDir, 'locked-legacy');
+    seedTranscript(path.join(lockedDir, 'transcript.jsonl'), {
+      id: 'locked-legacy',
+      parent: 'flatparent-header',
+      label: 'locked-run',
+      prompt: 'p',
+      reply: 'locked result',
+      startedAt: Date.now() - 5000,
+    });
+    const freeFile = path.join(flatDir, 'work.free.jsonl');
+    seedTranscript(freeFile, {
+      id: 'work.free',
+      parent: 'flatparent-header',
+      label: 'free-run',
+      prompt: 'p',
+      reply: 'free result',
+      startedAt: Date.now() - 4000,
+    });
+    const freeBytes = fs.statSync(freeFile).size;
+    fs.chmodSync(lockedDir, 0o555);
+    try {
+      const lockedGc = flatManager.gc({ session: flatParentFile });
+      report(
+        'gc reports a failed removal with ok false and counts bytes only for the removed runs',
+        lockedGc.ok === false &&
+          /1 run\(s\) could not be removed/.test(lockedGc.error ?? '') &&
+          lockedGc.failed.length === 1 &&
+          lockedGc.failed[0].parent === 'flatparent-header' &&
+          lockedGc.failed[0].id === 'locked-legacy' &&
+          typeof lockedGc.failed[0].error === 'string' &&
+          lockedGc.failed[0].error.length > 0 &&
+          lockedGc.removed.length === 1 &&
+          lockedGc.removed[0].id === 'work.free' &&
+          lockedGc.bytes === freeBytes &&
+          fs.existsSync(path.join(lockedDir, 'transcript.jsonl')) &&
+          !fs.existsSync(freeFile),
+        JSON.stringify([
+          lockedGc.ok,
+          lockedGc.error,
+          lockedGc.failed,
+          lockedGc.removed,
+          lockedGc.bytes,
+          freeBytes,
+        ]),
+      );
+    } finally {
+      fs.chmodSync(lockedDir, 0o755);
+    }
+    const retryGc = flatManager.gc({ session: flatParentFile });
+    report(
+      'a follow-up gc after restoring permissions removes the previously locked run',
+      retryGc.ok === true &&
+        retryGc.failed.length === 0 &&
+        retryGc.removed.length === 1 &&
+        retryGc.removed[0].id === 'locked-legacy' &&
+        !fs.existsSync(lockedDir),
+      JSON.stringify([retryGc.ok, retryGc.failed, retryGc.removed.map((r) => r.id)]),
+    );
+  } else {
+    skip(
+      'gc reports a failed removal with ok false and counts bytes only for the removed runs',
+      'running as root',
+    );
+    skip('a follow-up gc after restoring permissions removes the previously locked run', 'running as root');
+  }
+  const danglingAt = Date.now() - 2 * 3_600_000;
+  const dangling = { prompt: 'p', reply: '', startedAt: danglingAt, toolUse: true };
+  seedTranscript(path.join(flatDir, 'work.b.sweep.jsonl'), {
+    id: 'work.b.sweep',
+    parent: 'flatparent-header',
+    label: 'sweep-run',
+    ...dangling,
+  });
+  seedTranscript(path.join(flatDir, 'work.c.orphan.jsonl'), {
+    id: 'work.c.orphan',
+    parent: 'flatparent-header',
+    label: 'orphan-run',
+    ...dangling,
+  });
+  seedTranscript(path.join(flatDir, 'legacy-orphan', 'transcript.jsonl'), {
+    id: 'legacy-orphan',
+    parent: 'flatparent-header',
+    label: 'legacy-orphan-run',
+    ...dangling,
+  });
+  seedTranscript(path.join(flatDir, 'work.keepdone.jsonl'), {
+    id: 'work.keepdone',
+    parent: 'flatparent-header',
+    label: 'keep-done',
+    prompt: 'p',
+    reply: 'done text',
+    startedAt: Date.now() - 1000,
+  });
+  seedTranscript(path.join(flatDir, 'work.keepfail.jsonl'), {
+    id: 'work.keepfail',
+    parent: 'flatparent-header',
+    label: 'keep-fail',
+    prompt: 'p',
+    reply: '',
+    stopReason: 'error',
+    errorMessage: 'boom at provider',
+    startedAt: Date.now() - 1000,
+  });
+  fs.writeFileSync(path.join(flatDir, 'comp.demo.jsonl'), '{}\n');
+  appendChildRule({ match: 'sweep live hang probe', behavior: 'hang' });
+  const sweepLiveWf = flatManager.runWorkflow(flatParentFile, {
+    name: 'sweeplive',
+    nodes: [{ id: 'hang-node', prompt: 'sweep live hang probe', model: 'stub/stub-pro', thinking: 'off' }],
+  });
+  sweepLiveWf.catch(() => {});
+  await delay(300);
+  const sweepRowOf = (id) => flatManager.list({ session: flatParentFile }).find((r) => r.id === id);
+  const preSweepRow = sweepRowOf('work.b.sweep');
+  report(
+    'a dangling toolUse transcript lists as interrupted before the sweep',
+    preSweepRow?.status === 'interrupted' && preSweepRow?.error === 'interrupted before completion',
+    JSON.stringify([preSweepRow?.status, preSweepRow?.error]),
+  );
+  const liveStem = flatManager
+    .list({ session: flatParentFile })
+    .find((r) => r.status === 'running' && r.id.startsWith('work.'));
+  const liveStemFile = liveStem ? path.join(flatDir, `${liveStem.id}.jsonl`) : '';
+  const nohdrFile = path.join(flatDir, 'work.nohdr.jsonl');
+  const nohdrTs = Date.now() - 60_000;
   fs.writeFileSync(
-    path.join(flatDir, 'work.b.sweep.result.json'),
-    `${JSON.stringify({ id: 'work.b.sweep', status: 'running', label: 'sweep-run', prompt: 'p' })}\n`,
+    nohdrFile,
+    `${JSON.stringify({
+      type: 'message',
+      id: 'nohdr-u',
+      parentId: null,
+      timestamp: new Date(nohdrTs).toISOString(),
+      message: { role: 'user', content: [{ type: 'text', text: 'nohdr probe' }], timestamp: nohdrTs },
+    })}\n${JSON.stringify({
+      type: 'message',
+      id: 'nohdr-a',
+      parentId: null,
+      timestamp: new Date(nohdrTs + 1000).toISOString(),
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'call-nohdr', name: 'read', arguments: { path: 'x' } }],
+        stopReason: 'toolUse',
+        timestamp: nohdrTs + 1000,
+      },
+    })}\n`,
   );
-  fs.writeFileSync(path.join(flatDir, 'work.c.orphan.jsonl'), '{}\n');
-  fs.mkdirSync(path.join(flatDir, 'legacy-orphan'), { recursive: true });
-  fs.writeFileSync(path.join(flatDir, 'legacy-orphan', 'transcript.jsonl'), '{}\n');
-  const orphanMtime = fs.statSync(path.join(flatDir, 'work.c.orphan.jsonl')).mtimeMs;
-  const swept = flatManager.sweepInterrupted();
-  const sweepMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'work.b.sweep.result.json'), 'utf8'));
+  const emptyTranscriptFile = path.join(flatDir, 'work.empty.jsonl');
+  fs.writeFileSync(emptyTranscriptFile, '');
+  const nohdrBytes = fs.readFileSync(nohdrFile);
+  const nohdrNames = fs.readdirSync(flatDir).sort();
+  const sweepConsoleErrors = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => {
+    sweepConsoleErrors.push(args);
+  };
+  let swept;
+  try {
+    swept = flatManager.sweepInterrupted();
+  } finally {
+    console.error = originalConsoleError;
+  }
   report(
-    'sweepInterrupted flips a flat running result to interrupted',
-    swept >= 1 && sweepMeta.status === 'interrupted',
-    JSON.stringify([swept, sweepMeta.status]),
+    'sweepInterrupted appends the restart entry to the dangling transcripts (flat and legacy dir)',
+    swept === 3,
+    String(swept),
   );
-  const orphanMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'work.c.orphan.result.json'), 'utf8'));
+  const nohdrRow = sweepRowOf('work.nohdr');
   report(
-    'sweepInterrupted synthesizes an interrupted result for a transcript-only flat run',
-    orphanMeta.status === 'interrupted' &&
-      orphanMeta.error === 'backend restarted while the sub-agent was running' &&
-      orphanMeta.parent === 'flatparent-header' &&
-      orphanMeta.transcript === path.join(flatDir, 'work.c.orphan.jsonl') &&
-      Math.abs(orphanMeta.startedAt - orphanMtime) < 2 &&
-      Math.abs(orphanMeta.finishedAt - orphanMtime) < 2,
-    JSON.stringify(orphanMeta),
+    'a header-less transcript lists like any transcript with startedAt null and interrupted status',
+    nohdrRow?.id === 'work.nohdr' && nohdrRow?.status === 'interrupted' && nohdrRow?.startedAt === null,
+    JSON.stringify([nohdrRow?.status, nohdrRow?.startedAt, nohdrRow?.label]),
   );
-  const legacyMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'legacy-orphan', 'result.json'), 'utf8'));
   report(
-    'sweepInterrupted synthesizes an interrupted result for a transcript-only legacy dir',
-    legacyMeta.status === 'interrupted' &&
-      legacyMeta.id === 'legacy-orphan' &&
-      legacyMeta.error === 'backend restarted while the sub-agent was running' &&
-      legacyMeta.transcript === path.join(flatDir, 'legacy-orphan', 'transcript.jsonl'),
-    JSON.stringify(legacyMeta),
+    'the sweep stays silent on a header-less transcript (no console.error during the sweep)',
+    sweepConsoleErrors.length === 0,
+    JSON.stringify(sweepConsoleErrors.map((args) => args.map(String).join(' '))),
   );
+  report(
+    'the sweep leaves a header-less transcript untouched (same file names, same bytes, no count)',
+    swept === 3 &&
+      fs.readFileSync(nohdrFile).equals(nohdrBytes) &&
+      JSON.stringify(fs.readdirSync(flatDir).sort()) === JSON.stringify(nohdrNames),
+    JSON.stringify([swept, fs.readdirSync(flatDir).sort().join(',')]),
+  );
+  const openProbeDir = path.join(TMP, 'open-probes');
+  fs.mkdirSync(openProbeDir, { recursive: true });
+  let nohdrOpenError = null;
+  try {
+    stub.SessionManager.open(nohdrFile);
+  } catch (e) {
+    nohdrOpenError = e;
+  }
+  report(
+    "stub SessionManager.open refuses a header-less transcript with the SDK's exact message and writes nothing",
+    nohdrOpenError instanceof Error &&
+      nohdrOpenError.message === `Session file is not a valid pi session: ${nohdrFile}` &&
+      fs.readFileSync(nohdrFile).equals(nohdrBytes),
+    JSON.stringify([nohdrOpenError?.message, fs.readFileSync(nohdrFile).equals(nohdrBytes)]),
+  );
+  const emptyProbeFile = path.join(openProbeDir, 'empty.jsonl');
+  fs.copyFileSync(emptyTranscriptFile, emptyProbeFile);
+  let emptyManager = null;
+  let emptyOpenError = null;
+  try {
+    emptyManager = stub.SessionManager.open(emptyProbeFile);
+  } catch (e) {
+    emptyOpenError = e;
+  }
+  const emptyHeader = JSON.parse(fs.readFileSync(emptyProbeFile, 'utf8').split('\n', 1)[0]);
+  report(
+    'stub SessionManager.open rewrites a 0-byte transcript in place with a fresh header',
+    emptyOpenError === null &&
+      Boolean(emptyManager) &&
+      emptyHeader?.type === 'session' &&
+      typeof emptyHeader?.id === 'string' &&
+      emptyManager.getSessionId() === emptyHeader.id,
+    JSON.stringify([
+      emptyOpenError?.message,
+      emptyHeader?.type,
+      typeof emptyHeader?.id,
+      emptyManager?.getSessionId() === emptyHeader.id,
+    ]),
+  );
+  const numericIdFile = path.join(openProbeDir, 'numeric-id.jsonl');
+  fs.writeFileSync(numericIdFile, `${JSON.stringify({ type: 'session', id: 7 })}\n`);
+  const numericIdBytes = fs.readFileSync(numericIdFile);
+  let numericIdError = null;
+  try {
+    stub.SessionManager.open(numericIdFile);
+  } catch (e) {
+    numericIdError = e;
+  }
+  report(
+    'stub SessionManager.open refuses a session header without a string id and writes nothing',
+    numericIdError instanceof Error &&
+      numericIdError.message === `Session file is not a valid pi session: ${numericIdFile}` &&
+      fs.readFileSync(numericIdFile).equals(numericIdBytes),
+    JSON.stringify([numericIdError?.message, fs.readFileSync(numericIdFile).equals(numericIdBytes)]),
+  );
+  fs.rmSync(openProbeDir, { recursive: true, force: true });
+  report(
+    'the sweep leaves a 0-byte transcript untouched (0 bytes, same file names, no count)',
+    swept === 3 &&
+      fs.statSync(emptyTranscriptFile).size === 0 &&
+      JSON.stringify(fs.readdirSync(flatDir).sort()) === JSON.stringify(nohdrNames),
+    JSON.stringify([swept, fs.statSync(emptyTranscriptFile).size, fs.readdirSync(flatDir).sort().join(',')]),
+  );
+  report(
+    'a second sweep counts nothing (idempotent)',
+    flatManager.sweepInterrupted() === 0,
+    String(flatManager.sweepInterrupted()),
+  );
+  report(
+    'the sweep never touches a live stem (still running, no interrupted entry after two sweeps)',
+    Boolean(liveStem) &&
+      flatManager
+        .list({ session: flatParentFile })
+        .some((r) => r.id === liveStem.id && r.status === 'running') &&
+      fs.existsSync(liveStemFile) &&
+      !transcriptEntries(liveStemFile).some((e) => e?.customType === 'interrupted'),
+    liveStem?.id ?? 'none',
+  );
+  const sweptIds = ['work.b.sweep', 'work.c.orphan', 'legacy-orphan'];
+  report(
+    'swept rows show interrupted with the backend-restart error',
+    sweptIds.every(
+      (id) =>
+        sweepRowOf(id)?.status === 'interrupted' &&
+        sweepRowOf(id)?.error === 'backend restarted while the sub-agent was running',
+    ),
+    JSON.stringify(sweptIds.map((id) => [sweepRowOf(id)?.status, sweepRowOf(id)?.error])),
+  );
+  report(
+    'the sweep leaves completed and failed transcripts and comp files untouched',
+    !transcriptEntries(path.join(flatDir, 'work.keepdone.jsonl')).some(
+      (e) => e?.customType === 'interrupted',
+    ) &&
+      !transcriptEntries(path.join(flatDir, 'work.keepfail.jsonl')).some(
+        (e) => e?.customType === 'interrupted',
+      ) &&
+      sweepRowOf('work.keepdone')?.status === 'completed' &&
+      sweepRowOf('work.keepfail')?.status === 'failed' &&
+      !transcriptEntries(path.join(flatDir, 'comp.demo.jsonl')).some((e) => e?.customType === 'interrupted'),
+    JSON.stringify([sweepRowOf('work.keepdone')?.status, sweepRowOf('work.keepfail')?.status]),
+  );
+  report(
+    'the sweep writes no result or report file anywhere',
+    fs
+      .readdirSync(flatDir, { recursive: true })
+      .every((f) => !f.endsWith('.result.json') && !f.endsWith('.report.txt')),
+    JSON.stringify(fs.readdirSync(flatDir, { recursive: true })),
+  );
+  const beforeGc = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
+  report(
+    'gc --before 1h lists exactly the swept ids (the recent completed and failed runs and the live stem stay)',
+    beforeGc.ok &&
+      JSON.stringify(beforeGc.removed.map((r) => r.id).sort()) ===
+        JSON.stringify(['legacy-orphan', 'work.b.sweep', 'work.c.orphan']),
+    JSON.stringify(beforeGc.removed.map((r) => r.id)),
+  );
+  report(
+    'a swept row keeps its real end time (finishedAt predates the sweep entry)',
+    sweptIds.every((id) => {
+      const ts = sweepRowOf(id)?.finishedAt;
+      return typeof ts === 'number' && ts < Date.now() - 60_000;
+    }),
+    JSON.stringify(sweptIds.map((id) => sweepRowOf(id)?.finishedAt)),
+  );
+  flatManager.abortForParent(flatParentFile);
+  await sweepLiveWf.catch(() => {});
   const sweepGc = flatManager.gc({ session: flatParentFile });
   report(
-    'the synthesized interrupted rows are gc-able',
+    'the interrupted rows are gc-able',
     sweepGc.removed.some((r) => r.id === 'work.c.orphan') &&
-      sweepGc.removed.some((r) => r.id === 'legacy-orphan'),
+      sweepGc.removed.some((r) => r.id === 'legacy-orphan') &&
+      sweepGc.removed.some((r) => r.id === 'work.b.sweep'),
     JSON.stringify(sweepGc.removed.map((r) => r.id)),
   );
   report('flat storage fixtures cleaned up (empty parent folder pruned)', !fs.existsSync(flatDir));
   fs.rmSync(flatParentFile);
 
-  console.log('report files (workflow reports on disk)');
+  console.log('inline results (workflow reports in the tool result)');
   const { createForumStore } = await import(pathToFileURL(path.join(NEST, 'forum-store.mjs')).href);
   const forumDir = path.join(TMP, 'forum');
   const prevGitFlag = process.env.FORUM_GIT;
@@ -2879,37 +3746,51 @@ async function managerTests() {
     });
     report('two-node workflow completes', scanAudit.ok, scanAudit.error);
     report(
-      'workflow return carries reports with absolute report paths per node',
-      typeof scanAudit.reports.scan === 'string' &&
-        path.isAbsolute(scanAudit.reports.scan) &&
-        typeof scanAudit.reports.audit === 'string' &&
-        path.isAbsolute(scanAudit.reports.audit),
-      JSON.stringify(scanAudit.reports),
+      'workflow return carries results with every node full text and no reports map',
+      scanAudit.reports === undefined &&
+        Array.isArray(scanAudit.results) &&
+        scanAudit.results.length === 2 &&
+        scanAudit.results.find((r) => r.id === 'scan')?.text === 'src/a.ts\nsrc/b.ts' &&
+        scanAudit.results.find((r) => r.id === 'audit')?.text === 'audit settled: all routes clean',
+      JSON.stringify(scanAudit.reports ?? scanAudit.results),
     );
     report(
-      'report.txt exists next to each child transcript',
-      fs.existsSync(scanAudit.reports.scan) &&
-        fs.existsSync(scanAudit.reports.audit) &&
-        scanAudit.reports.scan.endsWith('report.txt'),
-      JSON.stringify(scanAudit.reports),
+      'runWorkflow returns exactly the inline shape keys',
+      JSON.stringify(Object.keys(scanAudit).sort()) ===
+        JSON.stringify(['error', 'name', 'nodes', 'ok', 'outputResult', 'results']) &&
+        !('reports' in scanAudit) &&
+        !('outputFiles' in scanAudit) &&
+        !('output' in scanAudit),
+      JSON.stringify(Object.keys(scanAudit).sort()),
+    );
+    const scanAuditRuns = readChildRuns('parent-1').filter((r) => String(r.label).startsWith('scanaudit:'));
+    report(
+      'no report or result file is written; the transcript is the only artifact',
+      scanAuditRuns.length === 2 &&
+        scanAuditRuns.every((r) => fs.existsSync(r.transcript)) &&
+        fs
+          .readdirSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1'), { withFileTypes: true })
+          .every((e) => e.isFile() && e.name.endsWith('.jsonl')),
+      JSON.stringify(
+        fs
+          .readdirSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1'))
+          .filter((f) => !f.endsWith('.jsonl')),
+      ),
     );
     report(
-      'report.txt holds the child final answer verbatim',
-      fs.readFileSync(scanAudit.reports.scan, 'utf8') === 'src/a.ts\nsrc/b.ts' &&
-        fs.readFileSync(scanAudit.reports.audit, 'utf8') === 'audit settled: all routes clean',
-      JSON.stringify([
-        fs.readFileSync(scanAudit.reports.scan, 'utf8'),
-        fs.readFileSync(scanAudit.reports.audit, 'utf8'),
-      ]),
+      'the child transcripts hold the final answers verbatim',
+      scanAuditRuns.find((r) => r.label === 'scanaudit:scan')?.result === 'src/a.ts\nsrc/b.ts' &&
+        scanAuditRuns.find((r) => r.label === 'scanaudit:audit')?.result ===
+          'audit settled: all routes clean',
+      JSON.stringify(scanAuditRuns.map((r) => [r.label, r.result])),
     );
-    const scanMeta = readChildResults('parent-1').find((r) => r.label === 'scanaudit:scan');
+    const scanMeta = scanAuditRuns.find((r) => r.label === 'scanaudit:scan');
     report(
-      'result.json carries report and no forum thread fields',
-      scanMeta?.report === scanAudit.reports.scan &&
-        scanMeta.forumThread === undefined &&
-        scanMeta.forumHandle === undefined &&
-        scanMeta.forumPosts === undefined,
-      JSON.stringify([scanMeta?.report, scanMeta?.forumThread, scanMeta?.forumHandle, scanMeta?.forumPosts]),
+      'the run facts carry no thread fields and the child leaves no artifact besides its transcript',
+      ['forumThread', 'forumHandle', 'forumPosts'].every((k) => !(k in (scanMeta ?? {}))) &&
+        Boolean(scanMeta?.transcript) &&
+        fs.existsSync(scanMeta.transcript),
+      JSON.stringify(scanMeta ?? null),
     );
     report(
       'no run thread is created: the configured store dir stays untouched (no runs/ directory)',
@@ -2918,22 +3799,39 @@ async function managerTests() {
     );
     report(
       'no summarizer child spawns',
-      !readChildResults('parent-1').some((r) => String(r.label).includes(':summarizer')),
-      JSON.stringify(readChildResults('parent-1').map((r) => r.label)),
+      !readChildRuns('parent-1').some((r) => String(r.label).includes(':summarizer')),
+      JSON.stringify(readChildRuns('parent-1').map((r) => r.label)),
     );
     const auditPrompt = childPrompts().find((p) => p.message.startsWith('report audit probe:'));
     report(
-      'dependent prompt carries the report reference block and the upstream manifest',
+      'dependent prompt carries the full upstream text plus the status-line manifest and no fetch/preview/path sentence',
       Boolean(auditPrompt) &&
-        auditPrompt.message.includes(
-          `[node 'scan' completed — report: ${scanAudit.reports.scan} — preview: src/a.ts src/b.ts]`,
-        ) &&
-        auditPrompt.message.includes('Upstream reports (fetch full text with the read tool):') &&
-        auditPrompt.message.includes(
-          `- node 'scan' (node:scan) completed — report: ${scanAudit.reports.scan} — preview: src/a.ts src/b.ts`,
-        ) &&
-        auditPrompt.message.includes('Previews truncate: read the report file before relying on it.'),
-      (auditPrompt?.message ?? '').slice(0, 160),
+        auditPrompt.message.includes('report audit probe: src/a.ts\nsrc/b.ts') &&
+        auditPrompt.message.includes("Upstream results:\n- 'scan' completed") &&
+        !auditPrompt.message.includes('fetch') &&
+        !auditPrompt.message.includes('preview') &&
+        !auditPrompt.message.includes('.txt'),
+      (auditPrompt?.message ?? '').slice(0, 200),
+    );
+    appendChildRule({ match: 'unref upstream probe', behavior: 'reply', reply: 'UPSTREAM-FULL-TEXT' });
+    const unrefWf = await reportManager.runWorkflow(parentId, {
+      name: 'unref',
+      tier: 'high',
+      nodes: [
+        { id: 'up', prompt: 'unref upstream probe' },
+        { id: 'down', needs: ['up'], prompt: 'unref downstream probe' },
+      ],
+    });
+    const unrefPrompt = childPrompts().find((p) => p.message.startsWith('unref downstream probe'));
+    report(
+      'an unreferenced need rides the prompt as a status line plus its full inline block',
+      unrefWf.ok &&
+        Boolean(unrefPrompt) &&
+        unrefPrompt.message.includes("Upstream results:\n- 'up' completed") &&
+        unrefPrompt.message.includes("'up' (completed):\nUPSTREAM-FULL-TEXT") &&
+        !unrefPrompt.message.includes('fetch') &&
+        !unrefPrompt.message.includes('preview'),
+      (unrefPrompt?.message ?? '').slice(-200),
     );
     const fanout = await reportManager.runWorkflow(parentId, {
       name: 'fanout',
@@ -2943,21 +3841,31 @@ async function managerTests() {
         { id: 'fan', needs: ['list'], forEach: 'list', prompt: 'report fan audit {{item}} closely' },
       ],
     });
+    const fanPrompt = childPrompts().find((p) => p.message.startsWith('report fan audit src/a.ts'));
     report(
-      'forEach node reports is an array of item-order paths with per-item answers',
+      'a forEach node prompt carries the upstream status line but not the stacked text (it rides {{item}})',
+      Boolean(fanPrompt) &&
+        fanout.ok &&
+        fanPrompt.message.includes("- 'list' completed") &&
+        !fanPrompt.message.includes("'list' (completed):") &&
+        fanPrompt.message.includes('src/a.ts'),
+      (fanPrompt?.message ?? '').slice(-160),
+    );
+    const fanResult = fanout.results.find((r) => r.id === 'fan');
+    report(
+      'forEach node results carry item-order texts inline',
       fanout.ok &&
-        Array.isArray(fanout.reports.fan) &&
-        fanout.reports.fan.length === 2 &&
-        fanout.reports.fan.every((p) => typeof p === 'string' && path.isAbsolute(p)) &&
-        fs.readFileSync(fanout.reports.fan[0], 'utf8').includes('src/a.ts') &&
-        !fs.readFileSync(fanout.reports.fan[0], 'utf8').includes('src/b.ts') &&
-        fs.readFileSync(fanout.reports.fan[1], 'utf8').includes('src/b.ts'),
-      JSON.stringify(fanout.reports.fan),
+        Array.isArray(fanResult?.items) &&
+        fanResult.items.length === 2 &&
+        fanResult.items[0]?.text.includes('src/a.ts') &&
+        !fanResult.items[0]?.text.includes('src/b.ts') &&
+        fanResult.items[1]?.text.includes('src/b.ts'),
+      JSON.stringify(fanResult?.items?.map((i) => i.text)),
     );
     report(
-      'single-instance upstream node reports its own path in the same map',
-      typeof fanout.reports.list === 'string' && fs.existsSync(fanout.reports.list),
-      JSON.stringify(fanout.reports.list),
+      'single-instance upstream node carries its text in the same results array',
+      fanout.results.find((r) => r.id === 'list')?.text === 'src/a.ts\nsrc/b.ts',
+      JSON.stringify(fanout.results.find((r) => r.id === 'list')?.text),
     );
     appendChildRule({ match: 'fan3 list probe', behavior: 'reply', reply: 'f3-alpha\nf3-beta\nf3-gamma' });
     appendChildRule({
@@ -2974,34 +3882,35 @@ async function managerTests() {
         { id: 'gather', needs: ['fan'], prompt: 'fan3 gather probe: {{fan}} then stop' },
       ],
     });
-    const fan3Paths = Array.isArray(fan3.reports.fan) ? fan3.reports.fan : [];
-    const fan3Joined = fan3Paths.join(', ');
-    const fan3Ref = `[node 'fan' completed — reports: ${fan3Joined} — preview: FAN3-HEAD`;
-    const fan3ManifestLine = `- node 'fan' (node:fan) completed — reports: ${fan3Joined} — preview: FAN3-HEAD`;
+    const fan3Result = fan3.results.find((r) => r.id === 'fan');
     const fan3Gather = childPrompts().find((p) => p.message.startsWith('fan3 gather probe:'));
     report(
-      'dependent on a forEach upstream gets the report paths, never the joined text',
+      'a dependent on a forEach upstream gets the stacked item texts including the tails',
       fan3.ok &&
         Boolean(fan3Gather) &&
-        fan3Gather.message.includes(fan3Ref) &&
-        fan3Gather.message.includes(fan3ManifestLine) &&
-        !fan3Gather.message.includes('FAN3-TAIL') &&
-        !fan3Gather.message.includes('z'.repeat(600)) &&
-        fan3Gather.message.length < 2600,
+        fan3Gather.message.includes('#1') &&
+        fan3Gather.message.includes('FAN3-TAIL') &&
+        (fan3Gather.message.match(/#/g) ?? []).length >= 3,
       `${fan3Gather?.message.length ?? 0} chars`,
     );
     report(
-      'forEach node reports map stays the 3-path item-order array',
-      fan3Paths.length === 3 &&
-        fan3Paths.every((p) => typeof p === 'string' && path.isAbsolute(p) && p.endsWith('report.txt')),
-      JSON.stringify(fan3Paths),
+      'the forEach results stay the 3 stacked items in item order',
+      Array.isArray(fan3Result?.items) &&
+        fan3Result.items.length === 3 &&
+        fan3Result.items.every((i, idx) => i.index === idx + 1) &&
+        fan3Result.items.every((i) => String(i.text).includes('FAN3-TAIL')),
+      JSON.stringify(fan3Result?.items?.map((i) => i.index)),
     );
     report(
-      'the full joined fan text lives on disk, outside the dependent prompt',
-      fan3.ok &&
-        fan3Paths.length === 3 &&
-        fan3Paths.every((p) => fs.readFileSync(p, 'utf8').includes('FAN3-TAIL')),
-      JSON.stringify(fan3Paths.map((p) => fs.existsSync(p))),
+      'nothing but transcripts lives on disk after the fan workflow',
+      fs
+        .readdirSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1'), { withFileTypes: true })
+        .every((e) => e.isFile() && e.name.endsWith('.jsonl')),
+      JSON.stringify(
+        fs
+          .readdirSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1'))
+          .filter((f) => !f.endsWith('.jsonl')),
+      ),
     );
     appendChildRule({ match: 'report fail probe', behavior: 'fail' });
     const failRep = await reportManager.runWorkflow(parentId, {
@@ -3019,45 +3928,56 @@ async function managerTests() {
         failRep.nodes.some((l) => l.startsWith('skipped\tafter') && l.includes("upstream 'boom' failed")),
       JSON.stringify([failRep.ok, failRep.error, failRep.nodes]),
     );
+    const boomRun = readChildRuns('parent-1').find((r) => r.label === 'failrep:boom');
     report(
-      'failed child report.txt holds the status and error lines',
-      typeof failRep.reports.boom === 'string' &&
-        fs.readFileSync(failRep.reports.boom, 'utf8') === 'status: failed\nerror: stub child failure',
-      typeof failRep.reports.boom === 'string' ? fs.readFileSync(failRep.reports.boom, 'utf8') : '',
+      'the failed child transcript ends with the error message and the return carries the failure inline',
+      boomRun?.status === 'failed' &&
+        boomRun?.error === 'stub child failure' &&
+        failRep.results.find((r) => r.id === 'boom')?.status === 'failed' &&
+        String(failRep.results.find((r) => r.id === 'boom')?.error ?? '').includes('stub child failure'),
+      JSON.stringify([boomRun?.status, boomRun?.error]),
     );
     report(
-      'skipped dependent has no report instance (null in the reports map)',
-      failRep.reports.after === null,
-      JSON.stringify(failRep.reports.after),
+      'the skipped dependent carries its skip reason inline',
+      failRep.results.find((r) => r.id === 'after')?.status === 'skipped' &&
+        failRep.results.find((r) => r.id === 'after')?.error === "skipped: upstream 'boom' failed",
+      JSON.stringify(failRep.results.find((r) => r.id === 'after')),
     );
     parityManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === parentId ? parentSession : null),
       limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
+      resolveTierConfig: tierFixture,
     });
-    const parity = await parityManager.runWorkflow(parentId, {
+    const paritySpec = {
       name: 'parity',
+      tier: 'high',
       nodes: [
-        { id: 'scan', prompt: 'report scan probe', model: 'stub/stub-pro', thinking: 'off' },
-        {
-          id: 'audit',
-          needs: ['scan'],
-          prompt: 'report audit probe: {{scan}}',
-          model: 'stub/stub-pro',
-          thinking: 'off',
-        },
+        { id: 'scan', prompt: 'report scan probe' },
+        { id: 'audit', needs: ['scan'], prompt: 'report audit probe: {{scan}}' },
       ],
-    });
-    report(
-      'degraded parity: no forum store produces byte-identical reports',
-      parity.ok &&
-        typeof parity.reports.scan === 'string' &&
-        typeof parity.reports.audit === 'string' &&
-        fs.readFileSync(parity.reports.scan, 'utf8') === fs.readFileSync(scanAudit.reports.scan, 'utf8') &&
-        fs.readFileSync(parity.reports.audit, 'utf8') === fs.readFileSync(scanAudit.reports.audit, 'utf8'),
-      JSON.stringify([parity.ok, parity.error]),
+    };
+    const parityTextOf = async (tool, callId) =>
+      String(
+        await tool.execute(callId, { spec: paritySpec }).then(
+          (v) => v?.content?.[0]?.text ?? '',
+          (e) => String(e?.message ?? e),
+        ),
+      );
+    const storeParityText = await parityTextOf(
+      reportManager.toolsFor(parentId).find((t) => t.name === 'workflow'),
+      'wf-parity-store',
     );
-    console.log('report files (child tool surface)');
+    const plainParityText = await parityTextOf(
+      parityManager.toolsFor(parentId).find((t) => t.name === 'workflow'),
+      'wf-parity-plain',
+    );
+    report(
+      'degraded parity: no forum store produces the identical tool result text',
+      storeParityText.length > 0 && storeParityText === plainParityText,
+      JSON.stringify([storeParityText.length, plainParityText.length]),
+    );
+    console.log('child tool surface');
     const childCustomTools = () =>
       childSessionRecords().filter((s) => Array.isArray(s.customTools) && s.customTools.length > 0);
     report(
@@ -3081,7 +4001,7 @@ async function managerTests() {
           s.customTools.length === 0,
       ),
     );
-    const reportTranscripts = readChildResults('parent-1').map((r) =>
+    const reportTranscripts = readChildRuns('parent-1').map((r) =>
       r.transcript ? fs.readFileSync(r.transcript, 'utf8') : '',
     );
     report(
@@ -3106,7 +4026,7 @@ async function managerTests() {
       !childWriteWf.ok && String(childWriteWf.error).includes("no custom tool 'forum-write'"),
       JSON.stringify([childWriteWf.ok, childWriteWf.error]),
     );
-    console.log('report files (workflow tool rendering)');
+    console.log('workflow tool rendering');
     const wfTool = reportManager.toolsFor(parentId).find((t) => t.name === 'workflow');
     const rendered = await wfTool.execute('wf-render', {
       spec: {
@@ -3116,20 +4036,21 @@ async function managerTests() {
       },
     });
     const renderText = String(rendered?.content?.[0]?.text ?? '');
-    const renderMeta = readChildResults('parent-1').find((r) => r.label === 'renderprobe:solo');
     report(
-      'workflow result text renders the reports section with the absolute path',
-      renderText.includes('reports:') &&
-        renderText.includes(`solo: ${renderMeta?.report}`) &&
-        renderText.includes('output (renderprobe/ok):'),
+      'the result text renders head, node lines and the full inline output with no reports section',
+      renderText.startsWith("workflow 'renderprobe' completed") &&
+        renderText.includes('nodes:\n  completed\tsolo') &&
+        renderText.includes('output (renderprobe/ok):\nstub sub-agent result: render probe') &&
+        !renderText.includes('reports:'),
       renderText.split('\n').slice(0, 8).join(' | '),
     );
     report(
-      'workflow result text drops the summary/thread/posts/notes sections',
+      'the result text drops the summary/thread/posts/notes/reports sections',
       !renderText.includes('summary:') &&
         !renderText.includes('run thread:') &&
         !renderText.includes('posts:') &&
-        !renderText.includes('notes:'),
+        !renderText.includes('notes:') &&
+        !renderText.includes('reports:'),
       renderText.split('\n').slice(0, 8).join(' | '),
     );
     let threadErr = '';
@@ -3161,19 +4082,15 @@ async function managerTests() {
       },
     });
     const renderFanText = String(renderedFan?.content?.[0]?.text ?? '');
-    const fanLine = renderFanText.match(/^ {2}fan: (.+)$/m)?.[1] ?? '';
-    const listLine = renderFanText.match(/^ {2}list: (.+)$/m)?.[1] ?? '';
-    const fanPaths = fanLine.split(', ');
     report(
-      'workflow result text renders forEach reports as comma-joined item-order paths',
-      fanPaths.length === 2 &&
-        fanPaths.every((p) => path.isAbsolute(p) && p.endsWith('report.txt')) &&
-        fs.readFileSync(fanPaths[0], 'utf8').includes('src/a.ts') &&
-        !fs.readFileSync(fanPaths[0], 'utf8').includes('src/b.ts') &&
-        fs.readFileSync(fanPaths[1], 'utf8').includes('src/b.ts') &&
-        path.isAbsolute(listLine) &&
-        listLine.endsWith('report.txt'),
-      `${fanLine} | ${listLine}`,
+      'the fan section stacks #1 and #2 in order with full texts and the list node stays inline',
+      renderFanText.includes(
+        'output (renderfan/ok):\n#1\nstub sub-agent result: report fan audit src/a.ts closely',
+      ) &&
+        renderFanText.includes('#2\nstub sub-agent result: report fan audit src/b.ts closely') &&
+        renderFanText.indexOf('#1') < renderFanText.indexOf('#2') &&
+        renderFanText.includes('list (completed)\nsrc/a.ts\nsrc/b.ts'),
+      renderFanText.split('\n').slice(0, 12).join(' | '),
     );
     const renderNull = await wfTool
       .execute('wf-render-3', {
@@ -3182,7 +4099,9 @@ async function managerTests() {
           tier: 'high',
           nodes: [
             { id: 'boom', prompt: 'report fail probe' },
+            { id: 'good', prompt: 'report render good probe' },
             { id: 'after', needs: ['boom'], prompt: 'never runs after boom' },
+            { id: 'tail', needs: ['good'], prompt: 'report render tail probe' },
           ],
         },
       })
@@ -3192,11 +4111,12 @@ async function managerTests() {
       );
     const renderNullText = String(renderNull?.message ?? '');
     report(
-      'workflow result text renders a null report slot as a dash',
+      'the failed node and the skipped dependent render their error and skip reason inline',
       renderNull instanceof Error &&
-        /^ {2}after: -$/m.test(renderNullText) &&
-        /^ {2}boom: \//m.test(renderNullText),
-      renderNullText.split('\n').slice(1, 5).join(' | '),
+        /^boom \(failed\): .*stub child failure$/m.test(renderNullText) &&
+        renderNullText.includes("after (skipped): skipped: upstream 'boom' failed") &&
+        !renderNullText.includes('reports:'),
+      renderNullText.split('\n').slice(1, 6).join(' | '),
     );
     const renderEmpty = await wfTool
       .execute('wf-render-4', {
@@ -3215,11 +4135,12 @@ async function managerTests() {
       );
     const renderEmptyText = String(renderEmpty?.message ?? '');
     report(
-      'workflow result text renders an empty forEach reports array as a dash',
+      'a forEach node over a failed upstream renders its own failure inline without spawning fan items',
       renderEmpty instanceof Error &&
-        /^ {2}fan: -$/m.test(renderEmptyText) &&
-        /^ {2}up: \//m.test(renderEmptyText),
-      renderEmptyText.split('\n').slice(1, 5).join(' | '),
+        renderEmptyText.includes('did not complete: up: renderempty:up: stub child failure') &&
+        renderEmptyText.includes("failed\tfan (forEach upstream 'up' failed)") &&
+        /^up \(failed\): .*stub child failure$/m.test(renderEmptyText),
+      renderEmptyText.split('\n').slice(0, 6).join(' | '),
     );
     console.log('forum board surface (main tools over the v2 store)');
     const plainWrite = reportManager.toolsFor(parentId).find((t) => t.name === 'forum-write');
@@ -3811,6 +4732,116 @@ function patchJson(port, p, body) {
   });
 }
 
+async function cliGcTests() {
+  console.log('cli subagents gc partial-failure printing');
+  const { cmdSubagents } = await import(
+    pathToFileURL(path.join(PRODUCT_ROOT, 'bin', 'lib', 'subagents.mjs')).href
+  );
+  const { formatBytes, okSym } = await import(
+    pathToFileURL(path.join(PRODUCT_ROOT, 'bin', 'lib', 'ui.mjs')).href
+  );
+  const { layoutPaths } = await import(pathToFileURL(path.join(NEST, 'layout.mjs')).href);
+  const stubBody = {
+    ok: false,
+    error: '1 run(s) could not be removed',
+    dryRun: false,
+    removed: [{ parent: 'parent-cli', id: 'work.a.1', label: 'wf:a', status: 'unknown', bytes: 1234 }],
+    failed: [{ parent: 'parent-cli', id: 'work.b.2', error: 'EACCES: removal refused' }],
+    bytes: 1234,
+  };
+  const noRemovedBody = {
+    ok: false,
+    error: '1 run(s) could not be removed',
+    dryRun: false,
+    removed: [],
+    failed: [{ parent: 'parent-cli', id: 'work.b.2', error: 'EACCES: removal refused' }],
+    bytes: 0,
+  };
+  const payloadQueue = [stubBody, stubBody, noRemovedBody];
+  const requests = [];
+  const stub = http.createServer((req, res) => {
+    let data = '';
+    req.on('data', (c) => {
+      data += c;
+    });
+    req.on('end', () => {
+      requests.push({ url: req.url, body: data });
+      res.writeHead(400, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(payloadQueue.shift() ?? stubBody));
+    });
+  });
+  const port = await freePort();
+  await new Promise((resolve) => stub.listen(port, '127.0.0.1', resolve));
+  const pidfile = path.join(layoutPaths().stateDir, 'pids', 'backend.json');
+  fs.mkdirSync(path.dirname(pidfile), { recursive: true });
+  fs.writeFileSync(pidfile, `${JSON.stringify({ pid: process.pid, port, serve: 'source' })}\n`);
+  const capture = (json) => ({
+    json,
+    lines: [],
+    raws: [],
+    line(t = '') {
+      this.lines.push(t);
+    },
+    raw(t = '') {
+      this.raws.push(t);
+    },
+  });
+  const runCli = async (out, args) => {
+    try {
+      await cmdSubagents(out, args);
+      return null;
+    } catch (err) {
+      return err;
+    }
+  };
+  try {
+    const tableOut = capture(false);
+    const tableError = await runCli(tableOut, ['gc', '--all']);
+    report(
+      'cli gc on a 400 with removed entries prints the summary line, the removed entry, then the failed entry and throws the server error',
+      tableError?.message === stubBody.error &&
+        requests[0]?.url === '/api/subagents/gc' &&
+        tableOut.lines.length === 3 &&
+        tableOut.lines[0] === `${okSym} removed 1 sub-agent run(s), ${formatBytes(1234)}` &&
+        tableOut.lines[1] === '  parent-cli/work.a.1  wf:a  unknown' &&
+        tableOut.lines[2] === '  parent-cli/work.b.2  EACCES: removal refused' &&
+        tableOut.raws.length === 0,
+      JSON.stringify([tableError?.message, requests[0]?.url, tableOut.lines, tableOut.raws]),
+    );
+    const jsonOut = capture(true);
+    const jsonError = await runCli(jsonOut, ['gc', '--all', '--json']);
+    let jsonParsed = null;
+    try {
+      jsonParsed = JSON.parse(jsonOut.raws[0] ?? 'null');
+    } catch {}
+    report(
+      'cli gc --json on a 400 prints the whole JSON body raw and still throws the server error',
+      jsonError?.message === stubBody.error &&
+        jsonOut.raws.length === 1 &&
+        jsonOut.lines.length === 0 &&
+        jsonParsed?.ok === false &&
+        jsonParsed?.error === stubBody.error &&
+        jsonParsed?.removed?.length === 1 &&
+        jsonParsed?.removed?.[0]?.id === 'work.a.1' &&
+        jsonParsed?.failed?.length === 1,
+      JSON.stringify([jsonError?.message, jsonOut.raws, jsonOut.lines]),
+    );
+    const plainOut = capture(false);
+    const plainError = await runCli(plainOut, ['gc', '--session', 'sess-x']);
+    report(
+      'cli gc on a 400 without removed entries keeps the failed-entries-then-error output',
+      plainError?.message === stubBody.error &&
+        plainOut.lines.length === 1 &&
+        plainOut.lines[0] === '  parent-cli/work.b.2  EACCES: removal refused' &&
+        plainOut.raws.length === 0,
+      JSON.stringify([plainError?.message, plainOut.lines, plainOut.raws]),
+    );
+  } finally {
+    fs.rmSync(pidfile, { force: true });
+    await new Promise((resolve) => stub.close(resolve));
+  }
+}
+
 async function httpTests() {
   console.log('backend http surface');
   const port = await freePort();
@@ -3848,21 +4879,23 @@ async function httpTests() {
       `${JSON.stringify({ type: 'session', id: 's', timestamp: new Date().toISOString(), cwd: TMP })}\n`,
     );
     fs.mkdirSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1'), { recursive: true });
-    fs.writeFileSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'transcript.jsonl'), '{}\n');
-    fs.writeFileSync(
-      path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'result.json'),
-      `${JSON.stringify({ id: 'child-1', status: 'completed', label: 'hidden-run', result: 'secret', prompt: 'p', startedAt: Date.now(), finishedAt: Date.now() })}\n`,
-    );
+    seedTranscript(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'transcript.jsonl'), {
+      id: 'child-1',
+      parent: 'hidden',
+      label: 'hidden-run',
+      prompt: 'p',
+      reply: 'secret',
+      startedAt: Date.now() - 5000,
+    });
     fs.mkdirSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent'), { recursive: true });
-    fs.writeFileSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl'), '{}\n');
-    fs.writeFileSync(
-      path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.result.json'),
-      `${JSON.stringify({ id: 'work.a.r1', status: 'completed', label: 'flat-run', result: 'flat result', prompt: 'p', startedAt: Date.now(), finishedAt: Date.now() })}\n`,
-    );
-    fs.writeFileSync(
-      path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.report.txt'),
-      'flat report\n',
-    );
+    seedTranscript(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl'), {
+      id: 'work.a.r1',
+      parent: 'flatparent',
+      label: 'flat-run',
+      prompt: 'p',
+      reply: 'flat result',
+      startedAt: Date.now() - 5000,
+    });
     fs.writeFileSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'comp.demo.jsonl'), '{}\n');
 
     const sessions = await getJson(port, '/api/sessions');
@@ -3901,17 +4934,88 @@ async function httpTests() {
     );
     report(
       'dry run did not delete',
-      fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'result.json')) &&
-        fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.result.json')),
+      fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'transcript.jsonl')) &&
+        fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl')),
     );
 
-    const wiped = await postJson(port, '/api/subagents/gc', { all: true });
-    report('gc via http deletes', wiped.status === 200 && wiped.json.removed.length === 3);
-    report(
-      'subagents dir empty after gc (legacy dirs and flat files removed, folders pruned)',
-      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden')) &&
-        !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent')),
-    );
+    if (process.getuid() !== 0) {
+      const lockedHttpDir = path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'locked-http');
+      fs.mkdirSync(lockedHttpDir, { recursive: true });
+      seedTranscript(path.join(lockedHttpDir, 'transcript.jsonl'), {
+        id: 'locked-http',
+        parent: 'flatparent',
+        label: 'locked-http-run',
+        prompt: 'p',
+        reply: 'locked result',
+        startedAt: Date.now() - 5000,
+      });
+      const removableBytes =
+        fs.statSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'transcript.jsonl')).size +
+        fs.statSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl')).size +
+        fs.statSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'comp.demo.jsonl')).size;
+      fs.chmodSync(lockedHttpDir, 0o555);
+      try {
+        const wiped = await postJson(port, '/api/subagents/gc', { all: true });
+        report(
+          'gc via http deletes the removable runs and reports the locked one with status 400',
+          wiped.status === 400 &&
+            wiped.json?.ok === false &&
+            /1 run\(s\) could not be removed/.test(String(wiped.json?.error ?? '')) &&
+            wiped.json?.failed?.length === 1 &&
+            wiped.json?.failed?.[0]?.parent === 'flatparent' &&
+            wiped.json?.failed?.[0]?.id === 'locked-http' &&
+            typeof wiped.json?.failed?.[0]?.error === 'string' &&
+            wiped.json?.failed?.[0]?.error.length > 0 &&
+            wiped.json?.removed?.length === 3 &&
+            wiped.json?.bytes === removableBytes,
+          JSON.stringify([
+            wiped.status,
+            wiped.json?.error,
+            wiped.json?.failed,
+            wiped.json?.removed?.map((r) => r.id),
+            wiped.json?.bytes,
+            removableBytes,
+          ]),
+        );
+        report(
+          'the http gc keeps the locked directory on disk while the removable rows are gone (folders pruned only when empty)',
+          !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden')) &&
+            fs.existsSync(path.join(lockedHttpDir, 'transcript.jsonl')) &&
+            !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl')) &&
+            !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'comp.demo.jsonl')),
+          JSON.stringify(
+            fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent'))
+              ? fs.readdirSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent'))
+              : null,
+          ),
+        );
+      } finally {
+        if (fs.existsSync(lockedHttpDir)) fs.chmodSync(lockedHttpDir, 0o755);
+      }
+      const wiped2 = await postJson(port, '/api/subagents/gc', { all: true });
+      report(
+        'a follow-up http gc after restoring permissions removes the locked run and prunes the folder',
+        wiped2.status === 200 &&
+          wiped2.json?.removed?.length === 1 &&
+          wiped2.json?.removed?.[0]?.id === 'locked-http' &&
+          wiped2.json?.failed?.length === 0 &&
+          !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent')),
+        JSON.stringify([wiped2.status, wiped2.json?.removed?.map((r) => r.id), wiped2.json?.failed]),
+      );
+    } else {
+      skip(
+        'gc via http deletes the removable runs and reports the locked one with status 400',
+        'running as root',
+      );
+      skip(
+        'the http gc keeps the locked directory on disk while the removable rows are gone (folders pruned only when empty)',
+        'running as root',
+      );
+      skip(
+        'a follow-up http gc after restoring permissions removes the locked run and prunes the folder',
+        'running as root',
+      );
+    }
     const created = await postJson(port, '/api/jobs', {
       name: 'probe-job',
       scheduleType: 'once',
@@ -3970,7 +5074,10 @@ async function httpTests() {
   await engineTests();
   await compatTests();
   await managerTests();
+  await cliGcTests();
   await httpTests();
-  console.log(failed ? 'check:subagents FAILED' : 'check:subagents OK');
+  if (failed) console.log('check:subagents FAILED');
+  else if (skipped > 0) console.log(`check:subagents OK (${skipped} skipped)`);
+  else console.log('check:subagents OK');
   process.exit(failed ? 1 : 0);
 })();

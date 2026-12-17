@@ -197,7 +197,23 @@ export class SessionManager {
   }
 
   static open(file) {
-    return new SessionManager('/', path.dirname(String(file)), String(file));
+    const target = String(file);
+    const dir = path.dirname(target);
+    if (!fs.existsSync(target)) return new SessionManager('/', dir, target);
+    const raw = fs.readFileSync(target);
+    if (raw.length === 0) {
+      const manager = new SessionManager('/', dir, target);
+      fs.writeFileSync(
+        target,
+        `${JSON.stringify({ type: 'session', id: manager.sessionId, timestamp: new Date().toISOString(), cwd: '/' })}\n`,
+      );
+      return manager;
+    }
+    const entries = parseSessionEntries(raw.toString('utf8'));
+    if (entries[0]?.type === 'session' && typeof entries[0]?.id === 'string') {
+      return new SessionManager('/', dir, target);
+    }
+    throw new Error(`Session file is not a valid pi session: ${path.resolve(target)}`);
   }
 
   static inMemory(cwd) {
@@ -225,6 +241,41 @@ export class SessionManager {
     );
     return id;
   }
+
+  appendModelChange(provider, modelId) {
+    if (!this.file) return '';
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const id = `stub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    fs.appendFileSync(
+      this.file,
+      `${JSON.stringify({
+        type: 'model_change',
+        id,
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        provider,
+        modelId,
+      })}\n`,
+    );
+    return id;
+  }
+
+  appendThinkingLevelChange(thinkingLevel) {
+    if (!this.file) return '';
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const id = `stub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    fs.appendFileSync(
+      this.file,
+      `${JSON.stringify({
+        type: 'thinking_level_change',
+        id,
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        thinkingLevel,
+      })}\n`,
+    );
+    return id;
+  }
 }
 
 function loadChildRules() {
@@ -248,8 +299,8 @@ function ruleFor(prompt) {
   return hit;
 }
 
-function assistantMessage(content) {
-  return { role: 'assistant', content, timestamp: Date.now() };
+function assistantMessage(content, stopReason = 'stop') {
+  return { role: 'assistant', content, stopReason, timestamp: Date.now() };
 }
 
 function appendEntry(file, message) {
@@ -280,6 +331,12 @@ async function runChildPrompt(session, file, message, options = {}) {
   const behavior = rule?.behavior ?? 'reply';
   const reply = rule?.reply ?? `stub sub-agent result: ${message.slice(0, 48)}`;
   if (behavior === 'fail') {
+    appendEntry(file, {
+      role: 'assistant',
+      content: [{ type: 'text', text: '' }],
+      stopReason: 'error',
+      errorMessage: rule.reply ?? 'stub child failure',
+    });
     session.emit({ type: 'agent_settled' });
     throw new Error('stub child failure');
   }
@@ -296,9 +353,10 @@ async function runChildPrompt(session, file, message, options = {}) {
     return;
   }
   if (behavior === 'tool-then-empty') {
-    const msg = assistantMessage([
-      { type: 'toolCall', id: `call-${ts}`, name: 'read', arguments: { path: 'x' } },
-    ]);
+    const msg = assistantMessage(
+      [{ type: 'toolCall', id: `call-${ts}`, name: 'read', arguments: { path: 'x' } }],
+      'toolUse',
+    );
     appendEntry(file, msg);
     session.emit({ type: 'message_end', message: msg });
     session.emit({ type: 'agent_settled' });
@@ -315,7 +373,10 @@ async function runChildPrompt(session, file, message, options = {}) {
     }
     const callId = `call-${ts}`;
     const args = rule.args ?? {};
-    const callMsg = assistantMessage([{ type: 'toolCall', id: callId, name: rule.tool, arguments: args }]);
+    const callMsg = assistantMessage(
+      [{ type: 'toolCall', id: callId, name: rule.tool, arguments: args }],
+      'toolUse',
+    );
     appendEntry(file, callMsg);
     session.emit({ type: 'message_end', message: callMsg });
     let text = '';
@@ -345,6 +406,14 @@ async function runChildPrompt(session, file, message, options = {}) {
   }
   if (behavior === 'hang') {
     while (!session.aborted && !fs.existsSync(releaseFile)) await delay(25);
+    if (session.aborted) {
+      appendEntry(file, {
+        role: 'assistant',
+        content: [{ type: 'text', text: '' }],
+        stopReason: 'aborted',
+        errorMessage: 'aborted',
+      });
+    }
     session.emit({ type: 'agent_settled' });
     return;
   }
@@ -418,6 +487,20 @@ export async function createAgentSession(options = {}) {
         contract,
       })}\n`,
     );
+  }
+  if (child && file) {
+    const existing = fs.existsSync(file) ? parseSessionEntries(fs.readFileSync(file, 'utf8')) : [];
+    if (!existing.some((e) => e.type === 'message')) {
+      if (
+        options.model != null &&
+        typeof options.model === 'object' &&
+        options.model.provider &&
+        options.model.id
+      ) {
+        sessionManager.appendModelChange(options.model.provider, options.model.id);
+      }
+      sessionManager.appendThinkingLevelChange(curThinking);
+    }
   }
   let listener = () => {};
   let aborted = false;

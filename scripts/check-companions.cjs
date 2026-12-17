@@ -874,12 +874,14 @@ async function main() {
   });
   staleAskRun.catch(() => {});
   await delay(200);
+  const beforeScan = Date.now();
   registry.scanStaleRuns();
   await delay(5);
   report(
-    'a parent whose only activity is an in-flight companion is not force-settled by the stale-run watchdog',
+    'a parent whose only activity is an in-flight companion is not force-settled by the stale-run watchdog, and the skipped scan counts as activity',
     registry.state(staleFile).status === 'running' &&
       staleSession.abortCalls === 0 &&
+      registry.state(staleFile).lastEventAtMs >= beforeScan &&
       !staleEvents.some((e) => e.status === 'idle' && e.stale === true),
     JSON.stringify({
       state: registry.state(staleFile),

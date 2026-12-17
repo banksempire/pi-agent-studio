@@ -554,7 +554,10 @@ export class AgentRegistry extends EventEmitter {
     for (const [agentId, live] of this.#live) {
       if (live.status === 'running') {
         if (now - live.lastEventAt <= STALE_RUN_MS) continue;
-        if (this.#subagents?.hasLiveRuns?.(agentId)) continue;
+        if (this.#subagents?.hasLiveRuns?.(agentId)) {
+          live.lastEventAt = now;
+          continue;
+        }
         console.log(
           `[pi-nest][watchdog] force-settling stale run ${agentId.split('/').pop()} (no events for ${Math.round((now - live.lastEventAt) / 60000)}m)`,
         );

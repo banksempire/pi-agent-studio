@@ -511,12 +511,13 @@ function findWorkTranscripts(root) {
   let doublyShadowedRoles = null;
   try {
     doublyShadowedRoles = loadRoles({ cwd: PROJ }).roles;
+    loadRoles({ cwd: PROJ });
   } finally {
     console.error = realConsoleError;
   }
   const secondLines = capturedAgain.filter((line) => line.includes('shadowed by'));
   report(
-    'a same-named collision with different paths is logged again (the once-only key carries the paths)',
+    'a same-named collision with different paths is logged again, and a re-read adds no line (the once-only key carries the paths)',
     secondLines.length === 2 &&
       secondLines.every((line) => line.includes(path.join(userShadowDir, 'SKILL.md'))) &&
       secondLines.some((line) =>

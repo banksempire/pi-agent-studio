@@ -43,13 +43,12 @@ function transcriptFacts(file) {
     else if (e.type === 'message' && e.message?.role === 'user') firstUser = firstUser ?? e.message;
     else if (e.type === 'message' && e.message?.role === 'assistant') lastAssistant = e.message;
   }
-  const interruptedError = interruptedEntry?.data?.error ?? 'interrupted before completion';
   const stopReason = lastAssistant?.stopReason;
   let status;
   let error;
   if (interruptedEntry) {
     status = 'interrupted';
-    error = interruptedError;
+    error = interruptedEntry?.data?.error ?? 'interrupted before completion';
   } else if (stopReason === 'stop' || stopReason === 'length') {
     status = 'completed';
     error = '';
@@ -58,7 +57,7 @@ function transcriptFacts(file) {
     error = lastAssistant?.errorMessage || stopReason;
   } else {
     status = 'interrupted';
-    error = interruptedError;
+    error = 'interrupted before completion';
   }
   return {
     parent: book?.data?.parent ?? null,

@@ -1470,7 +1470,7 @@ export function createSubagentManager({
       error = lastAssistant?.errorMessage || stopReason;
     } else {
       status = 'interrupted';
-      error = interruptedEntry?.data?.error ?? 'interrupted before completion';
+      error = 'interrupted before completion';
     }
     return {
       label: book?.data?.label ?? null,
@@ -1524,20 +1524,27 @@ export function createSubagentManager({
     const orphanStems = new Set();
     const orphanDirs = [];
     const comps = [];
+    const unreadable = [];
     let entries = [];
     try {
       entries = readdirSync(root, { withFileTypes: true });
     } catch {
-      return { legacy, work: [], orphans: [], comps };
+      return { legacy, work: [], orphans: [], comps, unreadable };
     }
     for (const e of entries) {
       if (e.isDirectory()) {
+        if (existsSync(path.join(root, e.name, 'transcript.jsonl'))) {
+          legacy.push(e.name);
+          continue;
+        }
         let files = [];
         try {
           files = readdirSync(path.join(root, e.name), { withFileTypes: true });
-        } catch {}
-        if (files.some((f) => f.isFile() && f.name === 'transcript.jsonl')) legacy.push(e.name);
-        else if (files.some((f) => f.isFile())) orphanDirs.push(e.name);
+        } catch (err) {
+          unreadable.push({ id: e.name, error: `unreadable directory: ${err?.message ?? err}` });
+          continue;
+        }
+        if (files.some((f) => f.isFile())) orphanDirs.push(e.name);
       } else if (e.isFile()) {
         if (e.name.startsWith('comp.') && e.name.endsWith('.jsonl')) {
           const name = e.name.slice(5, -6);
@@ -1560,7 +1567,7 @@ export function createSubagentManager({
       ...[...orphanStems].map((id) => ({ kind: 'orphan', id })),
       ...orphanDirs.map((id) => ({ kind: 'orphanDir', id })),
     ];
-    return { legacy, work: [...work], orphans, comps };
+    return { legacy, work: [...work], orphans, comps, unreadable };
   }
 
   function liveCompanion(parentFolder, name) {
@@ -1628,7 +1635,10 @@ export function createSubagentManager({
     for (const p of parents) {
       const pdir = path.join(root, p);
       if (!existsSync(pdir)) continue;
-      const { legacy, work, comps } = walkParent(p);
+      const { legacy, work, comps, unreadable } = walkParent(p);
+      for (const u of unreadable) {
+        out.push(childRow(p, u.id, { status: 'unknown', label: u.id, error: u.error }, 0));
+      }
       for (const id of [...legacy, ...work]) {
         const row = readChildRow(p, id);
         if (!row) continue;
@@ -1711,7 +1721,7 @@ export function createSubagentManager({
       return { ok: false, error: 'choose a target: --session <id>, --before <duration|ts>, or --all' };
     }
     const root = path.join(sessionsRoot, SUBAGENTS_DIRNAME);
-    if (!existsSync(root)) return { ok: true, dryRun, removed: [], bytes: 0 };
+    if (!existsSync(root)) return { ok: true, dryRun, removed: [], failed: [], bytes: 0 };
     const cutoff = parseBefore(before);
     if (before && cutoff === null) return { ok: false, error: `cannot parse --before '${before}'` };
     const parents = session
@@ -1720,13 +1730,15 @@ export function createSubagentManager({
           .filter((e) => e.isDirectory())
           .map((e) => e.name);
     const removed = [];
+    const failed = [];
     const touchedParents = new Set();
     let bytes = 0;
     for (const p of parents) {
       const pdir = path.join(root, p);
       if (!existsSync(pdir)) continue;
       touchedParents.add(pdir);
-      const { legacy, work, orphans, comps } = walkParent(p);
+      const { legacy, work, orphans, comps, unreadable } = walkParent(p);
+      for (const u of unreadable) failed.push({ parent: p, id: u.id, error: u.error });
       const targets = [
         ...legacy.map((id) => ({ kind: 'legacy', id })),
         ...work.map((id) => ({ kind: 'work', id })),
@@ -1744,7 +1756,6 @@ export function createSubagentManager({
           if (!ts || ts > cutoff) continue;
         }
         try {
-          bytes += row.bytes;
           if (!dryRun) {
             if (t.kind === 'legacy' || t.kind === 'orphanDir')
               rmSync(path.join(pdir, t.id), { recursive: true, force: true });
@@ -1760,8 +1771,10 @@ export function createSubagentManager({
                 rmSync(path.join(pdir, `${t.id}${suffix}`), { force: true });
             }
           }
+          bytes += row.bytes;
           removed.push({ parent: p, id: t.id, label: row.label, status: row.status, bytes: row.bytes });
         } catch (err) {
+          failed.push({ parent: p, id: t.id, error: err?.message ?? String(err) });
           console.error('[subagents] gc remove failed:', err?.message ?? err);
         }
       }
@@ -1773,7 +1786,16 @@ export function createSubagentManager({
         } catch {}
       }
     }
-    return { ok: true, dryRun, removed, bytes };
+    if (failed.length > 0)
+      return {
+        ok: false,
+        error: `${failed.length} run(s) could not be removed`,
+        dryRun,
+        removed,
+        failed,
+        bytes,
+      };
+    return { ok: true, dryRun, removed, failed: [], bytes };
   }
 
   function parseBefore(before) {

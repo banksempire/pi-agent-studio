@@ -4,6 +4,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 const { leakRefs } = require('./lib/skill-guard.cjs');
+const { SHIPPED_ROLES, shippedSkillPath } = require('./lib/shipped-roles.cjs');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'roles-'));
 Object.assign(process.env, xdgIsolationEnv(TMP));
@@ -18,20 +19,10 @@ const SESSIONS_ROOT = path.join(TMP, 'sessions');
 const PDCA_ROLES = path.join(PRODUCT_ROOT, 'skills', 'pdca', 'roles.json');
 const DEBUG_ROLES = path.join(PRODUCT_ROOT, 'skills', 'debug', 'roles.json');
 
-const SHIPPED_TIERS = {
-  'debug-explorer': 'mid',
-  'debug-fixer': 'mid',
-  'debug-runner': 'mid',
-  'debug-verifier': 'high',
-  'pdca-checker': 'high',
-  'pdca-coder': 'mid',
-  'pdca-coordinator': 'high',
-  'pdca-ep-reviewer': 'high',
-  'pdca-explorer': 'mid',
-  'pdca-librarian': 'mid',
-};
-const skillPathFor = (roleName) =>
-  path.join(PRODUCT_ROOT, 'skills', roleName.startsWith('pdca-') ? 'pdca' : 'debug', 'SKILL.md');
+const SHIPPED_TIERS = Object.fromEntries(
+  Object.entries(SHIPPED_ROLES).map(([roleName, role]) => [roleName, role.tier]),
+);
+const skillPathFor = (roleName) => shippedSkillPath(roleName, PRODUCT_ROOT);
 
 let failed = false;
 const report = (name, ok, extra = '') => {
@@ -108,6 +99,41 @@ function findCompanionTranscripts(root, companion) {
     'discoverSkills finds the user fixture skill',
     byName.get('user-probe')?.filePath === path.join(USER_SKILLS, 'user-probe', 'SKILL.md'),
     byName.get('user-probe')?.filePath ?? 'missing',
+  );
+
+  const sessionOnlyDir = path.join(TMP, 'session-only');
+  fs.mkdirSync(sessionOnlyDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(sessionOnlyDir, 'roles.json'),
+    JSON.stringify({
+      roles: [
+        {
+          name: 'session-role',
+          description: 'session probe',
+          prompt: 'SESSION-ROLE-CONTRACT-TEXT',
+          tier: 'mid',
+        },
+      ],
+    }),
+  );
+  const sessionOnlySkill = {
+    name: 'session-only',
+    description: 'd',
+    filePath: path.join(sessionOnlyDir, 'SKILL.md'),
+    baseDir: sessionOnlyDir,
+  };
+  const sessionLoader = { getSkills: () => ({ skills: [sessionOnlySkill], diagnostics: [] }) };
+  const sessionSkills = discoverSkills({ cwd: PROJ, resourceLoader: sessionLoader });
+  const sessionRoles = loadRoles({ cwd: PROJ, resourceLoader: sessionLoader }).roles;
+  report(
+    'a session resource loader is preferred over the public enumeration',
+    JSON.stringify(sessionSkills) === JSON.stringify([sessionOnlySkill]) &&
+      sessionRoles.size === 1 &&
+      sessionRoles.get('session-role')?.tier === 'mid' &&
+      sessionRoles.get('session-role')?.skill === sessionOnlySkill.filePath &&
+      loadRoles({ cwd: PROJ, resourceLoader: { getSkills: () => ({ skills: [], diagnostics: [] }) } }).roles
+        .size === 0,
+    JSON.stringify([...sessionRoles.entries()]),
   );
 
   const { roles } = loadRoles({ cwd: PROJ });
@@ -389,6 +415,31 @@ function findCompanionTranscripts(root, companion) {
     JSON.stringify(leakyHits),
   );
   fs.rmSync(leakyDir, { recursive: true, force: true });
+
+  const shadowDir = writeSkill(
+    PROJECT_SKILLS,
+    'forum',
+    'project fixture shadowing the role-less product forum skill',
+  );
+  const captured = [];
+  const realConsoleError = console.error;
+  console.error = (...args) => captured.push(args.map((a) => String(a)).join(' '));
+  let shadowedRoles = null;
+  try {
+    shadowedRoles = loadRoles({ cwd: PROJ }).roles;
+  } finally {
+    console.error = realConsoleError;
+  }
+  const collisionLines = captured.filter((line) => line.includes('shadowed by'));
+  report(
+    'a skill-name collision in the harness enumeration is logged once naming both skills, and the roles set is unaffected when the shadowed skill ships no roles',
+    collisionLines.length === 1 &&
+      collisionLines[0].includes(path.join(PRODUCT_ROOT, 'skills', 'forum', 'SKILL.md')) &&
+      collisionLines[0].includes(path.join(shadowDir, 'SKILL.md')) &&
+      JSON.stringify([...shadowedRoles.keys()].sort()) === JSON.stringify(Object.keys(SHIPPED_ROLES).sort()),
+    JSON.stringify({ lines: captured, roles: [...shadowedRoles.keys()].sort() }),
+  );
+  fs.rmSync(shadowDir, { recursive: true, force: true });
 
   report(
     'no team file was written under the isolated config home',

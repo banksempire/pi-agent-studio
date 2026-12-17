@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
+const { SHIPPED_ROLES, shippedSkillPath } = require('./lib/shipped-roles.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const NEST = path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src');
@@ -271,24 +272,9 @@ async function main() {
     noRoleErr ?? 'no throw',
   );
   const fixtureSkillPath = path.join(FIXTURE_SKILL_DIR, 'SKILL.md');
-  const shippedRoles = [
-    'debug-explorer',
-    'debug-fixer',
-    'debug-runner',
-    'debug-verifier',
-    'pdca-checker',
-    'pdca-coder',
-    'pdca-coordinator',
-    'pdca-ep-reviewer',
-    'pdca-explorer',
-    'pdca-librarian',
-  ];
   const rolesLabel = [
     ...FIXTURE_ROLES.map((r) => [r.name, fixtureSkillPath]),
-    ...shippedRoles.map((n) => [
-      n,
-      path.join(PRODUCT_ROOT, 'skills', n.startsWith('pdca-') ? 'pdca' : 'debug', 'SKILL.md'),
-    ]),
+    ...Object.keys(SHIPPED_ROLES).map((n) => [n, shippedSkillPath(n, PRODUCT_ROOT)]),
   ]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([name, skillPath]) => `${name} (${skillPath})`)

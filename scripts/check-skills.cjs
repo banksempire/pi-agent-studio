@@ -7,7 +7,7 @@ const PRODUCT_ROOT = path.join(__dirname, '..');
 const PRODUCT_SKILLS = path.join(PRODUCT_ROOT, 'skills');
 
 const SKILLS = ['pdca', 'debug', 'pi-studio-services', 'forum'];
-const ROLE_SKILLS = ['pdca', 'debug'];
+const ROLE_SKILLS = SKILLS.filter((name) => fs.existsSync(path.join(PRODUCT_SKILLS, name, 'roles.json')));
 
 function makeReporter() {
   let failed = false;

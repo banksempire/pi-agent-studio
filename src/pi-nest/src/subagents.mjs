@@ -9,7 +9,6 @@ import {
   readSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 import { buildEnvTool, dockerCliAvailable } from './env-manager.mjs';
@@ -24,9 +23,10 @@ import { buildSessionResourceLoader, childLoaderOptions, productSkillsDir } from
 import { buildUrlReadTool } from './url-read-tool.mjs';
 import {
   applyItem,
+  collectRefs,
   describeRoles,
   interpolatePrompt,
-  previewOf,
+  renderResultText,
   resolveTier,
   splitForEachEntries,
   validateSpec,
@@ -91,10 +91,6 @@ export const COMPANION_CONTRACT_WRITE = [
   'Never merge into main and never push - commits on dev/task branches belong to you when your role grants them.',
   'Do not prefix shell paths with cd - work from your current directory.',
 ].join(' ');
-
-function nowLabel() {
-  return new Date().toISOString();
-}
 
 function deferred() {
   let resolve = null;
@@ -198,12 +194,6 @@ export function createAnswerCollector() {
       return lastError;
     },
   };
-}
-
-export function truncate(text, cap = TOOL_RESULT_CAP, location = '') {
-  const t = String(text ?? '');
-  if (t.length <= cap) return t;
-  return `${t.slice(0, cap)}\n… [truncated - full result: ${location || 'not persisted'}]`;
 }
 
 const FORUM_UNCONFIGURED =
@@ -336,10 +326,6 @@ export function createSubagentManager({
     return run.cwd ?? parent?.sessionManager?.getCwd() ?? process.cwd();
   }
 
-  function resultPathFor(run) {
-    return path.join(baseDir(run.parent), `${run.id}.result.json`);
-  }
-
   function transcriptPathFor(run) {
     return path.join(baseDir(run.parent), `${run.id}.jsonl`);
   }
@@ -350,6 +336,21 @@ export function createSubagentManager({
     const parentDir = baseDir(run.parent);
     mkdirSync(parentDir, { recursive: true });
     const sm = new sdk.SessionManager(cwd, parentDir, transcriptPathFor(run), true);
+    sm.appendCustomEntry('subagent-run', {
+      kind: 'workflow',
+      parent: run.parent,
+      label: run.label,
+      node: run.nodeId,
+      item: run.item,
+      role: run.role,
+      tier: run.tier,
+      model: run.model,
+      thinking: run.thinking,
+      modelApplied: run.modelApplied,
+      thinkingApplied: run.thinkingApplied,
+      mode: run.mode,
+      branch: run.branch,
+    });
     const appendContract = (base) => [
       ...base,
       [run.mode === 'write' ? SUBAGENT_CONTRACT_WRITE : SUBAGENT_CONTRACT, run.roleContract]
@@ -432,8 +433,6 @@ export function createSubagentManager({
       governor.release(slot);
       run.finishedAt = Date.now();
       release(run);
-      writeReport(run);
-      writeResultFile(run);
       feed.status(run.status);
       return;
     }
@@ -456,7 +455,6 @@ export function createSubagentManager({
           if (!answer && providerError) {
             run.status = 'failed';
             run.error = `provider error: ${providerError}`;
-            run.errorDetail = providerError;
           } else {
             if (!answer) {
               await child.session.prompt(REPAIR_PROMPT);
@@ -488,67 +486,8 @@ export function createSubagentManager({
           child.session.dispose();
         } catch {}
       }
-      writeReport(run);
-      writeResultFile(run);
       feed.stop();
       feed.status(run.status);
-    }
-  }
-
-  function writeReport(run) {
-    try {
-      const parentDir = baseDir(run.parent);
-      if (run.startedAt === null || !existsSync(parentDir)) return;
-      const reportPath = path.join(parentDir, `${run.id}.report.txt`);
-      const content =
-        run.status === 'completed'
-          ? (run.result ?? '')
-          : [`status: ${run.status}`, `error: ${run.error ?? ''}`].join('\n');
-      writeFileSync(reportPath, content);
-      run.reportPath = reportPath;
-    } catch (e) {
-      console.error('[subagents] report write failed:', e?.message ?? e);
-    }
-  }
-
-  function writeResultFile(run) {
-    try {
-      const parentDir = baseDir(run.parent);
-      if (run.startedAt === null || !existsSync(parentDir)) return;
-      writeFileSync(
-        path.join(parentDir, `${run.id}.result.json`),
-        `${JSON.stringify(
-          {
-            id: run.id,
-            parent: run.parent,
-            label: run.label,
-            kind: run.kind,
-            role: run.role ?? null,
-            status: run.status,
-            prompt: run.prompt,
-            model: run.model ?? null,
-            tier: run.tier ?? null,
-            modelApplied: run.modelApplied ?? null,
-            thinking: run.thinking ?? null,
-            thinkingApplied: run.thinkingApplied ?? null,
-            cwd: run.cwd ?? null,
-            mode: run.mode ?? 'read',
-            branch: run.branch ?? null,
-            report: run.reportPath ?? null,
-            result: run.result ?? '',
-            error: run.error ?? '',
-            errorDetail: run.errorDetail ?? null,
-            transcript: transcriptPathFor(run),
-            startedAt: run.startedAt ?? null,
-            finishedAt: run.finishedAt ?? null,
-            updatedAt: nowLabel(),
-          },
-          null,
-          2,
-        )}\n`,
-      );
-    } catch (e) {
-      console.error('[subagents] result write failed:', e?.message ?? e);
     }
   }
 
@@ -570,30 +509,20 @@ export function createSubagentManager({
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort);
     }
-    const reports = new Map(norm.nodes.map((n) => [n.id, n.forEach != null ? [] : null]));
     const upstreamSection = (node) => {
       if (node.needs.length === 0) return '';
-      const lines = ['Upstream reports (fetch full text with the read tool):'];
+      const refs = new Set(collectRefs(node.prompt));
+      if (node.forEach != null) refs.add(node.forEach);
+      const lines = ['Upstream results:'];
+      const blocks = [];
       for (const need of node.needs) {
-        const reportPath = reports.get(need);
         const r = results.get(need);
         if (!r) continue;
-        if (Array.isArray(reportPath)) {
-          const paths = reportPath.filter((p) => typeof p === 'string' && p);
-          if (paths.length === 0) continue;
-          lines.push(
-            `- node '${need}' (node:${need}) ${r.status} — reports: ${paths.join(', ')} — preview: ${previewOf(r.text)}`,
-          );
-          continue;
-        }
-        if (typeof reportPath !== 'string' || !reportPath) continue;
-        lines.push(
-          `- node '${need}' (node:${need}) ${r.status} — report: ${reportPath} — preview: ${previewOf(r.text)}`,
-        );
+        lines.push(`- '${need}' ${r.status}${r.error ? ` — ${r.error}` : ''}`);
+        if (!refs.has(need)) blocks.push(`'${need}' (${r.status}):\n${renderResultText(r)}`);
       }
       if (lines.length === 1) return '';
-      lines.push('Previews truncate: read the report file before relying on it.');
-      return lines.join('\n');
+      return [lines.join('\n'), ...blocks].join('\n\n');
     };
     const dependents = new Map();
     for (const n of norm.nodes) {
@@ -685,12 +614,17 @@ export function createSubagentManager({
               .filter(Boolean)
               .join('\n\n'),
             error: failedRuns.map((r) => `${r.label}: ${r.error}`).join('; '),
+            items:
+              node?.forEach != null
+                ? list.map((r, i) => ({
+                    index: i + 1,
+                    status: r.status,
+                    text: r.result ?? '',
+                    error: r.error ?? '',
+                  }))
+                : null,
           });
         }
-        reports.set(
-          nodeId,
-          node?.forEach != null ? list.map((r) => r.reportPath ?? null) : (list[0]?.reportPath ?? null),
-        );
         const r = results.get(nodeId);
         if (r && r.status === 'failed' && node.onFailure !== 'continue' && countedFailure === null) {
           countedFailure = `${nodeId}: ${r.error ?? r.status}`;
@@ -733,7 +667,7 @@ export function createSubagentManager({
         const thinking = resolved.thinking;
         const instanceJobs = [];
         const launch = async (suffix, item) => {
-          const prompt = applyItem(interpolatePrompt(node.prompt, results, reports), item ?? '');
+          const prompt = applyItem(interpolatePrompt(node.prompt, results), item ?? '');
           const manifest = upstreamSection(node);
           const run = {
             id: `work.${nodeId}.${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`,
@@ -751,7 +685,6 @@ export function createSubagentManager({
             cwd: node.cwd ?? null,
             mode: node.mode ?? 'read',
             branch: node.branch ?? null,
-            errorDetail: null,
             nodeId,
             item: item ?? null,
             status: 'queued',
@@ -808,6 +741,16 @@ export function createSubagentManager({
       const r = results.get(n.id);
       return `${r ? r.status : 'skipped'}\t${n.id}${r?.error ? ` (${r.error})` : ''}`;
     });
+    const resultsOut = norm.nodes.map((n) => {
+      const r = results.get(n.id);
+      return {
+        id: n.id,
+        status: r ? r.status : 'skipped',
+        error: r?.error ?? '',
+        text: r?.text ?? '',
+        items: r?.items ?? null,
+      };
+    });
     return {
       name: norm.name,
       ok: !countedFailure && !signal?.aborted && output?.status === 'completed',
@@ -817,8 +760,8 @@ export function createSubagentManager({
           (output?.status !== 'completed' ? `output node '${norm.output}' did not complete` : '')),
       output: output?.text ?? '',
       nodes: nodeLines,
-      outputFiles: (instances.get(norm.output) ?? []).map((r) => resultPathFor(r)),
-      reports: Object.fromEntries(reports),
+      results: resultsOut,
+      outputResult: resultsOut.find((r) => r.id === norm.output) ?? null,
     };
   }
 
@@ -1137,14 +1080,15 @@ export function createSubagentManager({
         'Workflow children cannot spawn children, have no forum-write (findings stay in their final message), and never commit, push, branch, or create worktrees.',
         'Governor: shared concurrency caps (FIFO admission, perCallerMax fairness while another caller is active); writePerCwd is pinned to 1 (same-cwd writes serialize; extras queue).',
         'Write nodes must each get their own task-worktree cwd (manuals load from cwd upward); the main agent (or a companion holding workflow) owns version control and merges.',
-        "Each child's final message is saved as report.txt next to its transcript under the sessions root -",
-        'the result returns the absolute report paths (reports map: single path, or item-order array for forEach) for further handling; read them with the read tool.',
+        "Every node's final message comes back inline and in full in the result - the output node first, then every other node headed by node id and status,",
+        'forEach items stacked #1…#n, failed and skipped nodes carrying their error inline; nothing is capped and no report file is written -',
+        "a child's transcript under the sessions root is its only artifact (read by subagents ls|gc).",
         'This call is synchronous and blocking: you cannot think, act, or reply while nodes run.',
       ].join(' '),
       promptSnippet:
         'workflow: run a JSON-defined DAG of sub-agents (dependency-ordered nodes, result references, forEach fan-out)',
       promptGuidelines: [
-        'For multi-step plans with dependencies, prefer this tool - it is deterministic and each node result is saved for review.',
+        'For multi-step plans with dependencies, prefer this tool - it is deterministic and every node result comes back inline and in full.',
         'The workflow call runs to natural completion: a failed node skips its transitive dependents while unrelated',
         'nodes continue (spec.failure "abort-all" aborts the whole run instead) - never plan to keep working while it runs.',
         'Choose node mode yourself: default is "read" (read/grep/find/ls + forum-read + docker-gated sandbox); set mode "write" (adds edit/write/bash) when a node must edit files or run commands, giving each write node its own task-worktree cwd and merging task branches yourself afterwards.',
@@ -1170,27 +1114,17 @@ export function createSubagentManager({
         const head = r.ok
           ? `workflow '${r.name}' completed`
           : `workflow '${r.name}' did not complete: ${r.error}`;
-        const outputFiles = (r.outputFiles ?? []).filter((f) => existsSync(f));
-        const renderSlot = (reportPath) => {
-          if (Array.isArray(reportPath)) {
-            const paths = reportPath.filter((p) => typeof p === 'string' && p);
-            return paths.length > 0 ? paths.join(', ') : '-';
-          }
-          return reportPath ? String(reportPath) : '-';
-        };
-        const body = [];
-        body.push(`nodes:`, ...r.nodes.map((l) => `  ${l}`));
-        body.push('reports:');
-        for (const [nodeId, reportPath] of Object.entries(r.reports ?? {})) {
-          body.push(`  ${nodeId}: ${renderSlot(reportPath)}`.trimEnd());
+        const body = ['nodes:', ...r.nodes.map((l) => `  ${l}`)];
+        body.push('', `output (${r.name}/${r.ok ? 'ok' : 'incomplete'}):`, renderResultText(r.outputResult));
+        for (const res of r.results) {
+          if (res === r.outputResult) continue;
+          body.push(
+            '',
+            `${res.id} (${res.status})${res.error ? `: ${res.error}` : ''}`,
+            renderResultText(res),
+          );
         }
-        body.push(
-          '',
-          `output (${r.name}/${r.ok ? 'ok' : 'incomplete'}):`,
-          truncate(r.output, TOOL_RESULT_CAP, outputFiles[0] ?? ''),
-        );
-        if (outputFiles.length > 0) body.push('', `full results on disk: ${outputFiles.join(' ')}`);
-        const text = `${head}\n${body.join('\n')}`;
+        const text = [head, ...body].join('\n').trimEnd();
         if (!r.ok) throw new Error(text);
         return { content: [{ type: 'text', text }] };
       },
@@ -1468,62 +1402,115 @@ export function createSubagentManager({
     ];
   }
 
-  function childRow(parentId, id, meta, bytes) {
+  function childRow(parentId, id, fields, bytes) {
     return {
       parent: parentId,
       id,
       kind: 'subagent',
-      label: meta.label ?? id,
-      status: runs.get(id)?.status ?? meta.status ?? 'unknown',
-      role: meta.role ?? null,
-      model: meta.model ?? null,
-      thinking: meta.thinking ?? null,
-      prompt: String(meta.prompt ?? '').slice(0, 120),
-      error: meta.error ?? '',
-      resultPreview: String(meta.result ?? '').slice(0, RESULT_PREVIEW_CHARS),
-      startedAt: meta.startedAt ?? null,
-      finishedAt: meta.finishedAt ?? null,
+      label: fields.label ?? id,
+      status: fields.status ?? 'unknown',
+      role: fields.role ?? null,
+      model: fields.model ?? null,
+      thinking: fields.thinking ?? null,
+      prompt: String(fields.prompt ?? '').slice(0, 120),
+      error: fields.error ?? '',
+      resultPreview: String(fields.resultPreview ?? '').slice(0, RESULT_PREVIEW_CHARS),
+      startedAt: fields.startedAt ?? null,
+      finishedAt: fields.finishedAt ?? null,
       bytes,
+    };
+  }
+
+  function timestampMs(value) {
+    const n = Date.parse(value);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function transcriptRowFields(file) {
+    let raw = '';
+    try {
+      raw = readFileSync(file, 'utf8');
+    } catch {
+      return {};
+    }
+    let header = null;
+    let book = null;
+    let interruptedEntry = null;
+    let modelChange = null;
+    let thinkingChange = null;
+    let firstUser = null;
+    let lastAssistant = null;
+    let lastEntry = null;
+    for (const e of sdk.parseSessionEntries(raw)) {
+      if (!e || typeof e !== 'object') continue;
+      lastEntry = e;
+      if (e.type === 'session') header = e;
+      else if (e.type === 'custom' && e.customType === 'subagent-run') book = e;
+      else if (e.type === 'custom' && e.customType === 'interrupted') interruptedEntry = e;
+      else if (e.type === 'model_change') modelChange = e;
+      else if (e.type === 'thinking_level_change') thinkingChange = e;
+      else if (e.type === 'message' && e.message?.role === 'user') firstUser = firstUser ?? e.message;
+      else if (e.type === 'message' && e.message?.role === 'assistant') lastAssistant = e.message;
+    }
+    const stopReason = lastAssistant?.stopReason;
+    let status;
+    let error;
+    if (interruptedEntry) {
+      status = 'interrupted';
+      error = interruptedEntry?.data?.error ?? 'interrupted before completion';
+    } else if (stopReason === 'stop' || stopReason === 'length') {
+      status = 'completed';
+      error = '';
+    } else if (stopReason === 'error' || stopReason === 'aborted') {
+      status = 'failed';
+      error = lastAssistant?.errorMessage || stopReason;
+    } else {
+      status = 'interrupted';
+      error = interruptedEntry?.data?.error ?? 'interrupted before completion';
+    }
+    return {
+      label: book?.data?.label ?? null,
+      role: book?.data?.role ?? null,
+      model: modelChange
+        ? `${modelChange.provider}/${modelChange.modelId}`
+        : (book?.data?.modelApplied ?? null),
+      thinking: thinkingChange ? thinkingChange.thinkingLevel : (book?.data?.thinkingApplied ?? null),
+      prompt: textOf(firstUser?.content ?? []),
+      resultPreview: textOf(lastAssistant?.content ?? []),
+      status,
+      error,
+      startedAt: timestampMs(header?.timestamp),
+      finishedAt: timestampMs(lastEntry?.timestamp),
     };
   }
 
   function readChildRow(parentId, childId) {
     const root = path.join(sessionsRoot, SUBAGENTS_DIRNAME, parentId);
-    const dir = path.join(root, childId);
-    let meta = null;
-    if (existsSync(dir) && statSync(dir).isDirectory()) {
-      try {
-        meta = JSON.parse(readFileSync(path.join(dir, 'result.json'), 'utf8'));
-      } catch {
-        meta = null;
-      }
-      if (!meta) {
-        if (!existsSync(path.join(dir, 'transcript.jsonl'))) return null;
-        meta = { id: childId, parent: parentId, status: 'running', label: childId, prompt: '' };
-      }
-      let bytes = 0;
-      try {
-        for (const f of readdirSync(dir)) bytes += statSync(path.join(dir, f)).size;
-      } catch {}
-      return childRow(parentId, childId, meta, bytes);
-    }
-    try {
-      meta = JSON.parse(readFileSync(path.join(root, `${childId}.result.json`), 'utf8'));
-    } catch {
-      meta = null;
-    }
-    if (!meta) {
-      if (!existsSync(path.join(root, `${childId}.jsonl`))) return null;
-      meta = { id: childId, parent: parentId, status: 'running', label: childId, prompt: '' };
-    }
+    const flatFile = path.join(root, `${childId}.jsonl`);
+    const legacyDir = path.join(root, childId);
+    let file = null;
     let bytes = 0;
-    for (const suffix of ['.jsonl', '.result.json', '.report.txt']) {
+    if (existsSync(flatFile)) {
+      file = flatFile;
       try {
-        const f = path.join(root, `${childId}${suffix}`);
-        if (existsSync(f)) bytes += statSync(f).size;
+        bytes += statSync(flatFile).size;
       } catch {}
+      for (const suffix of ['.result.json', '.report.txt']) {
+        try {
+          const f = path.join(root, `${childId}${suffix}`);
+          if (existsSync(f)) bytes += statSync(f).size;
+        } catch {}
+      }
+    } else if (existsSync(legacyDir) && statSync(legacyDir).isDirectory()) {
+      file = path.join(legacyDir, 'transcript.jsonl');
+      if (!existsSync(file)) return null;
+      try {
+        for (const f of readdirSync(legacyDir)) bytes += statSync(path.join(legacyDir, f)).size;
+      } catch {}
+    } else {
+      return null;
     }
-    return childRow(parentId, childId, meta, bytes);
+    return childRow(parentId, childId, transcriptRowFields(file), bytes);
   }
 
   function walkParent(parentId) {
@@ -1544,9 +1531,8 @@ export function createSubagentManager({
         if (e.name.startsWith('comp.') && e.name.endsWith('.jsonl')) {
           const name = e.name.slice(5, -6);
           if (name) comps.push(name);
-        } else if (e.name.startsWith('work.')) {
-          if (e.name.endsWith('.jsonl')) work.add(e.name.slice(0, -6));
-          else if (e.name.endsWith('.result.json')) work.add(e.name.slice(0, -12));
+        } else if (e.name.startsWith('work.') && e.name.endsWith('.jsonl')) {
+          work.add(e.name.slice(0, -6));
         }
       }
     }
@@ -1693,7 +1679,6 @@ export function createSubagentManager({
         if (runs.has(row.id)) continue;
         if (t.comp && liveCompanion(p, t.comp)) continue;
         if (isLive(row.id, row)) continue;
-        if (row.status === 'running') continue;
         if (cutoff !== null) {
           const ts = row.finishedAt ?? row.startedAt ?? 0;
           if (!ts || ts > cutoff) continue;
@@ -1764,25 +1749,6 @@ export function createSubagentManager({
     return n;
   }
 
-  function flipRunningResult(resultPath) {
-    try {
-      const meta = JSON.parse(readFileSync(resultPath, 'utf8'));
-      if (meta.status !== 'running') return 0;
-      meta.status = 'interrupted';
-      meta.error = 'backend restarted while the sub-agent was running';
-      meta.updatedAt = nowLabel();
-      writeFileSync(resultPath, `${JSON.stringify(meta, null, 2)}\n`);
-      return 1;
-    } catch {
-      return 0;
-    }
-  }
-
-  function writeInterruptedResult(resultPath, meta) {
-    writeFileSync(resultPath, `${JSON.stringify(meta, null, 2)}\n`);
-    return 1;
-  }
-
   function sweepInterrupted() {
     const root = path.join(sessionsRoot, SUBAGENTS_DIRNAME);
     if (!existsSync(root)) return 0;
@@ -1791,48 +1757,32 @@ export function createSubagentManager({
       if (!p.isDirectory()) continue;
       const pdir = path.join(root, p.name);
       for (const e of readdirSync(pdir, { withFileTypes: true })) {
+        let file = null;
+        let stem = null;
         if (e.isDirectory()) {
-          const dir = path.join(pdir, e.name);
-          const resultPath = path.join(dir, 'result.json');
-          if (existsSync(resultPath)) {
-            n += flipRunningResult(resultPath);
-            continue;
+          const candidate = path.join(pdir, e.name, 'transcript.jsonl');
+          if (existsSync(candidate)) {
+            file = candidate;
+            stem = e.name;
           }
-          const transcriptPath = path.join(dir, 'transcript.jsonl');
-          if (!existsSync(transcriptPath)) continue;
-          const ts = statSync(transcriptPath).mtimeMs;
-          n += writeInterruptedResult(resultPath, {
-            id: e.name,
-            parent: p.name,
-            status: 'interrupted',
+        } else if (e.isFile() && e.name.startsWith('work.') && e.name.endsWith('.jsonl')) {
+          file = path.join(pdir, e.name);
+          stem = e.name.slice(0, -'.jsonl'.length);
+        }
+        if (!file || !stem) continue;
+        try {
+          if (runs.has(stem)) continue;
+          const row = readChildRow(p.name, stem);
+          if (row?.status !== 'interrupted') continue;
+          const entries = sdk.parseSessionEntries(readFileSync(file, 'utf8'));
+          if (entries.some((x) => x?.type === 'custom' && x?.customType === 'interrupted')) continue;
+          sdk.SessionManager.open(file).appendCustomEntry('interrupted', {
             error: 'backend restarted while the sub-agent was running',
-            startedAt: ts,
-            finishedAt: ts,
-            transcript: transcriptPath,
           });
-          continue;
+          n += 1;
+        } catch (err) {
+          console.error('[subagents] sweep failed:', file, err?.message ?? err);
         }
-        if (!e.isFile()) continue;
-        if (e.name.startsWith('work.') && e.name.endsWith('.result.json')) {
-          n += flipRunningResult(path.join(pdir, e.name));
-          continue;
-        }
-        if (!e.name.startsWith('work.') || !e.name.endsWith('.jsonl')) continue;
-        const stem = e.name.slice(0, -'.jsonl'.length);
-        if (runs.has(stem)) continue;
-        const resultPath = path.join(pdir, `${stem}.result.json`);
-        if (existsSync(resultPath)) continue;
-        const transcriptPath = path.join(pdir, e.name);
-        const ts = statSync(transcriptPath).mtimeMs;
-        n += writeInterruptedResult(resultPath, {
-          id: stem,
-          parent: p.name,
-          status: 'interrupted',
-          error: 'backend restarted while the sub-agent was running',
-          startedAt: ts,
-          finishedAt: ts,
-          transcript: transcriptPath,
-        });
       }
     }
     return n;

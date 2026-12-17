@@ -17,6 +17,7 @@ const GATE_MARKER = 'comp.gatewindow.jsonl';
 process.env.PI_SDK_DIR = WRAPPER_SDK;
 process.env.STUB_STATE_DIR = STUB_STATE_DIR;
 process.env.PI_NEST_IDLE_EVICT_MS = '1';
+process.env.PI_NEST_STALE_RUN_MS = '50';
 Object.assign(process.env, xdgIsolationEnv(TMP));
 
 const STUB_INDEX_URL = pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href;
@@ -849,9 +850,17 @@ async function main() {
     sessionManager: { getCwd: () => TMP },
   };
   let pendingFile = null;
+  let staleFile = null;
   const regManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
-    getSession: (id) => (id === regLiveFile ? regLiveParent : id === pendingFile ? pendingParent : null),
+    getSession: (id) =>
+      id === regLiveFile
+        ? regLiveParent
+        : id === pendingFile
+          ? pendingParent
+          : id === staleFile
+            ? regLiveParent
+            : null,
     limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     resolveTierConfig: tierFixture,
   });
@@ -913,6 +922,78 @@ async function main() {
     regBeaconRecords().length === 2 && textOf(beaconAgain) === 'beacon done two',
     JSON.stringify([regBeaconRecords().length, textOf(beaconAgain).slice(0, 40)]),
   );
+
+  staleFile = path.join(SESSIONS_ROOT, '--tmp--', 'stale-watchdog.jsonl');
+  const staleSession = {
+    ...fakeRegistrySession(),
+    abortCalls: 0,
+    resolvePrompt: null,
+    prompt() {
+      return new Promise((resolve) => {
+        this.resolvePrompt = resolve;
+      });
+    },
+    abort() {
+      this.abortCalls += 1;
+      this.resolvePrompt?.();
+    },
+  };
+  registry.attach(staleFile, staleSession);
+  const staleEvents = [];
+  registry.on('event', (ev) => {
+    if (ev.type === 'session_status' && ev.file === staleFile) staleEvents.push(JSON.parse(ev.json));
+  });
+  const stalePrompt = registry.prompt(staleFile, 'hold the line while the companion works');
+  stalePrompt.catch(() => {});
+  await delay(5);
+  staleSession.emit({ type: 'agent_start' });
+  await delay(5);
+  const staleAsk = regManager.toolsFor(staleFile).find((t) => t.name === 'ask');
+  appendChildRule({ match: 'watchdog probe', behavior: 'hang' });
+  const staleAskRun = staleAsk.execute('rg5', {
+    companion: 'watchdog',
+    message: 'watchdog probe',
+    role: 'librarian',
+  });
+  staleAskRun.catch(() => {});
+  await delay(200);
+  const beforeScan = Date.now();
+  registry.scanStaleRuns();
+  await delay(5);
+  report(
+    'a parent whose only activity is an in-flight companion is not force-settled by the stale-run watchdog, and the skipped scan counts as activity',
+    registry.state(staleFile).status === 'running' &&
+      staleSession.abortCalls === 0 &&
+      registry.state(staleFile).lastEventAtMs >= beforeScan &&
+      !staleEvents.some((e) => e.status === 'idle' && e.stale === true),
+    JSON.stringify({
+      state: registry.state(staleFile),
+      abortCalls: staleSession.abortCalls,
+      events: staleEvents,
+    }),
+  );
+  const liveRuns = () => typeof regManager.hasLiveRuns === 'function' && regManager.hasLiveRuns(staleFile);
+  report('the manager reports a live run under the waiting parent', liveRuns() === true, String(liveRuns()));
+  fs.writeFileSync(path.join(STUB_STATE_DIR, 'release'), '');
+  await staleAskRun.catch(() => {});
+  fs.rmSync(path.join(STUB_STATE_DIR, 'release'), { force: true });
+  await delay(120);
+  registry.scanStaleRuns();
+  await delay(5);
+  report(
+    'with no live run left, the same watchdog force-settles the hung parent',
+    registry.state(staleFile).status === 'idle' &&
+      staleSession.abortCalls === 1 &&
+      staleEvents.some((e) => e.status === 'idle' && e.stale === true) &&
+      liveRuns() === false,
+    JSON.stringify({
+      state: registry.state(staleFile),
+      abortCalls: staleSession.abortCalls,
+      events: staleEvents,
+    }),
+  );
+  await stalePrompt.catch(() => {});
+  await registry.close(staleFile).catch(() => {});
 
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log(failed ? 'check:companions FAILED' : 'check:companions OK');

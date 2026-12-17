@@ -1737,6 +1737,16 @@ export function createSubagentManager({
     return Number.isFinite(ts) ? ts : null;
   }
 
+  function hasLiveRuns(parentAgentId) {
+    const ids = byParent.get(parentAgentId);
+    if (!ids) return false;
+    for (const id of ids) {
+      const status = runs.get(id)?.status;
+      if (status === 'running' || status === 'queued') return true;
+    }
+    return false;
+  }
+
   function abortForParent(parentAgentId) {
     const ids = byParent.get(parentAgentId);
     if (!ids || ids.size === 0) return 0;
@@ -1832,5 +1842,15 @@ export function createSubagentManager({
     governor.setLimits(next ?? {});
   }
 
-  return { toolsFor, runWorkflow, list, gc, abortForParent, sweepInterrupted, setLimits, releaseCompanions };
+  return {
+    toolsFor,
+    runWorkflow,
+    list,
+    gc,
+    hasLiveRuns,
+    abortForParent,
+    sweepInterrupted,
+    setLimits,
+    releaseCompanions,
+  };
 }

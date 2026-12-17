@@ -3137,13 +3137,6 @@ async function managerTests() {
     .list({ session: flatParentFile })
     .find((r) => r.status === 'running' && r.id.startsWith('work.'));
   const liveStemFile = liveStem ? path.join(flatDir, `${liveStem.id}.jsonl`) : '';
-  report(
-    'the sweep never touches a live stem',
-    Boolean(liveStem) &&
-      fs.existsSync(liveStemFile) &&
-      !transcriptEntries(liveStemFile).some((e) => e?.customType === 'interrupted'),
-    liveStem?.id ?? 'none',
-  );
   const swept = flatManager.sweepInterrupted();
   report(
     'sweepInterrupted appends the restart entry to the dangling transcripts (flat and legacy dir)',
@@ -3154,6 +3147,16 @@ async function managerTests() {
     'a second sweep counts nothing (idempotent)',
     flatManager.sweepInterrupted() === 0,
     String(flatManager.sweepInterrupted()),
+  );
+  report(
+    'the sweep never touches a live stem (still running, no interrupted entry after two sweeps)',
+    Boolean(liveStem) &&
+      flatManager
+        .list({ session: flatParentFile })
+        .some((r) => r.id === liveStem.id && r.status === 'running') &&
+      fs.existsSync(liveStemFile) &&
+      !transcriptEntries(liveStemFile).some((e) => e?.customType === 'interrupted'),
+    liveStem?.id ?? 'none',
   );
   const sweptIds = ['work.b.sweep', 'work.c.orphan', 'legacy-orphan'];
   report(

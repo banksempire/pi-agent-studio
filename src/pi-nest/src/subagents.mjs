@@ -1539,7 +1539,7 @@ export function createSubagentManager({
           continue;
         }
         try {
-          readdirSync(path.join(root, e.name), { withFileTypes: true });
+          readdirSync(path.join(root, e.name));
         } catch (err) {
           unreadable.push({ id: e.name, error: `unreadable directory: ${err?.message ?? err}` });
           continue;
@@ -1684,13 +1684,23 @@ export function createSubagentManager({
   function orphanDebrisFiles(pdir, target) {
     if (target.kind === 'orphanDir') {
       const dir = path.join(pdir, target.id);
-      try {
-        return readdirSync(dir, { withFileTypes: true })
-          .filter((f) => f.isFile() || f.isSymbolicLink())
-          .map((f) => path.join(dir, f.name));
-      } catch {
-        return [];
-      }
+      const out = [];
+      const walk = (d) => {
+        let entries;
+        try {
+          entries = readdirSync(d, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const e of entries) {
+          const p = path.join(d, e.name);
+          if (e.isSymbolicLink()) out.push(p);
+          else if (e.isDirectory()) walk(p);
+          else if (e.isFile()) out.push(p);
+        }
+      };
+      walk(dir);
+      return out;
     }
     return ['.result.json', '.report.txt'].map((suffix) => path.join(pdir, `${target.id}${suffix}`));
   }
@@ -1703,7 +1713,7 @@ export function createSubagentManager({
     const debris = orphanDebrisFiles(pdir, target);
     for (const f of debris) {
       try {
-        const st = existsSync(f) ? statSync(f) : lstatSync(f);
+        const st = lstatSync(f);
         if (!st) continue;
         bytes += st.size;
         mtime = Math.max(mtime, st.mtimeMs);
@@ -1712,7 +1722,6 @@ export function createSubagentManager({
     if (debris.length === 0 && target.kind === 'orphanDir') {
       try {
         const st = statSync(path.join(pdir, target.id));
-        bytes = st.size;
         mtime = st.mtimeMs;
       } catch {}
     }
@@ -1726,12 +1735,28 @@ export function createSubagentManager({
 
   function gc({ session = null, before = null, all = false, dryRun = false, isLive = () => false } = {}) {
     if (!session && !before && !all) {
-      return { ok: false, error: 'choose a target: --session <id>, --before <duration|ts>, or --all' };
+      return {
+        ok: false,
+        error: 'choose a target: --session <id>, --before <duration|ts>, or --all',
+        dryRun,
+        removed: [],
+        failed: [],
+        bytes: 0,
+      };
     }
     const root = path.join(sessionsRoot, SUBAGENTS_DIRNAME);
     if (!existsSync(root)) return { ok: true, dryRun, removed: [], failed: [], bytes: 0 };
     const cutoff = parseBefore(before);
-    if (before && cutoff === null) return { ok: false, error: `cannot parse --before '${before}'` };
+    if (before && cutoff === null) {
+      return {
+        ok: false,
+        error: `cannot parse --before '${before}'`,
+        dryRun,
+        removed: [],
+        failed: [],
+        bytes: 0,
+      };
+    }
     const parents = session
       ? [parentSessionId(session)]
       : readdirSync(root, { withFileTypes: true })

@@ -1899,7 +1899,33 @@ async function managerTests() {
   report('journal-free list after gc', manager.list({}).length === 0);
 
   const noTarget = manager.gc({});
-  report('gc without target refused', !noTarget.ok);
+  const gcKeysOf = (r) => JSON.stringify(Object.keys(r).sort());
+  const gcFailureKeys = JSON.stringify(['bytes', 'dryRun', 'error', 'failed', 'ok', 'removed']);
+  report(
+    'gc without target refused with the full failure shape',
+    noTarget.ok === false &&
+      typeof noTarget.error === 'string' &&
+      noTarget.error.length > 0 &&
+      gcKeysOf(noTarget) === gcFailureKeys &&
+      noTarget.dryRun === false &&
+      noTarget.removed.length === 0 &&
+      noTarget.failed.length === 0 &&
+      noTarget.bytes === 0,
+    JSON.stringify(noTarget),
+  );
+  const badBefore = manager.gc({ before: 'yesterdayish' });
+  report(
+    'gc with an unparseable --before refused with the full failure shape',
+    badBefore.ok === false &&
+      typeof badBefore.error === 'string' &&
+      badBefore.error.includes('cannot parse --before') &&
+      gcKeysOf(badBefore) === gcFailureKeys &&
+      badBefore.dryRun === false &&
+      badBefore.removed.length === 0 &&
+      badBefore.failed.length === 0 &&
+      badBefore.bytes === 0,
+    JSON.stringify(badBefore),
+  );
 
   console.log('optimization hardening');
   const parent2Id = parentId.replace('parent-1', 'parent-2');
@@ -3251,13 +3277,13 @@ async function managerTests() {
   const dryEmpty = flatManager.gc({ session: flatParentFile, dryRun: true });
   const emptyRow = dryEmpty.removed.find((r) => r.id === 'empty-legacy');
   report(
-    'gc dry-run counts an empty legacy directory as unknown with bytes from the directory stat',
+    'gc dry-run counts an empty legacy directory as unknown with exactly 0 bytes',
     dryEmpty.ok &&
       dryEmpty.removed.length === 1 &&
       emptyRow?.label === 'empty-legacy' &&
       emptyRow?.status === 'unknown' &&
-      emptyRow?.bytes > 0 &&
-      dryEmpty.bytes === emptyRow?.bytes,
+      emptyRow?.bytes === 0 &&
+      dryEmpty.bytes === 0,
     JSON.stringify([dryEmpty.removed, dryEmpty.bytes]),
   );
   const beforeEmpty1s = flatManager.gc({ session: flatParentFile, before: '1s', dryRun: true });
@@ -3282,6 +3308,9 @@ async function managerTests() {
   );
   const nestedLegacyDir = path.join(flatDir, 'nested-legacy');
   fs.mkdirSync(path.join(nestedLegacyDir, 'inner'), { recursive: true });
+  const nestedBin = path.join(nestedLegacyDir, 'inner', 'big.bin');
+  fs.writeFileSync(nestedBin, 'x'.repeat(4567));
+  const nestedBytes = fs.statSync(nestedBin).size;
   const nestedRows = flatManager.list({ session: flatParentFile });
   report(
     'a legacy directory holding only a sub-directory lists no row',
@@ -3290,27 +3319,27 @@ async function managerTests() {
   );
   const beforeNested = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
   report(
-    'gc --before 1h skips a fresh sub-directory-only legacy directory (its own mtime is the cutoff)',
+    'gc --before 1h skips a nested-only legacy directory with a fresh nested file (the nested file mtime is the cutoff)',
     beforeNested.ok && beforeNested.removed.length === 0,
     JSON.stringify(beforeNested.removed.map((r) => r.id)),
   );
   const dryNested = flatManager.gc({ session: flatParentFile, dryRun: true });
   const nestedRow = dryNested.removed.find((r) => r.id === 'nested-legacy');
   report(
-    'gc dry-run counts a sub-directory-only legacy directory as unknown with bytes from the directory stat',
+    'gc dry-run counts a nested-only legacy directory as unknown with exactly the nested file bytes',
     dryNested.ok &&
       dryNested.removed.length === 1 &&
       nestedRow?.label === 'nested-legacy' &&
       nestedRow?.status === 'unknown' &&
-      nestedRow?.bytes > 0 &&
-      dryNested.bytes === nestedRow?.bytes,
-    JSON.stringify([dryNested.removed, dryNested.bytes]),
+      nestedRow?.bytes === nestedBytes &&
+      dryNested.bytes === nestedBytes,
+    JSON.stringify([dryNested.removed, dryNested.bytes, nestedBytes]),
   );
   const nestedAt = new Date(Date.now() - 2 * 3_600_000);
-  fs.utimesSync(nestedLegacyDir, nestedAt, nestedAt);
+  fs.utimesSync(nestedBin, nestedAt, nestedAt);
   const beforeNestedOld = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
   report(
-    'gc --before 1h lists the sub-directory-only legacy directory once its own mtime is two hours old',
+    'gc --before 1h lists the nested-only legacy directory once its nested file mtime is two hours old',
     beforeNestedOld.ok && beforeNestedOld.removed.map((r) => r.id).join(',') === 'nested-legacy',
     JSON.stringify(beforeNestedOld.removed.map((r) => r.id)),
   );
@@ -3514,6 +3543,8 @@ async function managerTests() {
       },
     })}\n`,
   );
+  const emptyTranscriptFile = path.join(flatDir, 'work.empty.jsonl');
+  fs.writeFileSync(emptyTranscriptFile, '');
   const nohdrBytes = fs.readFileSync(nohdrFile);
   const nohdrNames = fs.readdirSync(flatDir).sort();
   const swept = flatManager.sweepInterrupted();
@@ -3534,6 +3565,13 @@ async function managerTests() {
       fs.readFileSync(nohdrFile).equals(nohdrBytes) &&
       JSON.stringify(fs.readdirSync(flatDir).sort()) === JSON.stringify(nohdrNames),
     JSON.stringify([swept, fs.readdirSync(flatDir).sort().join(',')]),
+  );
+  report(
+    'the sweep leaves a 0-byte transcript untouched (0 bytes, same file names, no count)',
+    swept === 3 &&
+      fs.statSync(emptyTranscriptFile).size === 0 &&
+      JSON.stringify(fs.readdirSync(flatDir).sort()) === JSON.stringify(nohdrNames),
+    JSON.stringify([swept, fs.statSync(emptyTranscriptFile).size, fs.readdirSync(flatDir).sort().join(',')]),
   );
   report(
     'a second sweep counts nothing (idempotent)',

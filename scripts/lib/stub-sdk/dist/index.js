@@ -62,8 +62,76 @@ export function getAgentDir() {
   return stateDir;
 }
 
-export function loadSkills() {
-  return { skills: [] };
+function parseSkillFrontmatter(content) {
+  const lines = String(content).split('\n');
+  if (lines[0]?.trim() !== '---') return {};
+  const end = lines.findIndex((line, i) => i > 0 && line.trim() === '---');
+  if (end < 0) return {};
+  const fm = {};
+  for (const line of lines.slice(1, end)) {
+    const kv = line.match(/^(name|description):\s*(.*)$/);
+    if (!kv) continue;
+    let value = kv[2].trim();
+    const quoted = value.match(/^"(.*)"$/) ?? value.match(/^'(.*)'$/);
+    if (quoted) value = quoted[1];
+    fm[kv[1]] = value;
+  }
+  return fm;
+}
+
+function skillFromDir(dir) {
+  const skillFile = path.join(dir, 'SKILL.md');
+  let content = null;
+  try {
+    content = fs.readFileSync(skillFile, 'utf8');
+  } catch {
+    return null;
+  }
+  const fm = parseSkillFrontmatter(content);
+  const description = typeof fm.description === 'string' ? fm.description.trim() : '';
+  if (!description) return null;
+  const name = typeof fm.name === 'string' && fm.name.trim() ? fm.name.trim() : path.basename(dir);
+  return { name, description, filePath: skillFile, baseDir: dir };
+}
+
+export function loadSkills({ cwd, agentDir, skillPaths = [], includeDefaults = false } = {}) {
+  const base = cwd ?? process.cwd();
+  const dirs = [];
+  if (includeDefaults) {
+    if (agentDir) dirs.push(path.join(agentDir, 'skills'));
+    dirs.push(path.resolve(base, '.pi', 'skills'));
+  }
+  for (const raw of Array.isArray(skillPaths) ? skillPaths : []) {
+    const resolved = path.resolve(base, String(raw));
+    if (fs.existsSync(resolved)) dirs.push(resolved);
+  }
+  const skills = [];
+  const seen = new Set();
+  for (const dir of dirs) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    if (fs.existsSync(path.join(dir, 'SKILL.md'))) {
+      const skill = skillFromDir(dir);
+      if (skill && !seen.has(skill.name)) {
+        seen.add(skill.name);
+        skills.push(skill);
+      }
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name === 'node_modules' || !entry.isDirectory()) continue;
+      const skill = skillFromDir(path.join(dir, entry.name));
+      if (skill && !seen.has(skill.name)) {
+        seen.add(skill.name);
+        skills.push(skill);
+      }
+    }
+  }
+  return { skills, diagnostics: [] };
 }
 
 export function parseSessionEntries(raw) {

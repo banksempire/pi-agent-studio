@@ -1,11 +1,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { leakRefs, crossSkillRoleRefs } = require('./lib/skill-guard.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const PRODUCT_SKILLS = path.join(PRODUCT_ROOT, 'skills');
 
 const SKILLS = ['pdca', 'debug', 'pi-studio-services', 'forum'];
-const GENERIC_NON_PRODUCT_PAIR_SKILLS = new Set(['pdca', 'debug', 'forum']);
+const ROLE_SKILLS = ['pdca', 'debug'];
 
 function makeReporter() {
   let failed = false;
@@ -44,30 +46,13 @@ function ancestorProjectSkillDirs(startDir) {
   return dirs;
 }
 
-function leakRefs(name, content) {
-  const hits = [];
-  if (content.includes('/workspace/')) hits.push('/workspace/ path');
-  if (content.includes('/home/')) hits.push('/home/ path');
-  if (/\bmbp\b/.test(content)) hits.push('machine hostname mbp');
-  if (/PI_STUDIO_FORUM_DIR|PI_STUDIO_SESSIONS|PI_STUDIO_STATE_DIR|PI_STUDIO_CONFIG_DIR/.test(content))
-    hits.push('removed path-type env var');
-  if (/1700\d|1701\d|7494|8494|8495/.test(content)) hits.push('hardcoded port');
-  if (/quant-studio|qs-server|\bQS_/.test(content)) hits.push('quant-studio reference');
-  if (/states\/forum/.test(content)) hits.push('stale states/forum path');
-  if (/(?<!git )worktree (?:add-task|rm-task|add\b|rm\b)/.test(content))
-    hits.push('removed CLI worktree command');
-  if (/biome check/.test(content)) hits.push('workspace-specific biome check');
-  if (GENERIC_NON_PRODUCT_PAIR_SKILLS.has(name) && /StudioFramework/.test(content))
-    hits.push('StudioFramework reference in generic skill');
-  return hits;
-}
-
 (async () => {
   const { report, isFailed } = makeReporter();
   const ancestorSkillDirs = ancestorProjectSkillDirs(PRODUCT_ROOT);
   console.log('pi-agent-studio product skills guard');
   console.log(
     'rules: product skills must have valid frontmatter, pass workspace/machine leak checks,',
+    'ship a valid leak-free roles.json where declared, reference only their own roles,',
     'and never be shadowed by duplicate copies under an ancestor .pi/skills directory',
   );
 
@@ -103,6 +88,68 @@ function leakRefs(name, content) {
       shadows.join(', '),
     );
   }
+
+  console.log('roles.json guards');
+  const { readRolesFile } = await import(
+    pathToFileURL(path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'roles.mjs')).href
+  );
+  const ownership = new Map();
+  const rolesText = new Map();
+  for (const name of ROLE_SKILLS) {
+    const rolesPath = path.join(PRODUCT_SKILLS, name, 'roles.json');
+    const exists = fs.existsSync(rolesPath);
+    report(`${name}: roles.json exists`, exists, rolesPath);
+    let entries = null;
+    let readError = null;
+    if (exists) {
+      try {
+        entries = readRolesFile(rolesPath);
+      } catch (e) {
+        readError = e;
+      }
+    }
+    report(
+      `${name}: roles.json valid with at least one role`,
+      Array.isArray(entries) && entries.length >= 1,
+      readError ? String(readError.message ?? readError) : `${entries?.length ?? 0} roles`,
+    );
+    const text = exists ? fs.readFileSync(rolesPath, 'utf-8') : '';
+    rolesText.set(name, text);
+    const roleRefs = leakRefs(name, text);
+    report(`${name}: roles.json free of machine/workspace leaks`, roleRefs.length === 0, roleRefs.join(', '));
+    for (const entry of entries ?? []) ownership.set(entry.name, name);
+  }
+
+  for (const name of SKILLS) {
+    const skillPath = path.join(PRODUCT_SKILLS, name, 'SKILL.md');
+    if (!fs.existsSync(skillPath)) continue;
+    const rolesJson = rolesText.get(name);
+    const text = rolesJson
+      ? `${fs.readFileSync(skillPath, 'utf-8')}\n${rolesJson}`
+      : fs.readFileSync(skillPath, 'utf-8');
+    const roleHits = crossSkillRoleRefs(text, ownership, name);
+    report(
+      `${name}: references no other skill's role (SKILL.md and roles.json)`,
+      roleHits.length === 0,
+      JSON.stringify(roleHits),
+    );
+  }
+
+  const probeOwnership = new Map([['pdca-coder', 'pdca']]);
+  const probeHits = crossSkillRoleRefs('spawn pdca-coder now', probeOwnership, 'debug');
+  report(
+    "the guard flags another skill's role name in a text",
+    probeHits.length === 1 && probeHits[0].role === 'pdca-coder' && probeHits[0].owner === 'pdca',
+    JSON.stringify(probeHits),
+  );
+  report(
+    'the guard passes a routing mention of another skill (planned work → the pdca skill)',
+    crossSkillRoleRefs('planned work → the pdca skill', probeOwnership, 'debug').length === 0,
+  );
+  report(
+    "the guard passes a skill's own role name",
+    crossSkillRoleRefs('use pdca-coder', probeOwnership, 'pdca').length === 0,
+  );
 
   process.exit(isFailed() ? 1 : 0);
 })();

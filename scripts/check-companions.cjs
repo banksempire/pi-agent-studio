@@ -207,6 +207,11 @@ async function main() {
     mid: null,
     low: { model: 'stub/stub-flash', thinking: 'low' },
   });
+  const movedTierFixture = () => ({
+    high: { model: 'stub/stub-flash', thinking: 'low' },
+    mid: null,
+    low: { model: 'stub/stub-flash', thinking: 'low' },
+  });
   const manager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
@@ -325,6 +330,13 @@ async function main() {
       JSON.stringify(entry?.data?.tools) === '["url-read"]',
     JSON.stringify(entry),
   );
+  report(
+    'the companion-role entry records the frozen tier, model and thinking',
+    entry?.data?.tier === 'high' &&
+      entry?.data?.model === 'stub/stub-pro' &&
+      entry?.data?.thinking === 'high',
+    JSON.stringify(entry?.data),
+  );
   report('one user message after the first ask', userCount(compFile) === 1, String(userCount(compFile)));
   const records = () => childSessions().filter((s) => s.file === compFile);
   report(
@@ -379,7 +391,7 @@ async function main() {
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
     limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
-    resolveTierConfig: tierFixture,
+    resolveTierConfig: movedTierFixture,
   });
   const reopenAsk = reopenManager.toolsFor(parentId).find((t) => t.name === 'ask');
   const reopened = await reopenAsk.execute('a9', { companion: 'librarian', message: 'reopen cold' });
@@ -398,6 +410,42 @@ async function main() {
     (records()[1].contract ?? '').includes('LIBRARIAN-CONTRACT-TEXT') &&
       JSON.stringify(records()[1].tools) === '["read","grep","find","ls","url-read"]',
     JSON.stringify([records()[1]?.tools, records()[1]?.contract?.slice(0, 80)]),
+  );
+  report(
+    'the reopened companion keeps its frozen creation-time model and thinking, not the moved tier',
+    records()[1].model === 'stub/stub-pro' && records()[1].thinkingLevel === 'high',
+    JSON.stringify([records()[1]?.model, records()[1]?.thinkingLevel]),
+  );
+
+  const legacyFile = compFileFor('legacy');
+  fs.writeFileSync(
+    legacyFile,
+    `${fs
+      .readFileSync(compFile, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const parsed = JSON.parse(line);
+        if (parsed?.type === 'custom' && parsed?.customType === 'companion-role') {
+          delete parsed.data.model;
+          delete parsed.data.tier;
+          delete parsed.data.thinking;
+        }
+        return JSON.stringify(parsed);
+      })
+      .join('\n')}\n`,
+  );
+  const legacyRecords = () => childSessions().filter((s) => s.file === legacyFile);
+  const legacyErr = await errorOf(askTool.execute('a9b', { companion: 'legacy', message: 'legacy probe' }));
+  report(
+    'a later ask on a legacy companion without a recorded model fails loud',
+    legacyErr === 'ask failed for legacy: companion has no recorded model',
+    legacyErr ?? 'no throw',
+  );
+  report(
+    'the legacy failure created no session for the companion',
+    legacyRecords().length === 0,
+    JSON.stringify(legacyRecords().map((r) => [r.model, r.thinkingLevel])),
   );
 
   console.log('companion holding workflow');

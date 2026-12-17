@@ -1202,7 +1202,9 @@ export function createSubagentManager({
       description: [
         'ask(companion, message, role?) talks to a persistent companion session of this main agent: the first ask creates it',
         'from a team role (prompt, tier, mode, tools) - role is required on the first ask and remembered afterwards - later asks',
-        'continue the same conversation. Synchronous, never async: the reply is returned in full. Companions persist across asks',
+        'continue the same conversation. Its model and thinking are resolved from the role tier once at creation and stay fixed',
+        "for the companion's lifetime - a tier edit never changes an existing companion; use a new companion name for a",
+        'different model. Synchronous, never async: the reply is returned in full. Companions persist across asks',
         'and never see ask themselves; Stop aborts them with everything else. In flight, a second ask to the same companion fails',
         '"ask failed for <name>: companion busy" (never a second live session on one file).',
       ].join(' '),
@@ -1288,9 +1290,16 @@ export function createSubagentManager({
           else if (t === 'sandbox' && dockerCliAvailable()) customTools.push(buildSandboxTool(cwd));
           else if (t === 'url-read') customTools.push(buildUrlReadTool({ forumStore, sessionsRoot }));
         }
-        const tiered = resolveTier(entry.tier, null, resolveTierConfig);
-        if (tiered.error) throw new Error(`ask failed for ${name}: ${tiered.error}`);
-        const resolved = resolveModelAndThinking(parent, tiered.model, tiered.thinking);
+        let tiered = null;
+        if (!existed) {
+          tiered = resolveTier(entry.tier, null, resolveTierConfig);
+          if (tiered.error) throw new Error(`ask failed for ${name}: ${tiered.error}`);
+        } else if (typeof recorded.model !== 'string' || !recorded.model.trim()) {
+          throw new Error(`ask failed for ${name}: companion has no recorded model`);
+        }
+        const wantedModel = existed ? recorded.model : tiered.model;
+        const wantedThinking = existed ? recorded.thinking : tiered.thinking;
+        const resolved = resolveModelAndThinking(parent, wantedModel, wantedThinking);
         if (resolved.error) throw new Error(`ask failed for ${name}: ${resolved.error}`);
         const seq = (askSeqs.get(compFile) ?? 0) + 1;
         askSeqs.set(compFile, seq);
@@ -1302,10 +1311,10 @@ export function createSubagentManager({
           role: entry.name,
           mode,
           prompt: message,
-          model: tiered.model ?? null,
-          tier: tiered.tier ?? null,
+          model: wantedModel ?? null,
+          tier: existed ? (recorded.tier ?? null) : (tiered.tier ?? null),
           modelApplied: resolved.model ? modelKeyOf(resolved.model).model : null,
-          thinking: tiered.thinking ?? null,
+          thinking: wantedThinking ?? null,
           thinkingApplied: resolved.thinking?.level ?? null,
           status: 'queued',
           result: '',
@@ -1358,7 +1367,15 @@ export function createSubagentManager({
               customTools,
             });
             session = created.session;
-            if (!existed) recordCompanionRole(sm, { role: entry.name, mode, tools: [...granted] });
+            if (!existed)
+              recordCompanionRole(sm, {
+                role: entry.name,
+                mode,
+                tools: [...granted],
+                tier: entry.tier,
+                model: modelKeyOf(resolved.model).model,
+                thinking: resolved.thinking?.level ?? null,
+              });
             companionSessions.set(compFile, { session, sm });
           }
           run.childSession = session;

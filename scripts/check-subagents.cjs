@@ -115,30 +115,169 @@ function subagentRunIds(parent) {
   const ids = new Set();
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (e.isDirectory()) {
-      if (fs.existsSync(path.join(dir, e.name, 'result.json'))) ids.add(e.name);
-    } else if (e.name.startsWith('work.')) {
-      if (e.name.endsWith('.jsonl')) ids.add(e.name.slice(0, -6));
-      else if (e.name.endsWith('.result.json')) ids.add(e.name.slice(0, -12));
+      if (fs.existsSync(path.join(dir, e.name, 'transcript.jsonl'))) ids.add(e.name);
+    } else if (e.name.startsWith('work.') && e.name.endsWith('.jsonl')) {
+      ids.add(e.name.slice(0, -6));
     }
   }
   return [...ids];
 }
 
-function readChildResults(parent) {
+function transcriptEntries(file) {
+  try {
+    return fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .filter((l) => l.trim())
+      .map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
+}
+
+function transcriptFacts(file) {
+  let header = null;
+  let book = null;
+  let firstUser = null;
+  let lastAssistant = null;
+  let lastEntry = null;
+  for (const e of transcriptEntries(file)) {
+    if (!e || typeof e !== 'object') continue;
+    lastEntry = e;
+    if (e.type === 'session') header = e;
+    else if (e.type === 'custom' && e.customType === 'subagent-run') book = e;
+    else if (e.type === 'message' && e.message?.role === 'user') firstUser = firstUser ?? e.message;
+    else if (e.type === 'message' && e.message?.role === 'assistant') lastAssistant = e.message;
+  }
+  const textOf = (content) =>
+    (Array.isArray(content) ? content : [])
+      .map((b) => (b?.type === 'text' ? String(b.text ?? '') : ''))
+      .join('\n')
+      .trim();
+  const stopReason = lastAssistant?.stopReason;
+  const status =
+    stopReason === 'stop' || stopReason === 'length'
+      ? 'completed'
+      : stopReason === 'error' || stopReason === 'aborted'
+        ? 'failed'
+        : 'interrupted';
+  return {
+    parent: book?.data?.parent ?? null,
+    label: book?.data?.label ?? null,
+    node: book?.data?.node ?? null,
+    item: book?.data?.item ?? null,
+    role: book?.data?.role ?? null,
+    tier: book?.data?.tier ?? null,
+    model: book?.data?.model ?? null,
+    thinking: book?.data?.thinking ?? null,
+    modelApplied: book?.data?.modelApplied ?? null,
+    thinkingApplied: book?.data?.thinkingApplied ?? null,
+    mode: book?.data?.mode ?? null,
+    branch: book?.data?.branch ?? null,
+    prompt: textOf(firstUser?.content),
+    result: textOf(lastAssistant?.content),
+    status,
+    error:
+      status === 'failed'
+        ? lastAssistant?.errorMessage || stopReason
+        : status === 'interrupted'
+          ? 'interrupted before completion'
+          : '',
+    startedAt: header?.timestamp ? Date.parse(header.timestamp) : null,
+    finishedAt: lastEntry?.timestamp ? Date.parse(lastEntry.timestamp) : null,
+  };
+}
+
+function readChildRuns(parent) {
   const dir = path.join(SESSIONS_ROOT, '_subagents', parent);
   if (!fs.existsSync(dir)) return [];
   const out = [];
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    let f = null;
-    if (e.isDirectory()) f = path.join(dir, e.name, 'result.json');
-    else if (e.isFile() && e.name.startsWith('work.') && e.name.endsWith('.result.json'))
-      f = path.join(dir, e.name);
-    if (!f || !fs.existsSync(f)) continue;
-    try {
-      out.push(JSON.parse(fs.readFileSync(f, 'utf8')));
-    } catch {}
+  for (const id of subagentRunIds(parent)) {
+    const flat = path.join(dir, `${id}.jsonl`);
+    const legacy = path.join(dir, id, 'transcript.jsonl');
+    const file = fs.existsSync(flat) ? flat : legacy;
+    out.push({ id, transcript: file, ...transcriptFacts(file) });
   }
   return out;
+}
+
+function seedTranscript(
+  file,
+  {
+    id,
+    parent = null,
+    label = null,
+    role = null,
+    node = null,
+    item = null,
+    prompt = 'p',
+    reply = 'r',
+    stopReason = 'stop',
+    errorMessage = null,
+    toolUse = false,
+    startedAt = Date.now() - 1000,
+  },
+) {
+  const ts = (ms) => new Date(ms).toISOString();
+  const lines = [JSON.stringify({ type: 'session', id, timestamp: ts(startedAt), cwd: TMP })];
+  lines.push(
+    JSON.stringify({
+      type: 'custom',
+      id: `${id}-book`,
+      parentId: null,
+      timestamp: ts(startedAt + 1),
+      customType: 'subagent-run',
+      data: {
+        kind: 'workflow',
+        parent,
+        label,
+        node,
+        item,
+        role,
+        tier: null,
+        model: null,
+        thinking: null,
+        modelApplied: null,
+        thinkingApplied: null,
+        mode: 'read',
+        branch: null,
+      },
+    }),
+  );
+  lines.push(
+    JSON.stringify({
+      type: 'message',
+      id: `${id}-u`,
+      parentId: null,
+      timestamp: ts(startedAt + 2),
+      message: { role: 'user', content: [{ type: 'text', text: prompt }], timestamp: startedAt + 2 },
+    }),
+  );
+  const assistant = toolUse
+    ? {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: `call-${startedAt}`, name: 'read', arguments: { path: 'x' } }],
+        stopReason: 'toolUse',
+        timestamp: startedAt + 3,
+      }
+    : {
+        role: 'assistant',
+        content: [{ type: 'text', text: reply }],
+        stopReason,
+        timestamp: startedAt + 3,
+      };
+  if (errorMessage !== null && !toolUse) assistant.errorMessage = errorMessage;
+  lines.push(
+    JSON.stringify({
+      type: 'message',
+      id: `${id}-a`,
+      parentId: null,
+      timestamp: ts(startedAt + 3),
+      message: assistant,
+    }),
+  );
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${lines.join('\n')}\n`);
 }
 
 async function engineTests() {
@@ -278,7 +417,7 @@ async function engineTests() {
 
   const results = new Map([['a', { status: 'completed', text: 'RESULT-A' }]]);
   report(
-    'interpolation without report paths falls back to the full result text',
+    'a double-brace ref interpolates the full upstream text',
     engine.interpolatePrompt('before {{a}} after', results) === 'before RESULT-A after',
   );
   report(
@@ -290,58 +429,34 @@ async function engineTests() {
     engine.interpolatePrompt('{{zz}}', results) === '[no result from zz]',
   );
   report('applyItem', engine.applyItem('audit {{item}} now', 'f.ts') === 'audit f.ts now');
-  const refBlockText = engine.interpolatePrompt(
-    'see {{a}}',
-    new Map([['a', { status: 'completed', text: 'RESULT-A' }]]),
-    new Map([['a', '/abs/sessions/_subagents/p1/child-1/report.txt']]),
+  const fanRef = new Map([
+    [
+      'a',
+      {
+        status: 'completed',
+        text: 'FAN-A\n\nFAN-B',
+        items: [
+          { index: 1, status: 'completed', text: 'FAN-A', error: '' },
+          { index: 2, status: 'completed', text: 'FAN-B', error: '' },
+        ],
+      },
+    ],
+  ]);
+  report(
+    'a double-brace ref to a forEach node interpolates the stacked items',
+    engine.interpolatePrompt('see {{a}}', fanRef) === 'see #1\nFAN-A\n\n#2\nFAN-B',
+    engine.interpolatePrompt('see {{a}}', fanRef),
+  );
+  const failedRef = new Map([['a', { status: 'failed', text: '', error: 'boom' }]]);
+  report(
+    'a double-brace ref to a failed node renders the status marker',
+    engine.interpolatePrompt('{{a}}', failedRef) === "[node 'a' failed — boom]",
+    engine.interpolatePrompt('{{a}}', failedRef),
   );
   report(
-    'interpolation with a report path inlines the report reference block',
-    refBlockText ===
-      "see [node 'a' completed — report: /abs/sessions/_subagents/p1/child-1/report.txt — preview: RESULT-A]",
-    refBlockText,
-  );
-  const previewBlockText = engine.interpolatePrompt(
-    '{{a}}',
-    new Map([['a', { status: 'failed', text: 'x'.repeat(600) }]]),
-    new Map([['a', '/abs/report.txt']]),
-  );
-  report(
-    'report reference block previews truncate near 500 chars with ellipsis',
-    previewBlockText.startsWith("[node 'a' failed — report: /abs/report.txt — preview: ") &&
-      previewBlockText.endsWith('…]') &&
-      previewBlockText.length < 560,
-    String(previewBlockText.length),
-  );
-  const fanBlock = engine.interpolatePrompt(
-    '{{a}}',
-    new Map([['a', { status: 'completed', text: 'FAN-A' }]]),
-    new Map([['a', ['/r1.txt', '/r2.txt', '/r3.txt']]]),
-  );
-  report(
-    'forEach upstream (array report paths) inlines the aggregate reference block',
-    fanBlock === "[node 'a' completed — reports: /r1.txt, /r2.txt, /r3.txt — preview: FAN-A]",
-    fanBlock,
-  );
-  report(
-    'forEach array with null slots joins only the surviving paths',
-    engine.interpolatePrompt(
-      '{{a}}',
-      new Map([['a', { status: 'failed', text: 'F' }]]),
-      new Map([['a', ['/r1.txt', null, '']]]),
-    ) === "[node 'a' failed — reports: /r1.txt — preview: F]",
-  );
-  report(
-    'empty forEach report array keeps the full-text fallback',
-    engine.interpolatePrompt('{{a}}', results, new Map([['a', []]])) === 'RESULT-A',
-  );
-  report(
-    'forEach array of null slots keeps the full-text fallback',
-    engine.interpolatePrompt('{{a}}', results, new Map([['a', [null, null]]])) === 'RESULT-A',
-  );
-  report(
-    'null report path keeps the full-text fallback',
-    engine.interpolatePrompt('{{a}}', results, new Map([['a', null]])) === 'RESULT-A',
+    'interpolatePrompt takes the template and the results map only',
+    engine.interpolatePrompt.length === 2,
+    String(engine.interpolatePrompt.length),
   );
   const threadForms = [
     ['positive integer', { thread: 41 }],
@@ -353,7 +468,9 @@ async function engineTests() {
     const r = engine.validateSpec({ ...extra, nodes: [{ id: 'a', prompt: 'x' }] });
     report(
       `spec.thread rejected in ${form} form with the no-longer-supported error`,
-      !r.ok && r.error.includes('spec.thread is no longer supported') && r.error.includes('report files'),
+      !r.ok &&
+        r.error.includes('spec.thread is no longer supported') &&
+        r.error.includes('ride the workflow result inline'),
       r.error ?? 'accepted',
     );
   }
@@ -1030,10 +1147,11 @@ async function managerTests() {
     wfDef.promptGuidelines.some((g) => /runs to natural completion/.test(g)),
   );
   report(
-    'workflow description documents report files',
-    wfDef.description.includes('report.txt') &&
-      wfDef.description.includes('absolute report paths') &&
-      wfDef.description.includes('reports map'),
+    'workflow description documents inline results and the transcript-only artifact',
+    wfDef.description.includes('inline') &&
+      wfDef.description.includes('no report file') &&
+      !wfDef.description.includes('report.txt') &&
+      !wfDef.description.includes('reports map'),
   );
   report(
     'workflow description and spec schema drop the spec.thread surface',
@@ -1056,27 +1174,90 @@ async function managerTests() {
     JSON.stringify(par.nodes),
   );
   report(
-    'node result = stub reply',
-    readChildResults('parent-1').find((r) => r.prompt === 'audit the config file')?.result ===
+    'child transcript last assistant text = stub reply',
+    readChildRuns('parent-1').find((r) => r.prompt === 'audit the config file')?.result ===
       'stub sub-agent result: audit the config file',
   );
   const runIds = subagentRunIds('parent-1');
-  report('result.json written per child (flat run files)', runIds.length === 2, String(runIds.length));
+  report(
+    'one work.<node>.<run>.jsonl transcript per child on disk',
+    runIds.length === 2 && runIds.every((id) => id.startsWith('work.')),
+    String(runIds.length),
+  );
   const parentRunDir = path.join(SESSIONS_ROOT, '_subagents', 'parent-1');
   report(
-    'flat runs carry work.<node>.<run>.jsonl + .result.json + .report.txt with no per-run directory',
-    runIds.every((id) =>
-      ['.jsonl', '.result.json', '.report.txt'].every((sfx) =>
-        fs.existsSync(path.join(parentRunDir, `${id}${sfx}`)),
-      ),
-    ) && fs.readdirSync(parentRunDir, { withFileTypes: true }).every((e) => e.isFile()),
+    'flat runs carry exactly work.<node>.<run>.jsonl with no per-run directory and no report or result files',
+    runIds.every((id) => fs.existsSync(path.join(parentRunDir, `${id}.jsonl`))) &&
+      fs
+        .readdirSync(parentRunDir, { withFileTypes: true })
+        .every((e) => e.isFile() && e.name.endsWith('.jsonl')),
     JSON.stringify(fs.readdirSync(parentRunDir).sort()),
+  );
+  const runBooks = () =>
+    readChildRuns('parent-1').map((r) => ({ run: r, book: transcriptEntries(r.transcript)[1] ?? null }));
+  report(
+    'the second entry of each transcript is the subagent-run bookkeeping carrying all 13 fields',
+    runBooks().every(
+      ({ book }) =>
+        book?.type === 'custom' &&
+        book?.customType === 'subagent-run' &&
+        JSON.stringify(Object.keys(book.data).sort()) ===
+          JSON.stringify([
+            'branch',
+            'item',
+            'kind',
+            'label',
+            'mode',
+            'model',
+            'modelApplied',
+            'node',
+            'parent',
+            'role',
+            'thinking',
+            'thinkingApplied',
+            'tier',
+          ]),
+    ),
+    JSON.stringify(runBooks().map(({ book }) => book?.customType)),
+  );
+  report(
+    'the bookkeeping entries carry the run values (requested + applied model/thinking, read mode, no branch)',
+    runBooks().every(
+      ({ run, book }) =>
+        book?.data?.kind === 'workflow' &&
+        book?.data?.parent === parentId &&
+        book?.data?.label === run.label &&
+        book?.data?.node === run.id.split('.')[1] &&
+        book?.data?.item === null &&
+        book?.data?.role === null &&
+        book?.data?.tier === null &&
+        book?.data?.model === 'stub/stub-pro' &&
+        book?.data?.thinking === 'off' &&
+        book?.data?.modelApplied === 'stub/stub-pro' &&
+        book?.data?.thinkingApplied === 'off' &&
+        book?.data?.mode === 'read' &&
+        book?.data?.branch === null,
+    ),
+    JSON.stringify(runBooks().map(({ book }) => book?.data)),
   );
   const listed = manager.list({});
   report('list() finds runs', listed.length === 2, String(listed.length));
   report(
     'list() status completed',
     listed.every((r) => r.status === 'completed'),
+  );
+  const listedRow = listed.find((r) => r.label === 'parallel:audit');
+  const listedTranscript = listedRow ? path.join(parentRunDir, `${listedRow.id}.jsonl`) : '';
+  report(
+    'list rows derive from the transcript (model/thinking from the change entries, header and last-entry timestamps, file size, entry label, no role)',
+    listedRow?.model === 'stub/stub-pro' &&
+      listedRow?.thinking === 'off' &&
+      listedRow?.startedAt === Date.parse(transcriptEntries(listedTranscript)[0]?.timestamp ?? '') &&
+      listedRow?.finishedAt === Date.parse(transcriptEntries(listedTranscript).at(-1)?.timestamp ?? '') &&
+      listedRow?.bytes === fs.statSync(listedTranscript).size &&
+      listedRow?.label === 'parallel:audit' &&
+      listedRow?.role === null,
+    JSON.stringify(listedRow),
   );
 
   appendChildRule({ match: 'repair me', behavior: 'tool-then-empty' });
@@ -1109,10 +1290,13 @@ async function managerTests() {
     failWf.error,
   );
   report(
-    'failing child surfaces error on disk',
-    readChildResults('parent-1').some(
+    'failing child transcript ends with the error assistant message and lists failed',
+    readChildRuns('parent-1').some(
       (r) => r.prompt === 'explode now' && r.status === 'failed' && r.error === 'stub child failure',
-    ),
+    ) &&
+      manager
+        .list({})
+        .some((r) => r.prompt === 'explode now' && r.status === 'failed' && r.error === 'stub child failure'),
   );
 
   const childSessionRecords = () => {
@@ -1348,7 +1532,7 @@ async function managerTests() {
     const [fair1, fair2] = await Promise.all([fair1Promise, fair2Promise]);
     const fairMs = Date.now() - fairStart;
     const fairRowsOf = (dir, prefix) =>
-      readChildResults(dir).filter(
+      readChildRuns(dir).filter(
         (r) => r.label?.startsWith(prefix) && r.startedAt != null && r.finishedAt != null,
       );
     const rows1 = fairRowsOf('parent-fair-1', 'fair1:');
@@ -1495,9 +1679,9 @@ async function managerTests() {
     'child contracts carry the grep glob-root warning',
     childSessionRecords().some((s) => s.contract?.includes('grep resolves glob against the session root')),
   );
-  const wfMeta = readChildResults('parent-1').find((r) => r.prompt === 'wf write task');
+  const wfMeta = readChildRuns('parent-1').find((r) => r.prompt === 'wf write task');
   report(
-    'workflow write node records mode + branch',
+    'the subagent-run entry records write mode + branch',
     wfMeta?.mode === 'write' && wfMeta?.branch === 'feat-x/task-2',
     JSON.stringify([wfMeta?.mode, wfMeta?.branch]),
   );
@@ -1592,11 +1776,11 @@ async function managerTests() {
   );
   report('workflow node lines', result.nodes.length === 3, JSON.stringify(result.nodes));
   report(
-    'workflow reports output file on disk',
-    (result.outputFiles ?? []).length === 1 && fs.existsSync(result.outputFiles[0]),
-    JSON.stringify(result.outputFiles),
+    'runWorkflow returns no outputFiles and the output result carries the verify text inline',
+    result.outputFiles === undefined && (result.outputResult?.text ?? '').includes('verify these findings'),
+    JSON.stringify(result.outputFiles ?? null),
   );
-  const wfResults = readChildResults('parent-1');
+  const wfResults = readChildRuns('parent-1');
   const auditResults = wfResults.filter((r) => String(r.label).startsWith('audit:audit#'));
   report(
     'forEach fanned out to 2 audit children',
@@ -1609,8 +1793,17 @@ async function managerTests() {
       auditResults.some((r) => r.result.includes('src/b.ts')),
     JSON.stringify(auditResults.map((r) => r.result)),
   );
+  const auditBooks = auditResults.map((r) => transcriptEntries(r.transcript)[1]?.data ?? null);
+  report(
+    'forEach item transcripts carry label <name>:<node>#<n> and the item in the bookkeeping entry',
+    auditResults.length === 2 &&
+      auditBooks.every((d) => d?.label?.startsWith('audit:audit#')) &&
+      auditBooks.some((d) => d?.item === 'src/a.ts') &&
+      auditBooks.some((d) => d?.item === 'src/b.ts'),
+    JSON.stringify(auditBooks.map((d) => [d?.label, d?.item])),
+  );
 
-  console.log('tool result disk paths');
+  console.log('tool result inline rendering');
   appendChildRule({ match: 'truncate probe', behavior: 'reply', reply: 'x'.repeat(6000) });
   const truncCall = await wfDef.execute('trunc-1', {
     spec: {
@@ -1619,27 +1812,24 @@ async function managerTests() {
     },
   });
   const truncText = truncCall?.content?.[0]?.text ?? '';
-  const truncMetas = readChildResults('parent-1');
-  const truncMeta = truncMetas.find((r) => r.prompt === 'truncate probe');
-  const truncPath = truncMeta
-    ? path.join(SESSIONS_ROOT, '_subagents', 'parent-1', `${truncMeta.id}.result.json`)
-    : '';
-  const truncMarker = truncText.match(/\[truncated - full result: ([^\]]+)\]/);
+  const truncMeta = readChildRuns('parent-1').find((r) => r.prompt === 'truncate probe');
   report(
-    'oversized tool result text carries truncation marker',
-    truncText.includes('\n… [truncated - full result: ') && truncMarker !== null,
-    truncText.slice(-90),
+    'oversized node text is carried inline in full under its output heading',
+    truncText.includes(`output (truncate/ok):\n${'x'.repeat(6000)}`),
+    String(truncText.length),
   );
   report(
-    'truncation marker names the absolute result.json path',
-    truncMarker !== null && path.isAbsolute(truncMarker[1]) && truncMarker[1] === truncPath,
-    JSON.stringify([truncMarker?.[1], truncPath]),
+    'oversized tool result text carries no truncation marker',
+    !truncText.includes('… [truncated') && !truncText.includes('[truncated - full result'),
+    String(truncText.length),
   );
   report(
-    'full result persists on disk while tool text truncates',
-    truncMeta?.result === 'x'.repeat(6000) &&
-      truncText.includes('x'.repeat(4000)) &&
-      !truncText.includes('x'.repeat(5000)),
+    'oversized tool result text names no report or result file on disk',
+    !truncText.includes('full results on disk') &&
+      !truncText.includes('reports:') &&
+      truncMeta?.result === 'x'.repeat(6000) &&
+      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1', `${truncMeta?.id}.result.json`)) &&
+      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1', `${truncMeta?.id}.report.txt`)),
     String(truncMeta?.result?.length),
   );
 
@@ -1675,6 +1865,46 @@ async function managerTests() {
     gcRunning.removed.every((r) => !runningIds.includes(r.id)),
     JSON.stringify(gcRunning.removed.map((r) => r.id)),
   );
+  {
+    const gcProbeRoot = path.join(TMP, 'gc-probe-sessions');
+    const gcProbeFile = path.join(gcProbeRoot, '--tmp--', 'parent-gc.jsonl');
+    const gcProbeManager = createSubagentManager({
+      sessionsRoot: gcProbeRoot,
+      getSession: (id) => (id === gcProbeFile ? parentSession : null),
+      limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
+    });
+    appendChildRule({ match: 'hang tight', behavior: 'hang' });
+    const gcHangWf = gcProbeManager.runWorkflow(gcProbeFile, {
+      name: 'hanggc',
+      nodes: [{ id: 'a', prompt: 'hang tight forever', model: 'stub/stub-pro', thinking: 'off' }],
+    });
+    gcHangWf.catch(() => {});
+    await delay(300);
+    const gcLive = gcProbeManager.gc({ all: true });
+    const gcLiveRow = gcProbeManager.list({}).find((r) => r.status === 'running');
+    const gcLiveFile = gcLiveRow
+      ? path.join(gcProbeRoot, '_subagents', 'parent-gc', `${gcLiveRow.id}.jsonl`)
+      : '';
+    report(
+      'gc({ all }) mid-run removes nothing and leaves the running transcript in place',
+      gcLive.ok &&
+        gcLive.removed.length === 0 &&
+        gcLiveRow?.status === 'running' &&
+        fs.existsSync(gcLiveFile),
+      JSON.stringify([gcLive.removed.length, gcLiveRow?.id]),
+    );
+    gcProbeManager.abortForParent(gcProbeFile);
+    await gcHangWf.catch(() => {});
+    report(
+      'the aborted child lists failed via its aborted assistant message',
+      gcProbeManager
+        .list({})
+        .some((r) => r.label === 'hanggc:a' && r.status === 'failed' && r.error === 'aborted'),
+      JSON.stringify(gcProbeManager.list({}).map((r) => [r.label, r.status, r.error])),
+    );
+    gcProbeManager.gc({ all: true });
+    fs.rmSync(gcProbeRoot, { recursive: true, force: true });
+  }
   manager.abortForParent(parentId);
   const hangResult = await hangPromise;
   report(
@@ -1727,12 +1957,13 @@ async function managerTests() {
   );
   queuedManager.abortForParent(parent2Id);
   const queuedResult = await twoSlow;
-  const queuedDisk = readChildResults('parent-2');
+  const queuedDisk = readChildRuns('parent-2');
   report(
     'running child aborted',
     !queuedResult.ok &&
       queuedResult.nodes.some((l) => l.includes('queued:slow') && l.includes('parent aborted')) &&
-      queuedDisk.find((r) => r.label === 'queued:slow')?.status === 'aborted',
+      queuedDisk.find((r) => r.label === 'queued:slow')?.status === 'failed' &&
+      queuedDisk.find((r) => r.label === 'queued:slow')?.error === 'aborted',
     JSON.stringify(queuedResult.nodes),
   );
   report(
@@ -1742,15 +1973,25 @@ async function managerTests() {
   );
   const queuedSlowMeta = queuedDisk.find((r) => r.label === 'queued:slow');
   report(
-    'aborted running child report.txt records status: aborted',
-    typeof queuedSlowMeta?.report === 'string' &&
-      fs.readFileSync(queuedSlowMeta.report, 'utf8') === 'status: aborted\nerror: parent aborted',
-    String(queuedSlowMeta?.report),
+    'the aborted running child transcript ends with an aborted assistant message and no report or result file',
+    queuedSlowMeta?.status === 'failed' &&
+      queuedSlowMeta?.error === 'aborted' &&
+      !fs.existsSync(
+        path.join(SESSIONS_ROOT, '_subagents', 'parent-2', `${queuedSlowMeta?.id}.report.txt`),
+      ) &&
+      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-2', `${queuedSlowMeta?.id}.result.json`)),
+    JSON.stringify([queuedSlowMeta?.status, queuedSlowMeta?.error]),
   );
   report(
-    'aborted children settle the reports map: written path for the runner, null for the queued',
-    typeof queuedResult.reports.slow === 'string' && queuedResult.reports.quick === null,
-    JSON.stringify(queuedResult.reports),
+    'aborted children settle inline in the return results with no reports map',
+    queuedResult.reports === undefined &&
+      queuedResult.results.some(
+        (r) => r.id === 'slow' && r.status === 'failed' && r.error.includes('parent aborted'),
+      ) &&
+      queuedResult.results.some(
+        (r) => r.id === 'quick' && r.status === 'failed' && r.error.includes('parent aborted'),
+      ),
+    JSON.stringify(queuedResult.results?.map((r) => [r.id, r.status, r.error])),
   );
   const promptsForParent2 = childPrompts().filter((p) => p.file.includes('parent-2'));
   report(
@@ -1768,7 +2009,7 @@ async function managerTests() {
     'unknown model fails fast without child',
     !unknownWf.ok &&
       unknownWf.error.includes("unknown model 'nope/missing'") &&
-      readChildResults('parent-1').every((r) => r.prompt !== 'unknown model probe'),
+      readChildRuns('parent-1').every((r) => r.prompt !== 'unknown model probe'),
     unknownWf.error,
   );
 
@@ -1800,8 +2041,15 @@ async function managerTests() {
     childSessions().some((s) => s.thinkingLevel === 'high'),
     JSON.stringify(childSessions().map((s) => s.thinkingLevel)),
   );
-  const highMeta = readChildResults('parent-1').find((r) => r.label === 'think:a');
-  report('result.json records thinking level', highMeta?.thinking === 'high', String(highMeta?.thinking));
+  const highMeta = readChildRuns('parent-1').find((r) => r.label === 'think:a');
+  const highRow = manager.list({}).find((r) => r.label === 'think:a');
+  report(
+    'the child transcript carries a thinking_level_change entry saying high and the row reads it',
+    transcriptEntries(highMeta?.transcript ?? '').some(
+      (e) => e?.type === 'thinking_level_change' && e?.thinkingLevel === 'high',
+    ) && highRow?.thinking === 'high',
+    String(highRow?.thinking),
+  );
 
   const rXhigh = await manager.runWorkflow(parentId, {
     name: 'tx',
@@ -1953,7 +2201,7 @@ async function managerTests() {
     nodes: [{ id: 'a', prompt: 'tier probe' }],
   });
   report('workflow spec.tier runs the node', rTierSpec.ok, rTierSpec.error);
-  const tierSpecMeta = readChildResults('parent-1').find((r) => r.label === 'tier-spec:a');
+  const tierSpecMeta = readChildRuns('parent-1').find((r) => r.label === 'tier-spec:a');
   report(
     'spec.tier child runs the configured model+thinking and records tier',
     tierSpecMeta?.modelApplied === 'stub/stub-pro' &&
@@ -1966,7 +2214,7 @@ async function managerTests() {
     tier: 'high',
     nodes: [{ id: 'a', prompt: 'tier probe', tier: 'low' }],
   });
-  const tierNodeMeta = readChildResults('parent-1').find((r) => r.label === 'tier-node:a');
+  const tierNodeMeta = readChildRuns('parent-1').find((r) => r.label === 'tier-node:a');
   report(
     'node tier overrides the workflow tier',
     rTierNode.ok &&
@@ -1979,7 +2227,7 @@ async function managerTests() {
     tier: 'high',
     nodes: [{ id: 'a', prompt: 'tier probe', thinking: 'low' }],
   });
-  const tierThinkMeta = readChildResults('parent-1').find((r) => r.label === 'tier-think:a');
+  const tierThinkMeta = readChildRuns('parent-1').find((r) => r.label === 'tier-think:a');
   report(
     'node thinking overrides the tier thinking while keeping the tier model',
     rTierThink.ok &&
@@ -1992,7 +2240,7 @@ async function managerTests() {
     tier: 'high',
     nodes: [{ id: 'a', prompt: 'tier probe', model: 'stub/stub-mini', thinking: 'off' }],
   });
-  const explicitMeta = readChildResults('parent-1').find((r) => r.label === 'tier-explicit:a');
+  const explicitMeta = readChildRuns('parent-1').find((r) => r.label === 'tier-explicit:a');
   report(
     'explicit node model wins over the workflow tier',
     rExplicit.ok &&
@@ -2067,7 +2315,7 @@ async function managerTests() {
       ...spec,
       nodes: [{ id: 'a', prompt: 'role probe', ...node }],
     });
-    const meta = readChildResults('parent-1').find((r) => r.label === `${name}:a`);
+    const meta = readChildRuns('parent-1').find((r) => r.label === `${name}:a`);
     return { wf, meta };
   };
   appendChildRule({ match: 'role probe', behavior: 'reply', reply: 'roled' });
@@ -2093,7 +2341,7 @@ async function managerTests() {
     String(roleBasicSession?.contract ?? '').slice(0, 160),
   );
   report(
-    'result.json holds the short role name, never the contract text',
+    'the subagent-run entry holds the short role name, never the contract text',
     !JSON.stringify(roleBasic.meta).includes('ROLE-CHECK-CONTRACT-TEXT'),
   );
   const roleScan = await roleRun('role-scan', { role: 'probe-scan' });
@@ -2196,7 +2444,7 @@ async function managerTests() {
     'custom with no model/tier/spec default fails validation before spawn',
     customBare instanceof Error &&
       String(customBare.message).includes('a tier, or a role') &&
-      !readChildResults('parent-1').some((r) => r.label === 'role-custom-bare:a'),
+      !readChildRuns('parent-1').some((r) => r.label === 'role-custom-bare:a'),
     String(customBare?.message ?? 'accepted').slice(0, 160),
   );
   const ghost = await roleManager
@@ -2216,10 +2464,7 @@ async function managerTests() {
       String(ghost.message).includes('probe-scan'),
     String(ghost?.message ?? 'accepted').slice(0, 160),
   );
-  report(
-    'unknown role spawns no child',
-    !readChildResults('parent-1').some((r) => r.label === 'role-ghost:a'),
-  );
+  report('unknown role spawns no child', !readChildRuns('parent-1').some((r) => r.label === 'role-ghost:a'));
   const roleRows = roleManager.list({ session: parentId });
   report(
     'list() rows show the short role name, never contract text',
@@ -2257,7 +2502,7 @@ async function managerTests() {
     name: 'role-disk',
     nodes: [{ id: 'a', prompt: 'role probe', role: 'disk-role' }],
   });
-  const diskMeta = readChildResults('parent-1').find((r) => r.label === 'role-disk:a');
+  const diskMeta = readChildRuns('parent-1').find((r) => r.label === 'role-disk:a');
   report(
     "default loader reads roles from a discovered skill's roles.json (contract + tier from disk, no team file written)",
     diskWf.ok &&
@@ -2292,13 +2537,23 @@ async function managerTests() {
     .slice(promptsBeforeErr)
     .map((p) => p.message);
   report('no repair nudge after provider error', errPrompts.length === 1, JSON.stringify(errPrompts));
-  const errMeta = readChildResults('parent-1').find((r) => r.prompt === 'provider dies now');
+  const errMeta = readChildRuns('parent-1').find((r) => r.prompt === 'provider dies now');
   report(
-    'result.json carries errorDetail + transcript path',
-    String(errMeta?.errorDetail ?? '').includes('401') &&
+    'the provider-error transcript carries the 401 text in its error assistant message',
+    errMeta?.status === 'failed' &&
+      String(errMeta?.error ?? '').includes('401') &&
       typeof errMeta?.transcript === 'string' &&
       fs.existsSync(errMeta.transcript),
-    JSON.stringify([errMeta?.errorDetail, errMeta?.transcript]),
+    JSON.stringify([errMeta?.error, errMeta?.transcript]),
+  );
+  report(
+    'the provider-error child lists failed with the 401 text from its transcript',
+    manager
+      .list({})
+      .some(
+        (r) => r.prompt === 'provider dies now' && r.status === 'failed' && String(r.error).includes('401'),
+      ),
+    JSON.stringify(manager.list({}).find((r) => r.prompt === 'provider dies now')),
   );
 
   console.log('thinking floor mapping');
@@ -2308,10 +2563,14 @@ async function managerTests() {
     nodes: [{ id: 'a', prompt: 'flash probe off', model: 'stub/stub-flash', thinking: 'off' }],
   });
   report('off maps to model floor on ladder without off', flashWf.ok, flashWf.error);
-  const flashMeta = readChildResults('parent-1').find((r) => r.label === 'floormap:a');
+  const flashMeta = readChildRuns('parent-1').find((r) => r.label === 'floormap:a');
   report(
-    'result.json records requested + applied thinking',
-    flashMeta?.thinking === 'off' && flashMeta?.thinkingApplied === 'low',
+    'the bookkeeping entry records requested + applied thinking and the change entry agrees',
+    flashMeta?.thinking === 'off' &&
+      flashMeta?.thinkingApplied === 'low' &&
+      transcriptEntries(flashMeta?.transcript ?? '').some(
+        (e) => e?.type === 'thinking_level_change' && e?.thinkingLevel === 'low',
+      ),
     JSON.stringify([flashMeta?.thinking, flashMeta?.thinkingApplied]),
   );
   report(
@@ -2341,13 +2600,16 @@ async function managerTests() {
     nodes: [{ id: 'a', prompt: 'inherit probe' }],
   });
   report('workflow spec.model default runs the node', wfSpecModel.ok, wfSpecModel.error);
-  const specModelMeta = readChildResults('parent-1').find((r) => r.label === 'specmodel:a');
+  const specModelMeta = readChildRuns('parent-1').find((r) => r.label === 'specmodel:a');
   report(
-    'result.json records the workflow default model as applied (no session-model fallback)',
+    'the bookkeeping entry records the workflow default model as applied and the model_change entry agrees (no session-model fallback)',
     specModelMeta?.model === 'stub/stub-pro' &&
       specModelMeta?.modelApplied === 'stub/stub-pro' &&
       specModelMeta?.thinking === 'off' &&
-      specModelMeta?.thinkingApplied === 'off',
+      specModelMeta?.thinkingApplied === 'off' &&
+      transcriptEntries(specModelMeta?.transcript ?? '').some(
+        (e) => e?.type === 'model_change' && e?.provider === 'stub' && e?.modelId === 'stub-pro',
+      ),
     JSON.stringify([
       specModelMeta?.model,
       specModelMeta?.modelApplied,
@@ -2364,7 +2626,7 @@ async function managerTests() {
     name: 'thinkonly',
     nodes: [{ id: 'a', prompt: 'thinking alone probe', model: 'stub/stub-pro', thinking: 'high' }],
   });
-  const thinkOnlyMeta = readChildResults('parent-1').find((r) => r.label === 'thinkonly:a');
+  const thinkOnlyMeta = readChildRuns('parent-1').find((r) => r.label === 'thinkonly:a');
   report(
     'node model + explicit high thinking applies both',
     thinkOnlyWf.ok &&
@@ -2475,30 +2737,35 @@ async function managerTests() {
     abortFanCtrl.abort();
     const abortFanResult = await abortFanRun;
     const abortFanText = String(abortFanResult?.message ?? '');
-    const abortFanSlot = abortFanText.match(/^ {2}fan: (.+)$/m)?.[1] ?? '';
     report(
-      'aborted forEach slots join without null entries or stray commas',
+      'aborted forEach items stack inline with their errors in launch order',
       abortFanResult instanceof Error &&
-        abortFanSlot.startsWith('/') &&
-        !abortFanSlot.includes(', ') &&
-        !abortFanSlot.includes('null') &&
-        abortFanSlot.endsWith('report.txt'),
-      abortFanSlot,
+        /^fan \(failed\): .*parent aborted/m.test(abortFanText) &&
+        abortFanText.includes('#1 (aborted): parent aborted') &&
+        abortFanText.includes('#2 (aborted): parent aborted') &&
+        abortFanText.includes('#3 (aborted): parent aborted') &&
+        abortFanText.indexOf('#1 (aborted)') < abortFanText.indexOf('#2 (aborted)') &&
+        abortFanText.indexOf('#2 (aborted)') < abortFanText.indexOf('#3 (aborted)'),
+      abortFanText.split('\n').slice(0, 10).join(' | '),
     );
     report(
-      'aborted-run dependent renders a dash reports slot',
-      /^ {2}gather: -$/m.test(abortFanText),
-      abortFanText.match(/^ {2}gather: .*$/m)?.[0] ?? '',
+      'the aborted-run dependent renders its abort reason inline',
+      abortFanResult instanceof Error &&
+        abortFanText.includes('failed\tgather (parent aborted)') &&
+        abortFanText.includes("workflow 'abortfan' did not complete: parent aborted"),
+      abortFanText.split('\n').slice(0, 5).join(' | '),
     );
-    const abortFanMetas = readChildResults('parent-1').filter((r) =>
+    const abortFanMetas = readChildRuns('parent-1').filter((r) =>
       String(r.label).startsWith('abortfan:fan#'),
     );
     report(
-      'aborted fan child report.txt records status: aborted',
+      'the aborted fan child transcript ends with an aborted assistant message and no report or result file',
       abortFanMetas.length === 1 &&
-        typeof abortFanMetas[0]?.report === 'string' &&
-        fs.readFileSync(abortFanMetas[0].report, 'utf8') === 'status: aborted\nerror: parent aborted',
-      JSON.stringify([abortFanMetas.length, abortFanMetas[0]?.report]),
+        abortFanMetas[0]?.status === 'failed' &&
+        abortFanMetas[0]?.error === 'aborted' &&
+        !fs.existsSync(`${abortFanMetas[0].transcript.slice(0, -'.jsonl'.length)}.report.txt`) &&
+        !fs.existsSync(`${abortFanMetas[0].transcript.slice(0, -'.jsonl'.length)}.result.json`),
+      JSON.stringify([abortFanMetas.length, abortFanMetas[0]?.status, abortFanMetas[0]?.error]),
     );
   }
   manager.gc({ session: parentId });
@@ -2518,7 +2785,7 @@ async function managerTests() {
     ],
   });
   const dynMs = Date.now() - dynStart;
-  const a1Row = readChildResults('parent-1').find((r) => r.label === 'dyn:a1');
+  const a1Row = readChildRuns('parent-1').find((r) => r.label === 'dyn:a1');
   const b2StartedAt = promptTsOf('dyn b2 follows b1');
   const a2StartedAt = promptTsOf('dyn a2 waits a1');
   report(
@@ -2570,8 +2837,8 @@ async function managerTests() {
   report(
     'skipped dependent never launched and never interpolated',
     !childPrompts().some((p) => p.message.startsWith('dyn a2 never runs')) &&
-      !readChildResults('parent-1').some((r) => r.label === 'isolate:a2'),
-    JSON.stringify(readChildResults('parent-1').map((r) => r.label)),
+      !readChildRuns('parent-1').some((r) => r.label === 'isolate:a2'),
+    JSON.stringify(readChildRuns('parent-1').map((r) => r.label)),
   );
 
   console.log('spec.failure abort-all');
@@ -2601,7 +2868,7 @@ async function managerTests() {
     abortAllWf.nodes.filter((l) => l.startsWith('skipped')).length === 2 &&
       abortAllWf.nodes.some((l) => l === 'skipped\tb2') &&
       !childPrompts().some((p) => p.message.startsWith('dyn b2 never runs')) &&
-      !readChildResults('parent-1').some((r) => r.label === 'abortall:b2'),
+      !readChildRuns('parent-1').some((r) => r.label === 'abortall:b2'),
     JSON.stringify(abortAllWf.nodes),
   );
 
@@ -2652,7 +2919,7 @@ async function managerTests() {
   report(
     'forEach never launches over a failed upstream',
     !childPrompts().some((p) => p.message.startsWith('dyn fan item')) &&
-      !readChildResults('parent-1').some((r) => r.label === 'fanfail:fan'),
+      !readChildRuns('parent-1').some((r) => r.label === 'fanfail:fan'),
     JSON.stringify(fan.nodes),
   );
 
@@ -2734,32 +3001,41 @@ async function managerTests() {
   const flatDir = path.join(SESSIONS_ROOT, '_subagents', 'flatparent-header');
   const flatEntries = fs.readdirSync(flatDir, { withFileTypes: true });
   const flatNames = flatEntries.map((e) => e.name).sort();
-  const flatStem = flatNames.find((n) => n.endsWith('.result.json'))?.slice(0, -'.result.json'.length) ?? '';
+  const flatStem =
+    flatNames.find((n) => n.startsWith('work.') && n.endsWith('.jsonl'))?.slice(0, -'.jsonl'.length) ?? '';
+  const flatBook = flatStem
+    ? (transcriptEntries(path.join(flatDir, `${flatStem}.jsonl`))[1]?.data ?? null)
+    : null;
   report(
-    'a run from a header-id parent writes work.<node>.<run>.jsonl + .result.json + .report.txt flat under _subagents/<parentSessionId> (no per-run directory)',
+    'a run from a header-id parent writes exactly work.<node>.<run>.jsonl flat under _subagents/<parentSessionId> (no per-run directory, no report or result files)',
     flatWf.ok &&
       fs.existsSync(flatDir) &&
-      flatEntries.every((e) => e.isFile()) &&
+      flatEntries.every((e) => e.isFile() && e.name.endsWith('.jsonl')) &&
       flatStem.startsWith('work.a.') &&
-      flatNames.join(',') ===
-        [`${flatStem}.jsonl`, `${flatStem}.report.txt`, `${flatStem}.result.json`].join(','),
+      flatNames.join(',') === `${flatStem}.jsonl`,
     flatNames.join(','),
   );
-  fs.mkdirSync(path.join(flatDir, 'legacy-child'), { recursive: true });
-  fs.writeFileSync(path.join(flatDir, 'legacy-child', 'transcript.jsonl'), '{}\n');
-  fs.writeFileSync(
-    path.join(flatDir, 'legacy-child', 'result.json'),
-    `${JSON.stringify({
-      id: 'legacy-child',
-      status: 'completed',
-      label: 'legacy-run',
-      role: 'legacy-role',
-      result: 'legacy result',
-      prompt: 'p',
-      startedAt: 1,
-      finishedAt: 2,
-    })}\n`,
+  report(
+    'the header-id parent run bookkeeping carries kind, parent, label, node and the applied model',
+    flatBook?.kind === 'workflow' &&
+      flatBook?.parent === flatParentFile &&
+      flatBook?.label === 'flatwf:a' &&
+      flatBook?.node === 'a' &&
+      flatBook?.item === null &&
+      flatBook?.mode === 'read' &&
+      flatBook?.model === 'stub/stub-pro' &&
+      flatBook?.modelApplied === 'stub/stub-pro',
+    JSON.stringify(flatBook),
   );
+  seedTranscript(path.join(flatDir, 'legacy-child', 'transcript.jsonl'), {
+    id: 'legacy-child',
+    parent: 'flatparent-header',
+    label: 'legacy-run',
+    role: 'legacy-role',
+    prompt: 'p',
+    reply: 'legacy result',
+    startedAt: Date.now() - 5000,
+  });
   const compFile = path.join(flatDir, 'comp.demo.jsonl');
   fs.writeFileSync(compFile, '{}\n');
   const flatRows = flatManager.list({ session: flatParentFile });
@@ -2788,10 +3064,12 @@ async function managerTests() {
     dryFlat.ok && dryFlat.removed.length === 3,
     JSON.stringify(dryFlat.removed.map((r) => r.id)),
   );
+  fs.writeFileSync(path.join(flatDir, `${flatStem}.result.json`), '{}\n');
+  fs.writeFileSync(path.join(flatDir, `${flatStem}.report.txt`), 'legacy debris\n');
   fs.writeFileSync(path.join(flatDir, 'untracked.txt'), 'keep');
   flatManager.gc({ session: flatParentFile });
   report(
-    'gc removes the flat run three files + the legacy dir + the companion file and keeps the folder while a foreign file remains',
+    'gc removes the transcript + the seeded legacy siblings + the legacy dir + the companion file and keeps the folder while a foreign file remains',
     fs.existsSync(flatDir) &&
       fs.existsSync(path.join(flatDir, 'untracked.txt')) &&
       !fs.existsSync(path.join(flatDir, `${flatStem}.jsonl`)) &&
@@ -2802,46 +3080,119 @@ async function managerTests() {
     JSON.stringify(fs.existsSync(flatDir) ? fs.readdirSync(flatDir) : null),
   );
   fs.rmSync(path.join(flatDir, 'untracked.txt'));
-  fs.writeFileSync(
-    path.join(flatDir, 'work.b.sweep.result.json'),
-    `${JSON.stringify({ id: 'work.b.sweep', status: 'running', label: 'sweep-run', prompt: 'p' })}\n`,
+  const danglingAt = Date.now() - 3000;
+  const dangling = { prompt: 'p', reply: '', startedAt: danglingAt, toolUse: true };
+  seedTranscript(path.join(flatDir, 'work.b.sweep.jsonl'), {
+    id: 'work.b.sweep',
+    parent: 'flatparent-header',
+    label: 'sweep-run',
+    ...dangling,
+  });
+  seedTranscript(path.join(flatDir, 'work.c.orphan.jsonl'), {
+    id: 'work.c.orphan',
+    parent: 'flatparent-header',
+    label: 'orphan-run',
+    ...dangling,
+  });
+  seedTranscript(path.join(flatDir, 'legacy-orphan', 'transcript.jsonl'), {
+    id: 'legacy-orphan',
+    parent: 'flatparent-header',
+    label: 'legacy-orphan-run',
+    ...dangling,
+  });
+  seedTranscript(path.join(flatDir, 'work.keepdone.jsonl'), {
+    id: 'work.keepdone',
+    parent: 'flatparent-header',
+    label: 'keep-done',
+    prompt: 'p',
+    reply: 'done text',
+    startedAt: danglingAt,
+  });
+  seedTranscript(path.join(flatDir, 'work.keepfail.jsonl'), {
+    id: 'work.keepfail',
+    parent: 'flatparent-header',
+    label: 'keep-fail',
+    prompt: 'p',
+    reply: '',
+    stopReason: 'error',
+    errorMessage: 'boom at provider',
+    startedAt: danglingAt,
+  });
+  fs.writeFileSync(path.join(flatDir, 'comp.demo.jsonl'), '{}\n');
+  appendChildRule({ match: 'sweep live hang probe', behavior: 'hang' });
+  const sweepLiveWf = flatManager.runWorkflow(flatParentFile, {
+    name: 'sweeplive',
+    nodes: [{ id: 'hang-node', prompt: 'sweep live hang probe', model: 'stub/stub-pro', thinking: 'off' }],
+  });
+  sweepLiveWf.catch(() => {});
+  await delay(300);
+  const sweepRowOf = (id) => flatManager.list({ session: flatParentFile }).find((r) => r.id === id);
+  const preSweepRow = sweepRowOf('work.b.sweep');
+  report(
+    'a dangling toolUse transcript lists as interrupted before the sweep',
+    preSweepRow?.status === 'interrupted' && preSweepRow?.error === 'interrupted before completion',
+    JSON.stringify([preSweepRow?.status, preSweepRow?.error]),
   );
-  fs.writeFileSync(path.join(flatDir, 'work.c.orphan.jsonl'), '{}\n');
-  fs.mkdirSync(path.join(flatDir, 'legacy-orphan'), { recursive: true });
-  fs.writeFileSync(path.join(flatDir, 'legacy-orphan', 'transcript.jsonl'), '{}\n');
-  const orphanMtime = fs.statSync(path.join(flatDir, 'work.c.orphan.jsonl')).mtimeMs;
+  const liveStem = flatManager
+    .list({ session: flatParentFile })
+    .find((r) => r.status === 'running' && r.id.startsWith('work.'));
+  const liveStemFile = liveStem ? path.join(flatDir, `${liveStem.id}.jsonl`) : '';
+  report(
+    'the sweep never touches a live stem',
+    Boolean(liveStem) &&
+      fs.existsSync(liveStemFile) &&
+      !transcriptEntries(liveStemFile).some((e) => e?.customType === 'interrupted'),
+    liveStem?.id ?? 'none',
+  );
   const swept = flatManager.sweepInterrupted();
-  const sweepMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'work.b.sweep.result.json'), 'utf8'));
   report(
-    'sweepInterrupted flips a flat running result to interrupted',
-    swept >= 1 && sweepMeta.status === 'interrupted',
-    JSON.stringify([swept, sweepMeta.status]),
+    'sweepInterrupted appends the restart entry to the dangling transcripts (flat and legacy dir)',
+    swept === 3,
+    String(swept),
   );
-  const orphanMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'work.c.orphan.result.json'), 'utf8'));
   report(
-    'sweepInterrupted synthesizes an interrupted result for a transcript-only flat run',
-    orphanMeta.status === 'interrupted' &&
-      orphanMeta.error === 'backend restarted while the sub-agent was running' &&
-      orphanMeta.parent === 'flatparent-header' &&
-      orphanMeta.transcript === path.join(flatDir, 'work.c.orphan.jsonl') &&
-      Math.abs(orphanMeta.startedAt - orphanMtime) < 2 &&
-      Math.abs(orphanMeta.finishedAt - orphanMtime) < 2,
-    JSON.stringify(orphanMeta),
+    'a second sweep counts nothing (idempotent)',
+    flatManager.sweepInterrupted() === 0,
+    String(flatManager.sweepInterrupted()),
   );
-  const legacyMeta = JSON.parse(fs.readFileSync(path.join(flatDir, 'legacy-orphan', 'result.json'), 'utf8'));
+  const sweptIds = ['work.b.sweep', 'work.c.orphan', 'legacy-orphan'];
   report(
-    'sweepInterrupted synthesizes an interrupted result for a transcript-only legacy dir',
-    legacyMeta.status === 'interrupted' &&
-      legacyMeta.id === 'legacy-orphan' &&
-      legacyMeta.error === 'backend restarted while the sub-agent was running' &&
-      legacyMeta.transcript === path.join(flatDir, 'legacy-orphan', 'transcript.jsonl'),
-    JSON.stringify(legacyMeta),
+    'swept rows show interrupted with the backend-restart error',
+    sweptIds.every(
+      (id) =>
+        sweepRowOf(id)?.status === 'interrupted' &&
+        sweepRowOf(id)?.error === 'backend restarted while the sub-agent was running',
+    ),
+    JSON.stringify(sweptIds.map((id) => [sweepRowOf(id)?.status, sweepRowOf(id)?.error])),
   );
+  report(
+    'the sweep leaves completed and failed transcripts and comp files untouched',
+    !transcriptEntries(path.join(flatDir, 'work.keepdone.jsonl')).some(
+      (e) => e?.customType === 'interrupted',
+    ) &&
+      !transcriptEntries(path.join(flatDir, 'work.keepfail.jsonl')).some(
+        (e) => e?.customType === 'interrupted',
+      ) &&
+      sweepRowOf('work.keepdone')?.status === 'completed' &&
+      sweepRowOf('work.keepfail')?.status === 'failed' &&
+      !transcriptEntries(path.join(flatDir, 'comp.demo.jsonl')).some((e) => e?.customType === 'interrupted'),
+    JSON.stringify([sweepRowOf('work.keepdone')?.status, sweepRowOf('work.keepfail')?.status]),
+  );
+  report(
+    'the sweep writes no result or report file anywhere',
+    fs
+      .readdirSync(flatDir, { recursive: true })
+      .every((f) => !f.endsWith('.result.json') && !f.endsWith('.report.txt')),
+    JSON.stringify(fs.readdirSync(flatDir, { recursive: true })),
+  );
+  flatManager.abortForParent(flatParentFile);
+  await sweepLiveWf.catch(() => {});
   const sweepGc = flatManager.gc({ session: flatParentFile });
   report(
-    'the synthesized interrupted rows are gc-able',
+    'the interrupted rows are gc-able',
     sweepGc.removed.some((r) => r.id === 'work.c.orphan') &&
-      sweepGc.removed.some((r) => r.id === 'legacy-orphan'),
+      sweepGc.removed.some((r) => r.id === 'legacy-orphan') &&
+      sweepGc.removed.some((r) => r.id === 'work.b.sweep'),
     JSON.stringify(sweepGc.removed.map((r) => r.id)),
   );
   report('flat storage fixtures cleaned up (empty parent folder pruned)', !fs.existsSync(flatDir));
@@ -2879,37 +3230,42 @@ async function managerTests() {
     });
     report('two-node workflow completes', scanAudit.ok, scanAudit.error);
     report(
-      'workflow return carries reports with absolute report paths per node',
-      typeof scanAudit.reports.scan === 'string' &&
-        path.isAbsolute(scanAudit.reports.scan) &&
-        typeof scanAudit.reports.audit === 'string' &&
-        path.isAbsolute(scanAudit.reports.audit),
-      JSON.stringify(scanAudit.reports),
+      'workflow return carries results with every node full text and no reports map',
+      scanAudit.reports === undefined &&
+        Array.isArray(scanAudit.results) &&
+        scanAudit.results.length === 2 &&
+        scanAudit.results.find((r) => r.id === 'scan')?.text === 'src/a.ts\nsrc/b.ts' &&
+        scanAudit.results.find((r) => r.id === 'audit')?.text === 'audit settled: all routes clean',
+      JSON.stringify(scanAudit.reports ?? scanAudit.results),
+    );
+    const scanAuditRuns = readChildRuns('parent-1').filter((r) => String(r.label).startsWith('scanaudit:'));
+    report(
+      'no report or result file is written; the transcript is the only artifact',
+      scanAuditRuns.length === 2 &&
+        scanAuditRuns.every((r) => fs.existsSync(r.transcript)) &&
+        fs
+          .readdirSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1'), { withFileTypes: true })
+          .every((e) => e.isFile() && e.name.endsWith('.jsonl')),
+      JSON.stringify(
+        fs
+          .readdirSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1'))
+          .filter((f) => !f.endsWith('.jsonl')),
+      ),
     );
     report(
-      'report.txt exists next to each child transcript',
-      fs.existsSync(scanAudit.reports.scan) &&
-        fs.existsSync(scanAudit.reports.audit) &&
-        scanAudit.reports.scan.endsWith('report.txt'),
-      JSON.stringify(scanAudit.reports),
+      'the child transcripts hold the final answers verbatim',
+      scanAuditRuns.find((r) => r.label === 'scanaudit:scan')?.result === 'src/a.ts\nsrc/b.ts' &&
+        scanAuditRuns.find((r) => r.label === 'scanaudit:audit')?.result ===
+          'audit settled: all routes clean',
+      JSON.stringify(scanAuditRuns.map((r) => [r.label, r.result])),
     );
+    const scanMeta = scanAuditRuns.find((r) => r.label === 'scanaudit:scan');
     report(
-      'report.txt holds the child final answer verbatim',
-      fs.readFileSync(scanAudit.reports.scan, 'utf8') === 'src/a.ts\nsrc/b.ts' &&
-        fs.readFileSync(scanAudit.reports.audit, 'utf8') === 'audit settled: all routes clean',
-      JSON.stringify([
-        fs.readFileSync(scanAudit.reports.scan, 'utf8'),
-        fs.readFileSync(scanAudit.reports.audit, 'utf8'),
-      ]),
-    );
-    const scanMeta = readChildResults('parent-1').find((r) => r.label === 'scanaudit:scan');
-    report(
-      'result.json carries report and no forum thread fields',
-      scanMeta?.report === scanAudit.reports.scan &&
-        scanMeta.forumThread === undefined &&
-        scanMeta.forumHandle === undefined &&
-        scanMeta.forumPosts === undefined,
-      JSON.stringify([scanMeta?.report, scanMeta?.forumThread, scanMeta?.forumHandle, scanMeta?.forumPosts]),
+      'the run facts carry no thread fields and the child leaves no artifact besides its transcript',
+      ['forumThread', 'forumHandle', 'forumPosts'].every((k) => !(k in (scanMeta ?? {}))) &&
+        Boolean(scanMeta?.transcript) &&
+        fs.existsSync(scanMeta.transcript),
+      JSON.stringify(scanMeta ?? null),
     );
     report(
       'no run thread is created: the configured store dir stays untouched (no runs/ directory)',
@@ -2918,22 +3274,39 @@ async function managerTests() {
     );
     report(
       'no summarizer child spawns',
-      !readChildResults('parent-1').some((r) => String(r.label).includes(':summarizer')),
-      JSON.stringify(readChildResults('parent-1').map((r) => r.label)),
+      !readChildRuns('parent-1').some((r) => String(r.label).includes(':summarizer')),
+      JSON.stringify(readChildRuns('parent-1').map((r) => r.label)),
     );
     const auditPrompt = childPrompts().find((p) => p.message.startsWith('report audit probe:'));
     report(
-      'dependent prompt carries the report reference block and the upstream manifest',
+      'dependent prompt carries the full upstream text plus the status-line manifest and no fetch/preview/path sentence',
       Boolean(auditPrompt) &&
-        auditPrompt.message.includes(
-          `[node 'scan' completed — report: ${scanAudit.reports.scan} — preview: src/a.ts src/b.ts]`,
-        ) &&
-        auditPrompt.message.includes('Upstream reports (fetch full text with the read tool):') &&
-        auditPrompt.message.includes(
-          `- node 'scan' (node:scan) completed — report: ${scanAudit.reports.scan} — preview: src/a.ts src/b.ts`,
-        ) &&
-        auditPrompt.message.includes('Previews truncate: read the report file before relying on it.'),
-      (auditPrompt?.message ?? '').slice(0, 160),
+        auditPrompt.message.includes('report audit probe: src/a.ts\nsrc/b.ts') &&
+        auditPrompt.message.includes("Upstream results:\n- 'scan' completed") &&
+        !auditPrompt.message.includes('fetch') &&
+        !auditPrompt.message.includes('preview') &&
+        !auditPrompt.message.includes('.txt'),
+      (auditPrompt?.message ?? '').slice(0, 200),
+    );
+    appendChildRule({ match: 'unref upstream probe', behavior: 'reply', reply: 'UPSTREAM-FULL-TEXT' });
+    const unrefWf = await reportManager.runWorkflow(parentId, {
+      name: 'unref',
+      tier: 'high',
+      nodes: [
+        { id: 'up', prompt: 'unref upstream probe' },
+        { id: 'down', needs: ['up'], prompt: 'unref downstream probe' },
+      ],
+    });
+    const unrefPrompt = childPrompts().find((p) => p.message.startsWith('unref downstream probe'));
+    report(
+      'an unreferenced need rides the prompt as a status line plus its full inline block',
+      unrefWf.ok &&
+        Boolean(unrefPrompt) &&
+        unrefPrompt.message.includes("Upstream results:\n- 'up' completed") &&
+        unrefPrompt.message.includes("'up' (completed):\nUPSTREAM-FULL-TEXT") &&
+        !unrefPrompt.message.includes('fetch') &&
+        !unrefPrompt.message.includes('preview'),
+      (unrefPrompt?.message ?? '').slice(-200),
     );
     const fanout = await reportManager.runWorkflow(parentId, {
       name: 'fanout',
@@ -2943,21 +3316,31 @@ async function managerTests() {
         { id: 'fan', needs: ['list'], forEach: 'list', prompt: 'report fan audit {{item}} closely' },
       ],
     });
+    const fanPrompt = childPrompts().find((p) => p.message.startsWith('report fan audit src/a.ts'));
     report(
-      'forEach node reports is an array of item-order paths with per-item answers',
+      'a forEach node prompt carries the upstream status line but not the stacked text (it rides {{item}})',
+      Boolean(fanPrompt) &&
+        fanout.ok &&
+        fanPrompt.message.includes("- 'list' completed") &&
+        !fanPrompt.message.includes("'list' (completed):") &&
+        fanPrompt.message.includes('src/a.ts'),
+      (fanPrompt?.message ?? '').slice(-160),
+    );
+    const fanResult = fanout.results.find((r) => r.id === 'fan');
+    report(
+      'forEach node results carry item-order texts inline',
       fanout.ok &&
-        Array.isArray(fanout.reports.fan) &&
-        fanout.reports.fan.length === 2 &&
-        fanout.reports.fan.every((p) => typeof p === 'string' && path.isAbsolute(p)) &&
-        fs.readFileSync(fanout.reports.fan[0], 'utf8').includes('src/a.ts') &&
-        !fs.readFileSync(fanout.reports.fan[0], 'utf8').includes('src/b.ts') &&
-        fs.readFileSync(fanout.reports.fan[1], 'utf8').includes('src/b.ts'),
-      JSON.stringify(fanout.reports.fan),
+        Array.isArray(fanResult?.items) &&
+        fanResult.items.length === 2 &&
+        fanResult.items[0]?.text.includes('src/a.ts') &&
+        !fanResult.items[0]?.text.includes('src/b.ts') &&
+        fanResult.items[1]?.text.includes('src/b.ts'),
+      JSON.stringify(fanResult?.items?.map((i) => i.text)),
     );
     report(
-      'single-instance upstream node reports its own path in the same map',
-      typeof fanout.reports.list === 'string' && fs.existsSync(fanout.reports.list),
-      JSON.stringify(fanout.reports.list),
+      'single-instance upstream node carries its text in the same results array',
+      fanout.results.find((r) => r.id === 'list')?.text === 'src/a.ts\nsrc/b.ts',
+      JSON.stringify(fanout.results.find((r) => r.id === 'list')?.text),
     );
     appendChildRule({ match: 'fan3 list probe', behavior: 'reply', reply: 'f3-alpha\nf3-beta\nf3-gamma' });
     appendChildRule({
@@ -2974,34 +3357,35 @@ async function managerTests() {
         { id: 'gather', needs: ['fan'], prompt: 'fan3 gather probe: {{fan}} then stop' },
       ],
     });
-    const fan3Paths = Array.isArray(fan3.reports.fan) ? fan3.reports.fan : [];
-    const fan3Joined = fan3Paths.join(', ');
-    const fan3Ref = `[node 'fan' completed — reports: ${fan3Joined} — preview: FAN3-HEAD`;
-    const fan3ManifestLine = `- node 'fan' (node:fan) completed — reports: ${fan3Joined} — preview: FAN3-HEAD`;
+    const fan3Result = fan3.results.find((r) => r.id === 'fan');
     const fan3Gather = childPrompts().find((p) => p.message.startsWith('fan3 gather probe:'));
     report(
-      'dependent on a forEach upstream gets the report paths, never the joined text',
+      'a dependent on a forEach upstream gets the stacked item texts including the tails',
       fan3.ok &&
         Boolean(fan3Gather) &&
-        fan3Gather.message.includes(fan3Ref) &&
-        fan3Gather.message.includes(fan3ManifestLine) &&
-        !fan3Gather.message.includes('FAN3-TAIL') &&
-        !fan3Gather.message.includes('z'.repeat(600)) &&
-        fan3Gather.message.length < 2600,
+        fan3Gather.message.includes('#1') &&
+        fan3Gather.message.includes('FAN3-TAIL') &&
+        (fan3Gather.message.match(/#/g) ?? []).length >= 3,
       `${fan3Gather?.message.length ?? 0} chars`,
     );
     report(
-      'forEach node reports map stays the 3-path item-order array',
-      fan3Paths.length === 3 &&
-        fan3Paths.every((p) => typeof p === 'string' && path.isAbsolute(p) && p.endsWith('report.txt')),
-      JSON.stringify(fan3Paths),
+      'the forEach results stay the 3 stacked items in item order',
+      Array.isArray(fan3Result?.items) &&
+        fan3Result.items.length === 3 &&
+        fan3Result.items.every((i, idx) => i.index === idx + 1) &&
+        fan3Result.items.every((i) => String(i.text).includes('FAN3-TAIL')),
+      JSON.stringify(fan3Result?.items?.map((i) => i.index)),
     );
     report(
-      'the full joined fan text lives on disk, outside the dependent prompt',
-      fan3.ok &&
-        fan3Paths.length === 3 &&
-        fan3Paths.every((p) => fs.readFileSync(p, 'utf8').includes('FAN3-TAIL')),
-      JSON.stringify(fan3Paths.map((p) => fs.existsSync(p))),
+      'nothing but transcripts lives on disk after the fan workflow',
+      fs
+        .readdirSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1'), { withFileTypes: true })
+        .every((e) => e.isFile() && e.name.endsWith('.jsonl')),
+      JSON.stringify(
+        fs
+          .readdirSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1'))
+          .filter((f) => !f.endsWith('.jsonl')),
+      ),
     );
     appendChildRule({ match: 'report fail probe', behavior: 'fail' });
     const failRep = await reportManager.runWorkflow(parentId, {
@@ -3019,43 +3403,54 @@ async function managerTests() {
         failRep.nodes.some((l) => l.startsWith('skipped\tafter') && l.includes("upstream 'boom' failed")),
       JSON.stringify([failRep.ok, failRep.error, failRep.nodes]),
     );
+    const boomRun = readChildRuns('parent-1').find((r) => r.label === 'failrep:boom');
     report(
-      'failed child report.txt holds the status and error lines',
-      typeof failRep.reports.boom === 'string' &&
-        fs.readFileSync(failRep.reports.boom, 'utf8') === 'status: failed\nerror: stub child failure',
-      typeof failRep.reports.boom === 'string' ? fs.readFileSync(failRep.reports.boom, 'utf8') : '',
+      'the failed child transcript ends with the error message and the return carries the failure inline',
+      boomRun?.status === 'failed' &&
+        boomRun?.error === 'stub child failure' &&
+        failRep.results.find((r) => r.id === 'boom')?.status === 'failed' &&
+        String(failRep.results.find((r) => r.id === 'boom')?.error ?? '').includes('stub child failure'),
+      JSON.stringify([boomRun?.status, boomRun?.error]),
     );
     report(
-      'skipped dependent has no report instance (null in the reports map)',
-      failRep.reports.after === null,
-      JSON.stringify(failRep.reports.after),
+      'the skipped dependent carries its skip reason inline',
+      failRep.results.find((r) => r.id === 'after')?.status === 'skipped' &&
+        failRep.results.find((r) => r.id === 'after')?.error === "skipped: upstream 'boom' failed",
+      JSON.stringify(failRep.results.find((r) => r.id === 'after')),
     );
     parityManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === parentId ? parentSession : null),
       limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
+      resolveTierConfig: tierFixture,
     });
-    const parity = await parityManager.runWorkflow(parentId, {
+    const paritySpec = {
       name: 'parity',
+      tier: 'high',
       nodes: [
-        { id: 'scan', prompt: 'report scan probe', model: 'stub/stub-pro', thinking: 'off' },
-        {
-          id: 'audit',
-          needs: ['scan'],
-          prompt: 'report audit probe: {{scan}}',
-          model: 'stub/stub-pro',
-          thinking: 'off',
-        },
+        { id: 'scan', prompt: 'report scan probe' },
+        { id: 'audit', needs: ['scan'], prompt: 'report audit probe: {{scan}}' },
       ],
-    });
+    };
+    const parityTextOf = async (tool, callId) =>
+      String(
+        await tool.execute(callId, { spec: paritySpec }).then(
+          (v) => v?.content?.[0]?.text ?? '',
+          (e) => String(e?.message ?? e),
+        ),
+      );
+    const storeParityText = await parityTextOf(
+      reportManager.toolsFor(parentId).find((t) => t.name === 'workflow'),
+      'wf-parity-store',
+    );
+    const plainParityText = await parityTextOf(
+      parityManager.toolsFor(parentId).find((t) => t.name === 'workflow'),
+      'wf-parity-plain',
+    );
     report(
-      'degraded parity: no forum store produces byte-identical reports',
-      parity.ok &&
-        typeof parity.reports.scan === 'string' &&
-        typeof parity.reports.audit === 'string' &&
-        fs.readFileSync(parity.reports.scan, 'utf8') === fs.readFileSync(scanAudit.reports.scan, 'utf8') &&
-        fs.readFileSync(parity.reports.audit, 'utf8') === fs.readFileSync(scanAudit.reports.audit, 'utf8'),
-      JSON.stringify([parity.ok, parity.error]),
+      'degraded parity: no forum store produces the identical tool result text',
+      storeParityText.length > 0 && storeParityText === plainParityText,
+      JSON.stringify([storeParityText.length, plainParityText.length]),
     );
     console.log('report files (child tool surface)');
     const childCustomTools = () =>
@@ -3081,7 +3476,7 @@ async function managerTests() {
           s.customTools.length === 0,
       ),
     );
-    const reportTranscripts = readChildResults('parent-1').map((r) =>
+    const reportTranscripts = readChildRuns('parent-1').map((r) =>
       r.transcript ? fs.readFileSync(r.transcript, 'utf8') : '',
     );
     report(
@@ -3116,20 +3511,21 @@ async function managerTests() {
       },
     });
     const renderText = String(rendered?.content?.[0]?.text ?? '');
-    const renderMeta = readChildResults('parent-1').find((r) => r.label === 'renderprobe:solo');
     report(
-      'workflow result text renders the reports section with the absolute path',
-      renderText.includes('reports:') &&
-        renderText.includes(`solo: ${renderMeta?.report}`) &&
-        renderText.includes('output (renderprobe/ok):'),
+      'the result text renders head, node lines and the full inline output with no reports section',
+      renderText.startsWith("workflow 'renderprobe' completed") &&
+        renderText.includes('nodes:\n  completed\tsolo') &&
+        renderText.includes('output (renderprobe/ok):\nstub sub-agent result: render probe') &&
+        !renderText.includes('reports:'),
       renderText.split('\n').slice(0, 8).join(' | '),
     );
     report(
-      'workflow result text drops the summary/thread/posts/notes sections',
+      'the result text drops the summary/thread/posts/notes/reports sections',
       !renderText.includes('summary:') &&
         !renderText.includes('run thread:') &&
         !renderText.includes('posts:') &&
-        !renderText.includes('notes:'),
+        !renderText.includes('notes:') &&
+        !renderText.includes('reports:'),
       renderText.split('\n').slice(0, 8).join(' | '),
     );
     let threadErr = '';
@@ -3161,19 +3557,15 @@ async function managerTests() {
       },
     });
     const renderFanText = String(renderedFan?.content?.[0]?.text ?? '');
-    const fanLine = renderFanText.match(/^ {2}fan: (.+)$/m)?.[1] ?? '';
-    const listLine = renderFanText.match(/^ {2}list: (.+)$/m)?.[1] ?? '';
-    const fanPaths = fanLine.split(', ');
     report(
-      'workflow result text renders forEach reports as comma-joined item-order paths',
-      fanPaths.length === 2 &&
-        fanPaths.every((p) => path.isAbsolute(p) && p.endsWith('report.txt')) &&
-        fs.readFileSync(fanPaths[0], 'utf8').includes('src/a.ts') &&
-        !fs.readFileSync(fanPaths[0], 'utf8').includes('src/b.ts') &&
-        fs.readFileSync(fanPaths[1], 'utf8').includes('src/b.ts') &&
-        path.isAbsolute(listLine) &&
-        listLine.endsWith('report.txt'),
-      `${fanLine} | ${listLine}`,
+      'the fan section stacks #1 and #2 in order with full texts and the list node stays inline',
+      renderFanText.includes(
+        'output (renderfan/ok):\n#1\nstub sub-agent result: report fan audit src/a.ts closely',
+      ) &&
+        renderFanText.includes('#2\nstub sub-agent result: report fan audit src/b.ts closely') &&
+        renderFanText.indexOf('#1') < renderFanText.indexOf('#2') &&
+        renderFanText.includes('list (completed)\nsrc/a.ts\nsrc/b.ts'),
+      renderFanText.split('\n').slice(0, 12).join(' | '),
     );
     const renderNull = await wfTool
       .execute('wf-render-3', {
@@ -3182,7 +3574,9 @@ async function managerTests() {
           tier: 'high',
           nodes: [
             { id: 'boom', prompt: 'report fail probe' },
+            { id: 'good', prompt: 'report render good probe' },
             { id: 'after', needs: ['boom'], prompt: 'never runs after boom' },
+            { id: 'tail', needs: ['good'], prompt: 'report render tail probe' },
           ],
         },
       })
@@ -3192,11 +3586,12 @@ async function managerTests() {
       );
     const renderNullText = String(renderNull?.message ?? '');
     report(
-      'workflow result text renders a null report slot as a dash',
+      'the failed node and the skipped dependent render their error and skip reason inline',
       renderNull instanceof Error &&
-        /^ {2}after: -$/m.test(renderNullText) &&
-        /^ {2}boom: \//m.test(renderNullText),
-      renderNullText.split('\n').slice(1, 5).join(' | '),
+        /^boom \(failed\): .*stub child failure$/m.test(renderNullText) &&
+        renderNullText.includes("after (skipped): skipped: upstream 'boom' failed") &&
+        !renderNullText.includes('reports:'),
+      renderNullText.split('\n').slice(1, 6).join(' | '),
     );
     const renderEmpty = await wfTool
       .execute('wf-render-4', {
@@ -3215,11 +3610,12 @@ async function managerTests() {
       );
     const renderEmptyText = String(renderEmpty?.message ?? '');
     report(
-      'workflow result text renders an empty forEach reports array as a dash',
+      'a forEach node over a failed upstream renders its own failure inline without spawning fan items',
       renderEmpty instanceof Error &&
-        /^ {2}fan: -$/m.test(renderEmptyText) &&
-        /^ {2}up: \//m.test(renderEmptyText),
-      renderEmptyText.split('\n').slice(1, 5).join(' | '),
+        renderEmptyText.includes('did not complete: up: renderempty:up: stub child failure') &&
+        renderEmptyText.includes("failed\tfan (forEach upstream 'up' failed)") &&
+        /^up \(failed\): .*stub child failure$/m.test(renderEmptyText),
+      renderEmptyText.split('\n').slice(0, 6).join(' | '),
     );
     console.log('forum board surface (main tools over the v2 store)');
     const plainWrite = reportManager.toolsFor(parentId).find((t) => t.name === 'forum-write');
@@ -3848,21 +4244,23 @@ async function httpTests() {
       `${JSON.stringify({ type: 'session', id: 's', timestamp: new Date().toISOString(), cwd: TMP })}\n`,
     );
     fs.mkdirSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1'), { recursive: true });
-    fs.writeFileSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'transcript.jsonl'), '{}\n');
-    fs.writeFileSync(
-      path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'result.json'),
-      `${JSON.stringify({ id: 'child-1', status: 'completed', label: 'hidden-run', result: 'secret', prompt: 'p', startedAt: Date.now(), finishedAt: Date.now() })}\n`,
-    );
+    seedTranscript(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'transcript.jsonl'), {
+      id: 'child-1',
+      parent: 'hidden',
+      label: 'hidden-run',
+      prompt: 'p',
+      reply: 'secret',
+      startedAt: Date.now() - 5000,
+    });
     fs.mkdirSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent'), { recursive: true });
-    fs.writeFileSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl'), '{}\n');
-    fs.writeFileSync(
-      path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.result.json'),
-      `${JSON.stringify({ id: 'work.a.r1', status: 'completed', label: 'flat-run', result: 'flat result', prompt: 'p', startedAt: Date.now(), finishedAt: Date.now() })}\n`,
-    );
-    fs.writeFileSync(
-      path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.report.txt'),
-      'flat report\n',
-    );
+    seedTranscript(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl'), {
+      id: 'work.a.r1',
+      parent: 'flatparent',
+      label: 'flat-run',
+      prompt: 'p',
+      reply: 'flat result',
+      startedAt: Date.now() - 5000,
+    });
     fs.writeFileSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'comp.demo.jsonl'), '{}\n');
 
     const sessions = await getJson(port, '/api/sessions');
@@ -3901,8 +4299,8 @@ async function httpTests() {
     );
     report(
       'dry run did not delete',
-      fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'result.json')) &&
-        fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.result.json')),
+      fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'transcript.jsonl')) &&
+        fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl')),
     );
 
     const wiped = await postJson(port, '/api/subagents/gc', { all: true });

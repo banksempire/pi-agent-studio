@@ -211,22 +211,7 @@ export class SessionManager {
     }
     const entries = parseSessionEntries(raw.toString('utf8'));
     if (entries[0]?.type === 'session') return new SessionManager('/', dir, target);
-    const manager = new SessionManager('/', null, null);
-    const ts = new Date().toISOString();
-    manager.dir = dir;
-    manager.file = path.join(dir, `${ts.replace(/[:.]/g, '-')}_${manager.sessionId}.jsonl`);
-    manager.pendingHeader = { type: 'session', id: manager.sessionId, timestamp: ts, cwd: '/' };
-    manager.loadedEntries = entries;
-    return manager;
-  }
-
-  flushPending() {
-    if (!this.pendingHeader) return;
-    const lines = [JSON.stringify(this.pendingHeader)];
-    for (const e of this.loadedEntries ?? []) lines.push(JSON.stringify(e));
-    fs.writeFileSync(this.file, `${lines.join('\n')}\n`);
-    this.pendingHeader = null;
-    this.loadedEntries = null;
+    throw new Error(`Session file is not a valid pi session: ${target}`);
   }
 
   static inMemory(cwd) {
@@ -240,7 +225,6 @@ export class SessionManager {
   appendCustomEntry(customType, data) {
     if (!this.file) return '';
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    this.flushPending();
     const id = `stub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     fs.appendFileSync(
       this.file,
@@ -259,7 +243,6 @@ export class SessionManager {
   appendModelChange(provider, modelId) {
     if (!this.file) return '';
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    this.flushPending();
     const id = `stub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     fs.appendFileSync(
       this.file,
@@ -278,7 +261,6 @@ export class SessionManager {
   appendThinkingLevelChange(thinkingLevel) {
     if (!this.file) return '';
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    this.flushPending();
     const id = `stub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     fs.appendFileSync(
       this.file,

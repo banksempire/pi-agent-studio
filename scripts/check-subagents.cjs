@@ -3543,7 +3543,17 @@ async function managerTests() {
   fs.writeFileSync(emptyTranscriptFile, '');
   const nohdrBytes = fs.readFileSync(nohdrFile);
   const nohdrNames = fs.readdirSync(flatDir).sort();
-  const swept = flatManager.sweepInterrupted();
+  const sweepConsoleErrors = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => {
+    sweepConsoleErrors.push(args);
+  };
+  let swept;
+  try {
+    swept = flatManager.sweepInterrupted();
+  } finally {
+    console.error = originalConsoleError;
+  }
   report(
     'sweepInterrupted appends the restart entry to the dangling transcripts (flat and legacy dir)',
     swept === 3,
@@ -3554,6 +3564,11 @@ async function managerTests() {
     'a header-less transcript lists like any transcript with startedAt null and interrupted status',
     nohdrRow?.id === 'work.nohdr' && nohdrRow?.status === 'interrupted' && nohdrRow?.startedAt === null,
     JSON.stringify([nohdrRow?.status, nohdrRow?.startedAt, nohdrRow?.label]),
+  );
+  report(
+    'the sweep stays silent on a header-less transcript (no console.error during the sweep)',
+    sweepConsoleErrors.length === 0,
+    JSON.stringify(sweepConsoleErrors.map((args) => args.map(String).join(' '))),
   );
   report(
     'the sweep leaves a header-less transcript untouched (same file names, same bytes, no count)',

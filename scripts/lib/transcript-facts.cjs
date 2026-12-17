@@ -21,8 +21,6 @@ function transcriptFacts(file) {
   let header = null;
   let book = null;
   let interruptedEntry = null;
-  let modelChange = null;
-  let thinkingChange = null;
   let firstUser = null;
   let lastAssistant = null;
   let lastSettled = null;
@@ -42,8 +40,6 @@ function transcriptFacts(file) {
     lastSettled = e;
     if (e.type === 'session') header = e;
     else if (e.type === 'custom' && e.customType === 'subagent-run') book = e;
-    else if (e.type === 'model_change') modelChange = e;
-    else if (e.type === 'thinking_level_change') thinkingChange = e;
     else if (e.type === 'message' && e.message?.role === 'user') firstUser = firstUser ?? e.message;
     else if (e.type === 'message' && e.message?.role === 'assistant') lastAssistant = e.message;
   }
@@ -77,10 +73,6 @@ function transcriptFacts(file) {
     thinkingApplied: book?.data?.thinkingApplied ?? null,
     mode: book?.data?.mode ?? null,
     branch: book?.data?.branch ?? null,
-    rowModel: modelChange
-      ? `${modelChange.provider}/${modelChange.modelId}`
-      : (book?.data?.modelApplied ?? null),
-    rowThinking: thinkingChange ? thinkingChange.thinkingLevel : (book?.data?.thinkingApplied ?? null),
     prompt: textOf(firstUser?.content ?? []),
     result: textOf(lastAssistant?.content ?? []),
     status,

@@ -3070,6 +3070,12 @@ async function managerTests() {
       dryOrphan.bytes === orphanBytes,
     JSON.stringify([dryOrphan.removed, dryOrphan.bytes, orphanBytes]),
   );
+  const beforeOrphan = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
+  report(
+    'gc --before 1h skips a fresh orphan stem (the cutoff applies to the debris mtime)',
+    beforeOrphan.ok && beforeOrphan.removed.length === 0,
+    JSON.stringify(beforeOrphan.removed.map((r) => r.id)),
+  );
   flatManager.gc({ session: flatParentFile });
   report(
     'gc removes the orphan stem result and report files',

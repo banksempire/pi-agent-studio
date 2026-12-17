@@ -1717,12 +1717,17 @@ export function createSubagentManager({
         if (runs.has(stem)) continue;
         if (isLive(stem, null)) continue;
         let orphanBytes = 0;
+        let orphanAt = 0;
         for (const suffix of ['.result.json', '.report.txt']) {
           try {
             const f = path.join(pdir, `${stem}${suffix}`);
-            if (existsSync(f)) orphanBytes += statSync(f).size;
+            if (!existsSync(f)) continue;
+            const st = statSync(f);
+            orphanBytes += st.size;
+            orphanAt = Math.max(orphanAt, st.mtimeMs);
           } catch {}
         }
+        if (cutoff !== null && (!orphanAt || orphanAt > cutoff)) continue;
         try {
           if (!dryRun)
             for (const suffix of ['.result.json', '.report.txt'])

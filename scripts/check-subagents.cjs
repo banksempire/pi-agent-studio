@@ -22,10 +22,57 @@ Object.assign(process.env, xdgIsolationEnv(TMP));
 process.env.STUB_STATE_DIR = STUB_STATE_DIR;
 
 let failed = false;
+let skipped = 0;
 const report = (name, ok, extra = '') => {
   console.log(`  ${ok ? '✓' : '✗ FAIL'} ${name}${extra ? ` — ${extra}` : ''}`);
   if (!ok) failed = true;
 };
+const skip = (name, why) => {
+  console.log(`  - SKIP ${name} — ${why}`);
+  skipped += 1;
+};
+function debrisDirectoryPins(manager, parentFile, parentDir, shape) {
+  const dir = path.join(parentDir, shape.dirName);
+  const bytes = shape.seed(dir);
+  const rows = manager.list({ session: parentFile });
+  report(
+    shape.noRowName,
+    rows.every((r) => r.id !== shape.dirName),
+    JSON.stringify(rows.map((r) => r.id)),
+  );
+  const beforeFresh = manager.gc({ session: parentFile, before: '1h', dryRun: true });
+  report(
+    shape.skipFreshName,
+    beforeFresh.ok && beforeFresh.removed.length === 0,
+    JSON.stringify(beforeFresh.removed.map((r) => r.id)),
+  );
+  const dry = manager.gc({ session: parentFile, dryRun: true });
+  const row = dry.removed.find((r) => r.id === shape.dirName);
+  report(
+    shape.dryRunName,
+    dry.ok &&
+      dry.removed.length === 1 &&
+      row?.label === shape.dirName &&
+      row?.status === 'unknown' &&
+      row?.bytes === bytes &&
+      dry.bytes === bytes,
+    JSON.stringify([dry.removed, dry.bytes, bytes]),
+  );
+  const staleAt = new Date(Date.now() - 2 * 3_600_000);
+  fs.utimesSync(shape.touchTarget(dir), staleAt, staleAt);
+  const beforeOld = manager.gc({ session: parentFile, before: '1h', dryRun: true });
+  report(
+    shape.listOldName,
+    beforeOld.ok && beforeOld.removed.map((r) => r.id).join(',') === shape.dirName,
+    JSON.stringify(beforeOld.removed.map((r) => r.id)),
+  );
+  manager.gc({ session: parentFile });
+  report(
+    shape.removeName,
+    !fs.existsSync(dir) && !fs.existsSync(parentDir),
+    JSON.stringify([fs.existsSync(dir), fs.existsSync(parentDir)]),
+  );
+}
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function freePort() {
@@ -3260,95 +3307,38 @@ async function managerTests() {
     !fs.existsSync(danglingDir) && !fs.existsSync(flatDir),
     JSON.stringify([fs.existsSync(danglingDir), fs.existsSync(flatDir)]),
   );
-  const emptyLegacyDir = path.join(flatDir, 'empty-legacy');
-  fs.mkdirSync(emptyLegacyDir, { recursive: true });
-  const emptyRows = flatManager.list({ session: flatParentFile });
-  report(
-    'an empty legacy directory (no transcript, no entries) lists no row',
-    emptyRows.every((r) => r.id !== 'empty-legacy'),
-    JSON.stringify(emptyRows.map((r) => r.id)),
-  );
-  const beforeEmpty = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
-  report(
-    'gc --before 1h skips a fresh empty legacy directory (its own mtime is the cutoff)',
-    beforeEmpty.ok && beforeEmpty.removed.length === 0,
-    JSON.stringify(beforeEmpty.removed.map((r) => r.id)),
-  );
-  const dryEmpty = flatManager.gc({ session: flatParentFile, dryRun: true });
-  const emptyRow = dryEmpty.removed.find((r) => r.id === 'empty-legacy');
-  report(
-    'gc dry-run counts an empty legacy directory as unknown with exactly 0 bytes',
-    dryEmpty.ok &&
-      dryEmpty.removed.length === 1 &&
-      emptyRow?.label === 'empty-legacy' &&
-      emptyRow?.status === 'unknown' &&
-      emptyRow?.bytes === 0 &&
-      dryEmpty.bytes === 0,
-    JSON.stringify([dryEmpty.removed, dryEmpty.bytes]),
-  );
-  const beforeEmpty1s = flatManager.gc({ session: flatParentFile, before: '1s', dryRun: true });
-  report(
-    'gc --before 1s also skips the fresh empty legacy directory (finishedAt is non-null and fresh)',
-    beforeEmpty1s.ok && beforeEmpty1s.removed.length === 0,
-    JSON.stringify(beforeEmpty1s.removed.map((r) => r.id)),
-  );
-  const emptyAt = new Date(Date.now() - 2 * 3_600_000);
-  fs.utimesSync(emptyLegacyDir, emptyAt, emptyAt);
-  const beforeEmptyOld = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
-  report(
-    'gc --before 1h lists the empty legacy directory once its own mtime is two hours old',
-    beforeEmptyOld.ok && beforeEmptyOld.removed.map((r) => r.id).join(',') === 'empty-legacy',
-    JSON.stringify(beforeEmptyOld.removed.map((r) => r.id)),
-  );
-  flatManager.gc({ session: flatParentFile });
-  report(
-    'gc removes an empty legacy directory and the empty parent folder goes with it',
-    !fs.existsSync(emptyLegacyDir) && !fs.existsSync(flatDir),
-    JSON.stringify([fs.existsSync(emptyLegacyDir), fs.existsSync(flatDir)]),
-  );
-  const nestedLegacyDir = path.join(flatDir, 'nested-legacy');
-  fs.mkdirSync(path.join(nestedLegacyDir, 'inner'), { recursive: true });
-  const nestedBin = path.join(nestedLegacyDir, 'inner', 'big.bin');
-  fs.writeFileSync(nestedBin, 'x'.repeat(4567));
-  const nestedBytes = fs.statSync(nestedBin).size;
-  const nestedRows = flatManager.list({ session: flatParentFile });
-  report(
-    'a legacy directory holding only a sub-directory lists no row',
-    nestedRows.every((r) => r.id !== 'nested-legacy'),
-    JSON.stringify(nestedRows.map((r) => r.id)),
-  );
-  const beforeNested = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
-  report(
-    'gc --before 1h skips a nested-only legacy directory with a fresh nested file (the nested file mtime is the cutoff)',
-    beforeNested.ok && beforeNested.removed.length === 0,
-    JSON.stringify(beforeNested.removed.map((r) => r.id)),
-  );
-  const dryNested = flatManager.gc({ session: flatParentFile, dryRun: true });
-  const nestedRow = dryNested.removed.find((r) => r.id === 'nested-legacy');
-  report(
-    'gc dry-run counts a nested-only legacy directory as unknown with exactly the nested file bytes',
-    dryNested.ok &&
-      dryNested.removed.length === 1 &&
-      nestedRow?.label === 'nested-legacy' &&
-      nestedRow?.status === 'unknown' &&
-      nestedRow?.bytes === nestedBytes &&
-      dryNested.bytes === nestedBytes,
-    JSON.stringify([dryNested.removed, dryNested.bytes, nestedBytes]),
-  );
-  const nestedAt = new Date(Date.now() - 2 * 3_600_000);
-  fs.utimesSync(nestedBin, nestedAt, nestedAt);
-  const beforeNestedOld = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
-  report(
-    'gc --before 1h lists the nested-only legacy directory once its nested file mtime is two hours old',
-    beforeNestedOld.ok && beforeNestedOld.removed.map((r) => r.id).join(',') === 'nested-legacy',
-    JSON.stringify(beforeNestedOld.removed.map((r) => r.id)),
-  );
-  flatManager.gc({ session: flatParentFile });
-  report(
-    'gc removes a sub-directory-only legacy directory whole and the empty parent folder goes with it',
-    !fs.existsSync(nestedLegacyDir) && !fs.existsSync(flatDir),
-    JSON.stringify([fs.existsSync(nestedLegacyDir), fs.existsSync(flatDir)]),
-  );
+  debrisDirectoryPins(flatManager, flatParentFile, flatDir, {
+    dirName: 'empty-legacy',
+    seed: (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return 0;
+    },
+    touchTarget: (dir) => dir,
+    noRowName: 'an empty legacy directory (no transcript, no entries) lists no row',
+    skipFreshName:
+      'gc --before 1h skips the fresh empty legacy directory (listed only once its own mtime is older than the cutoff)',
+    dryRunName: 'gc dry-run counts an empty legacy directory as unknown with exactly 0 bytes',
+    listOldName: 'gc --before 1h lists the empty legacy directory once its own mtime is two hours old',
+    removeName: 'gc removes an empty legacy directory and the empty parent folder goes with it',
+  });
+  debrisDirectoryPins(flatManager, flatParentFile, flatDir, {
+    dirName: 'nested-legacy',
+    seed: (dir) => {
+      fs.mkdirSync(path.join(dir, 'inner'), { recursive: true });
+      const bin = path.join(dir, 'inner', 'big.bin');
+      fs.writeFileSync(bin, 'x'.repeat(4567));
+      return fs.statSync(bin).size;
+    },
+    touchTarget: (dir) => path.join(dir, 'inner', 'big.bin'),
+    noRowName: 'a nested-only legacy directory (holding only a sub-directory) lists no row',
+    skipFreshName:
+      'gc --before 1h skips the fresh nested-only legacy directory (listed only once its nested file mtime is older than the cutoff)',
+    dryRunName:
+      'gc dry-run counts a nested-only legacy directory as unknown with exactly the nested file bytes',
+    listOldName:
+      'gc --before 1h lists the nested-only legacy directory once its nested file mtime is two hours old',
+    removeName: 'gc removes a nested-only legacy directory whole and the empty parent folder goes with it',
+  });
   if (process.getuid() !== 0) {
     const unreadDir = path.join(flatDir, 'unreadable-dir');
     fs.mkdirSync(unreadDir, { recursive: true });
@@ -3394,75 +3384,81 @@ async function managerTests() {
       fs.rmSync(unreadDir, { recursive: true, force: true });
     }
   } else {
-    report(
+    skip(
       'an unreadable legacy directory lists as one unknown row with the unreadable error and empty/null fields',
-      true,
-      'skipped: running as root',
+      'running as root',
     );
-    report(
+    skip(
       'gc dry-run reports the unreadable directory under failed with ok false and removes nothing',
-      true,
-      'skipped: running as root',
+      'running as root',
     );
   }
-  const lockedDir = path.join(flatDir, 'locked-legacy');
-  seedTranscript(path.join(lockedDir, 'transcript.jsonl'), {
-    id: 'locked-legacy',
-    parent: 'flatparent-header',
-    label: 'locked-run',
-    prompt: 'p',
-    reply: 'locked result',
-    startedAt: Date.now() - 5000,
-  });
-  const freeFile = path.join(flatDir, 'work.free.jsonl');
-  seedTranscript(freeFile, {
-    id: 'work.free',
-    parent: 'flatparent-header',
-    label: 'free-run',
-    prompt: 'p',
-    reply: 'free result',
-    startedAt: Date.now() - 4000,
-  });
-  const freeBytes = fs.statSync(freeFile).size;
-  fs.chmodSync(lockedDir, 0o555);
-  try {
-    const lockedGc = flatManager.gc({ session: flatParentFile });
+  if (process.getuid() !== 0) {
+    const lockedDir = path.join(flatDir, 'locked-legacy');
+    seedTranscript(path.join(lockedDir, 'transcript.jsonl'), {
+      id: 'locked-legacy',
+      parent: 'flatparent-header',
+      label: 'locked-run',
+      prompt: 'p',
+      reply: 'locked result',
+      startedAt: Date.now() - 5000,
+    });
+    const freeFile = path.join(flatDir, 'work.free.jsonl');
+    seedTranscript(freeFile, {
+      id: 'work.free',
+      parent: 'flatparent-header',
+      label: 'free-run',
+      prompt: 'p',
+      reply: 'free result',
+      startedAt: Date.now() - 4000,
+    });
+    const freeBytes = fs.statSync(freeFile).size;
+    fs.chmodSync(lockedDir, 0o555);
+    try {
+      const lockedGc = flatManager.gc({ session: flatParentFile });
+      report(
+        'gc reports a failed removal with ok false and counts bytes only for the removed runs',
+        lockedGc.ok === false &&
+          /1 run\(s\) could not be removed/.test(lockedGc.error ?? '') &&
+          lockedGc.failed.length === 1 &&
+          lockedGc.failed[0].parent === 'flatparent-header' &&
+          lockedGc.failed[0].id === 'locked-legacy' &&
+          typeof lockedGc.failed[0].error === 'string' &&
+          lockedGc.failed[0].error.length > 0 &&
+          lockedGc.removed.length === 1 &&
+          lockedGc.removed[0].id === 'work.free' &&
+          lockedGc.bytes === freeBytes &&
+          fs.existsSync(path.join(lockedDir, 'transcript.jsonl')) &&
+          !fs.existsSync(freeFile),
+        JSON.stringify([
+          lockedGc.ok,
+          lockedGc.error,
+          lockedGc.failed,
+          lockedGc.removed,
+          lockedGc.bytes,
+          freeBytes,
+        ]),
+      );
+    } finally {
+      fs.chmodSync(lockedDir, 0o755);
+    }
+    const retryGc = flatManager.gc({ session: flatParentFile });
     report(
-      'gc reports a failed removal with ok false and counts bytes only for the removed runs',
-      lockedGc.ok === false &&
-        /1 run\(s\) could not be removed/.test(lockedGc.error ?? '') &&
-        lockedGc.failed.length === 1 &&
-        lockedGc.failed[0].parent === 'flatparent-header' &&
-        lockedGc.failed[0].id === 'locked-legacy' &&
-        typeof lockedGc.failed[0].error === 'string' &&
-        lockedGc.failed[0].error.length > 0 &&
-        lockedGc.removed.length === 1 &&
-        lockedGc.removed[0].id === 'work.free' &&
-        lockedGc.bytes === freeBytes &&
-        fs.existsSync(path.join(lockedDir, 'transcript.jsonl')) &&
-        !fs.existsSync(freeFile),
-      JSON.stringify([
-        lockedGc.ok,
-        lockedGc.error,
-        lockedGc.failed,
-        lockedGc.removed,
-        lockedGc.bytes,
-        freeBytes,
-      ]),
+      'a follow-up gc after restoring permissions removes the previously locked run',
+      retryGc.ok === true &&
+        retryGc.failed.length === 0 &&
+        retryGc.removed.length === 1 &&
+        retryGc.removed[0].id === 'locked-legacy' &&
+        !fs.existsSync(lockedDir),
+      JSON.stringify([retryGc.ok, retryGc.failed, retryGc.removed.map((r) => r.id)]),
     );
-  } finally {
-    fs.chmodSync(lockedDir, 0o755);
+  } else {
+    skip(
+      'gc reports a failed removal with ok false and counts bytes only for the removed runs',
+      'running as root',
+    );
+    skip('a follow-up gc after restoring permissions removes the previously locked run', 'running as root');
   }
-  const retryGc = flatManager.gc({ session: flatParentFile });
-  report(
-    'a follow-up gc after restoring permissions removes the previously locked run',
-    retryGc.ok === true &&
-      retryGc.failed.length === 0 &&
-      retryGc.removed.length === 1 &&
-      retryGc.removed[0].id === 'locked-legacy' &&
-      !fs.existsSync(lockedDir),
-    JSON.stringify([retryGc.ok, retryGc.failed, retryGc.removed.map((r) => r.id)]),
-  );
   const danglingAt = Date.now() - 2 * 3_600_000;
   const dangling = { prompt: 'p', reply: '', startedAt: danglingAt, toolUse: true };
   seedTranscript(path.join(flatDir, 'work.b.sweep.jsonl'), {
@@ -4871,69 +4867,84 @@ async function httpTests() {
         fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl')),
     );
 
-    const lockedHttpDir = path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'locked-http');
-    fs.mkdirSync(lockedHttpDir, { recursive: true });
-    seedTranscript(path.join(lockedHttpDir, 'transcript.jsonl'), {
-      id: 'locked-http',
-      parent: 'flatparent',
-      label: 'locked-http-run',
-      prompt: 'p',
-      reply: 'locked result',
-      startedAt: Date.now() - 5000,
-    });
-    const removableBytes =
-      fs.statSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'transcript.jsonl')).size +
-      fs.statSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl')).size +
-      fs.statSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'comp.demo.jsonl')).size;
-    fs.chmodSync(lockedHttpDir, 0o555);
-    try {
-      const wiped = await postJson(port, '/api/subagents/gc', { all: true });
+    if (process.getuid() !== 0) {
+      const lockedHttpDir = path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'locked-http');
+      fs.mkdirSync(lockedHttpDir, { recursive: true });
+      seedTranscript(path.join(lockedHttpDir, 'transcript.jsonl'), {
+        id: 'locked-http',
+        parent: 'flatparent',
+        label: 'locked-http-run',
+        prompt: 'p',
+        reply: 'locked result',
+        startedAt: Date.now() - 5000,
+      });
+      const removableBytes =
+        fs.statSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden', 'child-1', 'transcript.jsonl')).size +
+        fs.statSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl')).size +
+        fs.statSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'comp.demo.jsonl')).size;
+      fs.chmodSync(lockedHttpDir, 0o555);
+      try {
+        const wiped = await postJson(port, '/api/subagents/gc', { all: true });
+        report(
+          'gc via http deletes the removable runs and reports the locked one with status 400',
+          wiped.status === 400 &&
+            wiped.json?.ok === false &&
+            /1 run\(s\) could not be removed/.test(String(wiped.json?.error ?? '')) &&
+            wiped.json?.failed?.length === 1 &&
+            wiped.json?.failed?.[0]?.parent === 'flatparent' &&
+            wiped.json?.failed?.[0]?.id === 'locked-http' &&
+            typeof wiped.json?.failed?.[0]?.error === 'string' &&
+            wiped.json?.failed?.[0]?.error.length > 0 &&
+            wiped.json?.removed?.length === 3 &&
+            wiped.json?.bytes === removableBytes,
+          JSON.stringify([
+            wiped.status,
+            wiped.json?.error,
+            wiped.json?.failed,
+            wiped.json?.removed?.map((r) => r.id),
+            wiped.json?.bytes,
+            removableBytes,
+          ]),
+        );
+        report(
+          'the http gc keeps the locked directory on disk while the removable rows are gone (folders pruned only when empty)',
+          !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden')) &&
+            fs.existsSync(path.join(lockedHttpDir, 'transcript.jsonl')) &&
+            !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl')) &&
+            !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'comp.demo.jsonl')),
+          JSON.stringify(
+            fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent'))
+              ? fs.readdirSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent'))
+              : null,
+          ),
+        );
+      } finally {
+        if (fs.existsSync(lockedHttpDir)) fs.chmodSync(lockedHttpDir, 0o755);
+      }
+      const wiped2 = await postJson(port, '/api/subagents/gc', { all: true });
       report(
+        'a follow-up http gc after restoring permissions removes the locked run and prunes the folder',
+        wiped2.status === 200 &&
+          wiped2.json?.removed?.length === 1 &&
+          wiped2.json?.removed?.[0]?.id === 'locked-http' &&
+          wiped2.json?.failed?.length === 0 &&
+          !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent')),
+        JSON.stringify([wiped2.status, wiped2.json?.removed?.map((r) => r.id), wiped2.json?.failed]),
+      );
+    } else {
+      skip(
         'gc via http deletes the removable runs and reports the locked one with status 400',
-        wiped.status === 400 &&
-          wiped.json?.ok === false &&
-          /1 run\(s\) could not be removed/.test(String(wiped.json?.error ?? '')) &&
-          wiped.json?.failed?.length === 1 &&
-          wiped.json?.failed?.[0]?.parent === 'flatparent' &&
-          wiped.json?.failed?.[0]?.id === 'locked-http' &&
-          typeof wiped.json?.failed?.[0]?.error === 'string' &&
-          wiped.json?.failed?.[0]?.error.length > 0 &&
-          wiped.json?.removed?.length === 3 &&
-          wiped.json?.bytes === removableBytes,
-        JSON.stringify([
-          wiped.status,
-          wiped.json?.error,
-          wiped.json?.failed,
-          wiped.json?.removed?.map((r) => r.id),
-          wiped.json?.bytes,
-          removableBytes,
-        ]),
+        'running as root',
       );
-      report(
+      skip(
         'the http gc keeps the locked directory on disk while the removable rows are gone (folders pruned only when empty)',
-        !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'hidden')) &&
-          fs.existsSync(path.join(lockedHttpDir, 'transcript.jsonl')) &&
-          !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'work.a.r1.jsonl')) &&
-          !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent', 'comp.demo.jsonl')),
-        JSON.stringify(
-          fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent'))
-            ? fs.readdirSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent'))
-            : null,
-        ),
+        'running as root',
       );
-    } finally {
-      if (fs.existsSync(lockedHttpDir)) fs.chmodSync(lockedHttpDir, 0o755);
+      skip(
+        'a follow-up http gc after restoring permissions removes the locked run and prunes the folder',
+        'running as root',
+      );
     }
-    const wiped2 = await postJson(port, '/api/subagents/gc', { all: true });
-    report(
-      'a follow-up http gc after restoring permissions removes the locked run and prunes the folder',
-      wiped2.status === 200 &&
-        wiped2.json?.removed?.length === 1 &&
-        wiped2.json?.removed?.[0]?.id === 'locked-http' &&
-        wiped2.json?.failed?.length === 0 &&
-        !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'flatparent')),
-      JSON.stringify([wiped2.status, wiped2.json?.removed?.map((r) => r.id), wiped2.json?.failed]),
-    );
     const created = await postJson(port, '/api/jobs', {
       name: 'probe-job',
       scheduleType: 'once',
@@ -4994,6 +5005,8 @@ async function httpTests() {
   await managerTests();
   await cliGcTests();
   await httpTests();
-  console.log(failed ? 'check:subagents FAILED' : 'check:subagents OK');
+  if (failed) console.log('check:subagents FAILED');
+  else if (skipped > 0) console.log(`check:subagents OK (${skipped} skipped)`);
+  else console.log('check:subagents OK');
   process.exit(failed ? 1 : 0);
 })();

@@ -210,8 +210,10 @@ export class SessionManager {
       return manager;
     }
     const entries = parseSessionEntries(raw.toString('utf8'));
-    if (entries[0]?.type === 'session') return new SessionManager('/', dir, target);
-    throw new Error(`Session file is not a valid pi session: ${target}`);
+    if (entries[0]?.type === 'session' && typeof entries[0]?.id === 'string') {
+      return new SessionManager('/', dir, target);
+    }
+    throw new Error(`Session file is not a valid pi session: ${path.resolve(target)}`);
   }
 
   static inMemory(cwd) {

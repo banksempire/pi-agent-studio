@@ -3577,6 +3577,62 @@ async function managerTests() {
       JSON.stringify(fs.readdirSync(flatDir).sort()) === JSON.stringify(nohdrNames),
     JSON.stringify([swept, fs.readdirSync(flatDir).sort().join(',')]),
   );
+  const openProbeDir = path.join(TMP, 'open-probes');
+  fs.mkdirSync(openProbeDir, { recursive: true });
+  let nohdrOpenError = null;
+  try {
+    stub.SessionManager.open(nohdrFile);
+  } catch (e) {
+    nohdrOpenError = e;
+  }
+  report(
+    "stub SessionManager.open refuses a header-less transcript with the SDK's exact message and writes nothing",
+    nohdrOpenError instanceof Error &&
+      nohdrOpenError.message === `Session file is not a valid pi session: ${nohdrFile}` &&
+      fs.readFileSync(nohdrFile).equals(nohdrBytes),
+    JSON.stringify([nohdrOpenError?.message, fs.readFileSync(nohdrFile).equals(nohdrBytes)]),
+  );
+  const emptyProbeFile = path.join(openProbeDir, 'empty.jsonl');
+  fs.copyFileSync(emptyTranscriptFile, emptyProbeFile);
+  let emptyManager = null;
+  let emptyOpenError = null;
+  try {
+    emptyManager = stub.SessionManager.open(emptyProbeFile);
+  } catch (e) {
+    emptyOpenError = e;
+  }
+  const emptyHeader = JSON.parse(fs.readFileSync(emptyProbeFile, 'utf8').split('\n', 1)[0]);
+  report(
+    'stub SessionManager.open rewrites a 0-byte transcript in place with a fresh header',
+    emptyOpenError === null &&
+      Boolean(emptyManager) &&
+      emptyHeader?.type === 'session' &&
+      typeof emptyHeader?.id === 'string' &&
+      emptyManager.getSessionId() === emptyHeader.id,
+    JSON.stringify([
+      emptyOpenError?.message,
+      emptyHeader?.type,
+      typeof emptyHeader?.id,
+      emptyManager?.getSessionId() === emptyHeader.id,
+    ]),
+  );
+  const numericIdFile = path.join(openProbeDir, 'numeric-id.jsonl');
+  fs.writeFileSync(numericIdFile, `${JSON.stringify({ type: 'session', id: 7 })}\n`);
+  const numericIdBytes = fs.readFileSync(numericIdFile);
+  let numericIdError = null;
+  try {
+    stub.SessionManager.open(numericIdFile);
+  } catch (e) {
+    numericIdError = e;
+  }
+  report(
+    'stub SessionManager.open refuses a session header without a string id and writes nothing',
+    numericIdError instanceof Error &&
+      numericIdError.message === `Session file is not a valid pi session: ${numericIdFile}` &&
+      fs.readFileSync(numericIdFile).equals(numericIdBytes),
+    JSON.stringify([numericIdError?.message, fs.readFileSync(numericIdFile).equals(numericIdBytes)]),
+  );
+  fs.rmSync(openProbeDir, { recursive: true, force: true });
   report(
     'the sweep leaves a 0-byte transcript untouched (0 bytes, same file names, no count)',
     swept === 3 &&

@@ -1538,14 +1538,13 @@ export function createSubagentManager({
           legacy.push(e.name);
           continue;
         }
-        let files = [];
         try {
-          files = readdirSync(path.join(root, e.name), { withFileTypes: true });
+          readdirSync(path.join(root, e.name), { withFileTypes: true });
         } catch (err) {
           unreadable.push({ id: e.name, error: `unreadable directory: ${err?.message ?? err}` });
           continue;
         }
-        if (files.some((f) => f.isFile() || f.isSymbolicLink())) orphanDirs.push(e.name);
+        orphanDirs.push(e.name);
       } else if (e.isFile()) {
         if (e.name.startsWith('comp.') && e.name.endsWith('.jsonl')) {
           const name = e.name.slice(5, -6);
@@ -1701,12 +1700,20 @@ export function createSubagentManager({
     if (target.kind !== 'orphan' && target.kind !== 'orphanDir') return readChildRow(parentId, target.id);
     let bytes = 0;
     let mtime = 0;
-    for (const f of orphanDebrisFiles(pdir, target)) {
+    const debris = orphanDebrisFiles(pdir, target);
+    for (const f of debris) {
       try {
         const st = existsSync(f) ? statSync(f) : lstatSync(f);
         if (!st) continue;
         bytes += st.size;
         mtime = Math.max(mtime, st.mtimeMs);
+      } catch {}
+    }
+    if (debris.length === 0 && target.kind === 'orphanDir') {
+      try {
+        const st = statSync(path.join(pdir, target.id));
+        bytes = st.size;
+        mtime = st.mtimeMs;
       } catch {}
     }
     return childRow(

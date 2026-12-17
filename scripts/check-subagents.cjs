@@ -3234,6 +3234,92 @@ async function managerTests() {
     !fs.existsSync(danglingDir) && !fs.existsSync(flatDir),
     JSON.stringify([fs.existsSync(danglingDir), fs.existsSync(flatDir)]),
   );
+  const emptyLegacyDir = path.join(flatDir, 'empty-legacy');
+  fs.mkdirSync(emptyLegacyDir, { recursive: true });
+  const emptyRows = flatManager.list({ session: flatParentFile });
+  report(
+    'an empty legacy directory (no transcript, no entries) lists no row',
+    emptyRows.every((r) => r.id !== 'empty-legacy'),
+    JSON.stringify(emptyRows.map((r) => r.id)),
+  );
+  const beforeEmpty = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
+  report(
+    'gc --before 1h skips a fresh empty legacy directory (its own mtime is the cutoff)',
+    beforeEmpty.ok && beforeEmpty.removed.length === 0,
+    JSON.stringify(beforeEmpty.removed.map((r) => r.id)),
+  );
+  const dryEmpty = flatManager.gc({ session: flatParentFile, dryRun: true });
+  const emptyRow = dryEmpty.removed.find((r) => r.id === 'empty-legacy');
+  report(
+    'gc dry-run counts an empty legacy directory as unknown with bytes from the directory stat',
+    dryEmpty.ok &&
+      dryEmpty.removed.length === 1 &&
+      emptyRow?.label === 'empty-legacy' &&
+      emptyRow?.status === 'unknown' &&
+      emptyRow?.bytes > 0 &&
+      dryEmpty.bytes === emptyRow?.bytes,
+    JSON.stringify([dryEmpty.removed, dryEmpty.bytes]),
+  );
+  const beforeEmpty1s = flatManager.gc({ session: flatParentFile, before: '1s', dryRun: true });
+  report(
+    'gc --before 1s also skips the fresh empty legacy directory (finishedAt is non-null and fresh)',
+    beforeEmpty1s.ok && beforeEmpty1s.removed.length === 0,
+    JSON.stringify(beforeEmpty1s.removed.map((r) => r.id)),
+  );
+  const emptyAt = new Date(Date.now() - 2 * 3_600_000);
+  fs.utimesSync(emptyLegacyDir, emptyAt, emptyAt);
+  const beforeEmptyOld = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
+  report(
+    'gc --before 1h lists the empty legacy directory once its own mtime is two hours old',
+    beforeEmptyOld.ok && beforeEmptyOld.removed.map((r) => r.id).join(',') === 'empty-legacy',
+    JSON.stringify(beforeEmptyOld.removed.map((r) => r.id)),
+  );
+  flatManager.gc({ session: flatParentFile });
+  report(
+    'gc removes an empty legacy directory and the empty parent folder goes with it',
+    !fs.existsSync(emptyLegacyDir) && !fs.existsSync(flatDir),
+    JSON.stringify([fs.existsSync(emptyLegacyDir), fs.existsSync(flatDir)]),
+  );
+  const nestedLegacyDir = path.join(flatDir, 'nested-legacy');
+  fs.mkdirSync(path.join(nestedLegacyDir, 'inner'), { recursive: true });
+  const nestedRows = flatManager.list({ session: flatParentFile });
+  report(
+    'a legacy directory holding only a sub-directory lists no row',
+    nestedRows.every((r) => r.id !== 'nested-legacy'),
+    JSON.stringify(nestedRows.map((r) => r.id)),
+  );
+  const beforeNested = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
+  report(
+    'gc --before 1h skips a fresh sub-directory-only legacy directory (its own mtime is the cutoff)',
+    beforeNested.ok && beforeNested.removed.length === 0,
+    JSON.stringify(beforeNested.removed.map((r) => r.id)),
+  );
+  const dryNested = flatManager.gc({ session: flatParentFile, dryRun: true });
+  const nestedRow = dryNested.removed.find((r) => r.id === 'nested-legacy');
+  report(
+    'gc dry-run counts a sub-directory-only legacy directory as unknown with bytes from the directory stat',
+    dryNested.ok &&
+      dryNested.removed.length === 1 &&
+      nestedRow?.label === 'nested-legacy' &&
+      nestedRow?.status === 'unknown' &&
+      nestedRow?.bytes > 0 &&
+      dryNested.bytes === nestedRow?.bytes,
+    JSON.stringify([dryNested.removed, dryNested.bytes]),
+  );
+  const nestedAt = new Date(Date.now() - 2 * 3_600_000);
+  fs.utimesSync(nestedLegacyDir, nestedAt, nestedAt);
+  const beforeNestedOld = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
+  report(
+    'gc --before 1h lists the sub-directory-only legacy directory once its own mtime is two hours old',
+    beforeNestedOld.ok && beforeNestedOld.removed.map((r) => r.id).join(',') === 'nested-legacy',
+    JSON.stringify(beforeNestedOld.removed.map((r) => r.id)),
+  );
+  flatManager.gc({ session: flatParentFile });
+  report(
+    'gc removes a sub-directory-only legacy directory whole and the empty parent folder goes with it',
+    !fs.existsSync(nestedLegacyDir) && !fs.existsSync(flatDir),
+    JSON.stringify([fs.existsSync(nestedLegacyDir), fs.existsSync(flatDir)]),
+  );
   if (process.getuid() !== 0) {
     const unreadDir = path.join(flatDir, 'unreadable-dir');
     fs.mkdirSync(unreadDir, { recursive: true });

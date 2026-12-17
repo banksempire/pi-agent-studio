@@ -28,7 +28,28 @@ function roleProblem(role) {
   return null;
 }
 
-export function discoverSkills({ cwd = process.cwd() } = {}) {
+const LOGGED_DIAGNOSTICS = new Set();
+
+function logSkillDiagnostics(diagnostics) {
+  for (const d of Array.isArray(diagnostics) ? diagnostics : []) {
+    if (!d || typeof d.message !== 'string' || LOGGED_DIAGNOSTICS.has(d.message)) continue;
+    LOGGED_DIAGNOSTICS.add(d.message);
+    if (d.type === 'collision') {
+      console.error(
+        `[pi-nest] skill name collision: ${d.message} - ${d.collision.loserPath} is shadowed by ${d.collision.winnerPath}; roles come from the winning skill only`,
+      );
+    } else if (d.type === 'error') {
+      console.error(`[pi-nest] skill diagnostic: ${d.message} (${d.path})`);
+    }
+  }
+}
+
+export function discoverSkills({ cwd = process.cwd(), resourceLoader = null } = {}) {
+  if (resourceLoader && typeof resourceLoader.getSkills === 'function') {
+    const result = resourceLoader.getSkills();
+    logSkillDiagnostics(result?.diagnostics);
+    return result.skills;
+  }
   if (typeof sdk.loadSkills !== 'function') {
     throw new Error('pi SDK exposes no loadSkills - roles cannot be discovered');
   }
@@ -38,6 +59,7 @@ export function discoverSkills({ cwd = process.cwd() } = {}) {
     skillPaths: sessionSkillPaths(),
     includeDefaults: true,
   });
+  logSkillDiagnostics(result?.diagnostics);
   return result.skills;
 }
 
@@ -94,6 +116,6 @@ export function mergeSkillRoles(skills) {
   return roles;
 }
 
-export function loadRoles({ cwd = process.cwd(), skills = null } = {}) {
-  return { roles: mergeSkillRoles(skills ?? discoverSkills({ cwd })) };
+export function loadRoles({ cwd = process.cwd(), resourceLoader = null, skills = null } = {}) {
+  return { roles: mergeSkillRoles(skills ?? discoverSkills({ cwd, resourceLoader })) };
 }

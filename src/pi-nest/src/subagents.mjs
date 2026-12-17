@@ -556,7 +556,7 @@ export function createSubagentManager({
     const parent = getSession(parentAgentId);
     if (!parent) throw new Error('parent session is not live');
     const cwd = parent?.sessionManager?.getCwd?.() ?? process.cwd();
-    const v = validateSpec(spec, rolesLoader({ cwd }).roles);
+    const v = validateSpec(spec, rolesLoader({ cwd, resourceLoader: parent?.resourceLoader ?? null }).roles);
     if (!v.ok) throw new Error(`invalid workflow spec: ${v.error}`);
     const norm = v.normalized;
     const byId = new Map(norm.nodes.map((n) => [n.id, n]));
@@ -1247,7 +1247,7 @@ export function createSubagentManager({
         }
         const parent = getSession(agentId);
         const cwd = parent?.sessionManager?.getCwd?.() ?? process.cwd();
-        const roles = rolesLoader({ cwd }).roles;
+        const roles = rolesLoader({ cwd, resourceLoader: parent?.resourceLoader ?? null }).roles;
         let recorded = null;
         let roleName = wantedRole;
         if (existed) {

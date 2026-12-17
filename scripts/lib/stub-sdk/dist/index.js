@@ -94,6 +94,36 @@ function skillFromDir(dir) {
   return { name, description, filePath: skillFile, baseDir: dir };
 }
 
+function scanSkillsDir(dir, skills, seen) {
+  if (fs.existsSync(path.join(dir, 'SKILL.md'))) {
+    const skill = skillFromDir(dir);
+    if (skill && !seen.has(skill.name)) {
+      seen.add(skill.name);
+      skills.push(skill);
+    }
+    return;
+  }
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+    let isDirectory = entry.isDirectory();
+    if (entry.isSymbolicLink()) {
+      try {
+        isDirectory = fs.statSync(path.join(dir, entry.name)).isDirectory();
+      } catch {
+        continue;
+      }
+    }
+    if (!isDirectory) continue;
+    scanSkillsDir(path.join(dir, entry.name), skills, seen);
+  }
+}
+
 export function loadSkills({ cwd, agentDir, skillPaths = [], includeDefaults = false } = {}) {
   const base = cwd ?? process.cwd();
   const dirs = [];
@@ -108,28 +138,7 @@ export function loadSkills({ cwd, agentDir, skillPaths = [], includeDefaults = f
   const skills = [];
   const seen = new Set();
   for (const dir of dirs) {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    if (fs.existsSync(path.join(dir, 'SKILL.md'))) {
-      const skill = skillFromDir(dir);
-      if (skill && !seen.has(skill.name)) {
-        seen.add(skill.name);
-        skills.push(skill);
-      }
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === 'node_modules' || !entry.isDirectory()) continue;
-      const skill = skillFromDir(path.join(dir, entry.name));
-      if (skill && !seen.has(skill.name)) {
-        seen.add(skill.name);
-        skills.push(skill);
-      }
-    }
+    scanSkillsDir(dir, skills, seen);
   }
   return { skills, diagnostics: [] };
 }

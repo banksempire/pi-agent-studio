@@ -67,9 +67,12 @@ commands:
                             explicit up or a daemon restart re-engages it);
                             SIGTERM/SIGINT stops the stack gracefully, exit 0
   subagents ls [--session <id>]
-                            list sub-agent runs (and their saved results)
+                            list sub-agent runs derived from their transcripts,
+                            under the sessions root; --session limits to one parent
   subagents gc [--session <id>] [--before <30m|2h|1d|iso-ts>] [--all] [--dry-run]
-                            delete sub-agent transcripts+results from disk
+                            remove finished sub-agent transcripts and their legacy
+                            debris from disk, never a live or running one; --before
+                            by end time; --dry-run lists; removal failures reported
   jobs list                 scheduled jobs on the backend
   jobs add <name> …         add a job (--at <time> | --cron <expr> | --nonpeak
                             with --model — daily, scheduler-picked in

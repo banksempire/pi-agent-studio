@@ -32,14 +32,16 @@ const LOGGED_DIAGNOSTICS = new Set();
 
 function logSkillDiagnostics(diagnostics) {
   for (const d of Array.isArray(diagnostics) ? diagnostics : []) {
-    if (!d || typeof d.message !== 'string' || LOGGED_DIAGNOSTICS.has(d.message)) continue;
-    LOGGED_DIAGNOSTICS.add(d.message);
+    if (!d || typeof d.message !== 'string') continue;
+    const key = `${d.type}|${d.message}|${d.collision?.winnerPath ?? ''}|${d.collision?.loserPath ?? ''}|${d.path ?? ''}`;
+    if (LOGGED_DIAGNOSTICS.has(key)) continue;
+    LOGGED_DIAGNOSTICS.add(key);
     if (d.type === 'collision') {
       console.error(
-        `[pi-nest] skill name collision: ${d.message} - ${d.collision.loserPath} is shadowed by ${d.collision.winnerPath}; roles come from the winning skill only`,
+        `[pi-nest] skill name collision: ${d.message} - ${d.collision?.loserPath ?? ''} is shadowed by ${d.collision?.winnerPath ?? ''}; only the winning skill is discovered`,
       );
-    } else if (d.type === 'error') {
-      console.error(`[pi-nest] skill diagnostic: ${d.message} (${d.path})`);
+    } else if (d.type === 'error' || d.type === 'warning') {
+      console.error(`[pi-nest] skill diagnostic: ${d.message} (${d.path ?? ''})`);
     }
   }
 }

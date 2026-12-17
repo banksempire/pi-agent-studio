@@ -70,6 +70,19 @@ function findCompanionTranscripts(root, companion) {
   return hits;
 }
 
+function findWorkTranscripts(root) {
+  const hits = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(p);
+      else if (entry.name.startsWith('work.')) hits.push(p);
+    }
+  };
+  if (fs.existsSync(root)) walk(root);
+  return hits;
+}
+
 (async () => {
   console.log(
     'check:roles — roles live in skills (package, project and user skill discovery, re-read per call, collisions, malformed files, validateSpec, ask, leaks, no team file)',
@@ -387,6 +400,55 @@ function findCompanionTranscripts(root, companion) {
     JSON.stringify(findCompanionTranscripts(SESSIONS_ROOT, 'scout')),
   );
   fs.rmSync(path.join(lateDir, 'roles.json'));
+
+  fs.writeFileSync(
+    path.join(sessionOnlyDir, 'SKILL.md'),
+    '---\nname: session-only\ndescription: "session-only fixture skill"\n---\n\n# session-only\n',
+  );
+  fs.writeFileSync(
+    path.join(sessionOnlyDir, 'roles.json'),
+    JSON.stringify({
+      roles: [
+        {
+          name: 'session-role',
+          description: 'session probe',
+          prompt: 'SESSION-ROLE-CONTRACT-TEXT',
+          tier: 'high',
+        },
+      ],
+    }),
+  );
+  const sessionParent = {
+    sessionManager: { getCwd: () => PROJ },
+    resourceLoader: { getSkills: () => ({ skills: [sessionOnlySkill], diagnostics: [] }) },
+  };
+  const manager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === 'p2' ? sessionParent : null),
+    limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
+    resolveTierConfig: tierFixture,
+  });
+  const sessionAskTool = manager.toolsFor('p2').find((t) => t.name === 'ask');
+  const sessionAskError = await errorOfAsync(
+    sessionAskTool.execute('c2', { companion: 'scout2', message: 'hi', role: 'nope' }),
+  );
+  report(
+    "the ask tool resolves roles through the parent session's own resource loader",
+    sessionAskError === `unknown role 'nope' (roles: session-role (${sessionOnlySkill.filePath}))` &&
+      findCompanionTranscripts(SESSIONS_ROOT, 'scout2').length === 0,
+    sessionAskError ?? 'no throw',
+  );
+  const sessionWfError = await errorOfAsync(
+    manager.runWorkflow('p2', { nodes: [{ id: 'a', prompt: 'x', role: 'nope' }] }),
+  );
+  report(
+    "runWorkflow resolves roles through the parent session's own resource loader",
+    typeof sessionWfError === 'string' &&
+      sessionWfError.includes("unknown role 'nope' (roles: session-role (") &&
+      !sessionWfError.includes('pdca-coder') &&
+      findWorkTranscripts(SESSIONS_ROOT).length === 0,
+    sessionWfError ?? 'no throw',
+  );
 
   const pdcaRolesText = fs.readFileSync(PDCA_ROLES, 'utf8');
   const debugRolesText = fs.readFileSync(DEBUG_ROLES, 'utf8');

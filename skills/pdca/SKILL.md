@@ -5,7 +5,7 @@ description: Plan-Do-Check-Act loop for large or high-blast-radius coding work �
 
 # PDCA
 
-Structure for work too big for ad-hoc delegation. The consultant (the main agent) runs the interview, the same page, the forum record, the go/no-go, the branch and the EP draft, then hands the rest of the loop to the `pdca-coordinator` companion with one `ask` — the process the coordinator runs lives in its team prompt. PDCA covers branch + develop and ends at **stop and report** — merging stays user-initiated unless the project workflow says otherwise.
+Structure for work too big for ad-hoc delegation. The consultant (the main agent) runs the interview, the same page, the forum record, the go/no-go, the branch and the EP draft, then hands the rest of the loop to the `pdca-coordinator` companion with one `ask` — the process the coordinator runs lives in its role prompt (this skill's `roles.json`). PDCA covers branch + develop and ends at **stop and report** — merging stays user-initiated unless the project workflow says otherwise.
 
 ## When
 
@@ -20,11 +20,11 @@ Structure for work too big for ad-hoc delegation. The consultant (the main agent
 
 ## Roles
 
-Roles are team entries — the team file in the XDG config home, seeded from the package default when absent. `pdca-explorer` and `pdca-ep-reviewer` serve the consultant side of Plan; `pdca-coordinator` is the companion that runs the rest of the loop and calls the implementation and check roles (`pdca-coder`, `pdca-checker`) itself through `workflow` — freshness comes from separate sessions, not from who calls. Work that must overlap with user turns runs in the foreground (the consultant's own `workflow`) instead of the coordinator.
+Roles live in this skill's `roles.json` (beside `SKILL.md`), discovered with the skill and re-read on every call; a role name belongs to one skill. `pdca-explorer` and `pdca-ep-reviewer` serve the consultant side of Plan; `pdca-coordinator` is the companion that runs the rest of the loop and calls the implementation and check roles (`pdca-coder`, `pdca-checker`) itself through `workflow` — freshness comes from separate sessions, not from who calls. Work that must overlap with user turns runs in the foreground (the consultant's own `workflow`) instead of the coordinator.
 
 | Stage | Role |
 |---|---|
-| Plan / explore | `pdca-explorer` (consultant side) |
+| Plan / explore | `pdca-explorer` (consultant side), `pdca-librarian` (read-only corpus reader for the consultant, via `ask`) |
 | Plan / independent review | `pdca-ep-reviewer` (consultant side) |
 | Do / Check / Act | `pdca-coordinator` (the companion, via `ask`) |
 

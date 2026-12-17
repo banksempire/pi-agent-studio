@@ -10,7 +10,19 @@ const FAILURE_MODES = ['isolate', 'abort-all'];
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const REF_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
-export function validateSpec(spec, teamRoles = new Map()) {
+export function describeRoles(roles, shadowed = []) {
+  const entries = [...roles.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const list =
+    entries.length === 0
+      ? 'none'
+      : entries.map(([name, entry]) => (entry?.skill ? `${name} (${entry.skill})` : name)).join(', ');
+  const hidden = (Array.isArray(shadowed) ? shadowed : [])
+    .filter((s) => s && typeof s.loserPath === 'string' && typeof s.winnerPath === 'string')
+    .map((s) => `${s.name} - ${s.loserPath} is shadowed by ${s.winnerPath}, its roles are not loaded`);
+  return hidden.length > 0 ? `${list}; shadowed skills: ${hidden.join('; ')}` : list;
+}
+
+export function validateSpec(spec, roles = new Map(), shadowed = []) {
   if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) {
     return { ok: false, error: 'spec must be a JSON object' };
   }
@@ -108,20 +120,18 @@ export function validateSpec(spec, teamRoles = new Map()) {
     if (roleRaw !== undefined && roleRaw !== null && typeof roleRaw !== 'string') {
       return {
         ok: false,
-        error: `node '${raw.id}': role must be a string (a team role name or '${RESERVED_ROLE}')`,
+        error: `node '${raw.id}': role must be a string (a role name or '${RESERVED_ROLE}')`,
       };
     }
     const role = typeof roleRaw === 'string' && roleRaw.trim() ? roleRaw.trim() : null;
     let roleContract = null;
     let roleTier = null;
     if (role !== null && role !== RESERVED_ROLE) {
-      const entry = teamRoles.get(role);
+      const entry = roles.get(role);
       if (!entry) {
-        const names = [...teamRoles.keys()].sort();
-        const namesLabel = names.length > 0 ? names.join(', ') : 'none';
         return {
           ok: false,
-          error: `node '${raw.id}': unknown role '${role}' (team roles: ${namesLabel}; '${RESERVED_ROLE}' runs with no contract)`,
+          error: `node '${raw.id}': unknown role '${role}' (roles: ${describeRoles(roles, shadowed)}; '${RESERVED_ROLE}' runs with no contract)`,
         };
       }
       roleContract = entry.prompt;
@@ -132,7 +142,7 @@ export function validateSpec(spec, teamRoles = new Map()) {
     if (effectiveModel === null && effectiveTier === null) {
       return {
         ok: false,
-        error: `node '${raw.id}': must set a model (plus thinking), a tier, or a team role - the session model is no longer an implicit fallback (set node model/tier, or spec.model+spec.thinking / spec.tier as workflow defaults)`,
+        error: `node '${raw.id}': must set a model (plus thinking), a tier, or a role - the session model is no longer an implicit fallback (set node model/tier, or spec.model+spec.thinking / spec.tier as workflow defaults)`,
       };
     }
     if (raw.timeout !== undefined) {

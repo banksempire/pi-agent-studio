@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
+const { SHIPPED_ROLES, shippedSkillPath } = require('./lib/shipped-roles.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const NEST = path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src');
@@ -37,58 +38,57 @@ fs.writeFileSync(
   ].join('\n'),
 );
 
-const TEAM = {
-  roles: [
-    {
-      name: 'librarian',
-      description: 'test librarian',
-      prompt: 'LIBRARIAN-CONTRACT-TEXT',
-      tier: 'high',
-      mode: 'read',
-      tools: ['url-read'],
-    },
-    {
-      name: 'runner',
-      description: 'test runner',
-      prompt: 'RUNNER-CONTRACT-TEXT',
-      tier: 'low',
-      mode: 'read',
-      tools: ['workflow'],
-    },
-    {
-      name: 'archivist',
-      description: 'test archivist',
-      prompt: 'ARCHIVIST-CONTRACT-TEXT',
-      tier: 'mid',
-      mode: 'read',
-      tools: [],
-    },
-    {
-      name: 'greedy',
-      description: 'test greedy',
-      prompt: 'GREEDY-CONTRACT-TEXT',
-      tier: 'high',
-      mode: 'read',
-      tools: ['env'],
-    },
-    {
-      name: 'dreamer',
-      description: 'test dreamer',
-      prompt: 'DREAMER-CONTRACT-TEXT',
-      tier: 'high',
-      mode: 'read',
-      tools: ['time-travel'],
-    },
-    {
-      name: 'writer',
-      description: 'test writer',
-      prompt: 'WRITER-CONTRACT-TEXT',
-      tier: 'high',
-      mode: 'write',
-      tools: [],
-    },
-  ],
-};
+const FIXTURE_SKILL_DIR = path.join(TMP, '.pi', 'skills', 'fixture');
+const FIXTURE_ROLES = [
+  {
+    name: 'librarian',
+    description: 'test librarian',
+    prompt: 'LIBRARIAN-CONTRACT-TEXT',
+    tier: 'high',
+    mode: 'read',
+    tools: ['url-read'],
+  },
+  {
+    name: 'runner',
+    description: 'test runner',
+    prompt: 'RUNNER-CONTRACT-TEXT',
+    tier: 'low',
+    mode: 'read',
+    tools: ['workflow'],
+  },
+  {
+    name: 'archivist',
+    description: 'test archivist',
+    prompt: 'ARCHIVIST-CONTRACT-TEXT',
+    tier: 'mid',
+    mode: 'read',
+    tools: [],
+  },
+  {
+    name: 'greedy',
+    description: 'test greedy',
+    prompt: 'GREEDY-CONTRACT-TEXT',
+    tier: 'high',
+    mode: 'read',
+    tools: ['env'],
+  },
+  {
+    name: 'dreamer',
+    description: 'test dreamer',
+    prompt: 'DREAMER-CONTRACT-TEXT',
+    tier: 'high',
+    mode: 'read',
+    tools: ['time-travel'],
+  },
+  {
+    name: 'writer',
+    description: 'test writer',
+    prompt: 'WRITER-CONTRACT-TEXT',
+    tier: 'high',
+    mode: 'write',
+    tools: [],
+  },
+];
 
 let failed = false;
 const report = (name, ok, extra = '') => {
@@ -123,9 +123,15 @@ const fakeRegistrySession = () => ({
 });
 
 async function main() {
-  const configDir = path.join(TMP, 'config', 'pi-agent-studio');
-  fs.mkdirSync(configDir, { recursive: true });
-  fs.writeFileSync(path.join(configDir, 'team.json'), `${JSON.stringify(TEAM, null, 2)}\n`);
+  fs.mkdirSync(FIXTURE_SKILL_DIR, { recursive: true });
+  fs.writeFileSync(
+    path.join(FIXTURE_SKILL_DIR, 'SKILL.md'),
+    '---\nname: fixture\ndescription: "fixture skill providing the companions suite roles"\n---\n\n# fixture\n',
+  );
+  fs.writeFileSync(
+    path.join(FIXTURE_SKILL_DIR, 'roles.json'),
+    `${JSON.stringify({ roles: FIXTURE_ROLES }, null, 2)}\n`,
+  );
   fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
   fs.mkdirSync(STUB_STATE_DIR, { recursive: true });
 
@@ -266,12 +272,20 @@ async function main() {
     noRoleErr === 'ask failed for librarian: a new companion needs a role (first ask)',
     noRoleErr ?? 'no throw',
   );
+  const fixtureSkillPath = path.join(FIXTURE_SKILL_DIR, 'SKILL.md');
+  const rolesLabel = [
+    ...FIXTURE_ROLES.map((r) => [r.name, fixtureSkillPath]),
+    ...Object.keys(SHIPPED_ROLES).map((n) => [n, shippedSkillPath(n, PRODUCT_ROOT)]),
+  ]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([name, skillPath]) => `${name} (${skillPath})`)
+    .join(', ');
   const unknownErr = await errorOf(
     askTool.execute('a2', { companion: 'scout', message: 'probe', role: 'nope' }),
   );
   report(
-    'unknown role fails listing the team roles',
-    unknownErr === "unknown role 'nope' (team roles: archivist, dreamer, greedy, librarian, runner, writer)",
+    'unknown role fails listing the roles with their skill (the fixture six and the ten shipped)',
+    unknownErr === `unknown role 'nope' (roles: ${rolesLabel})`,
     unknownErr ?? 'no throw',
   );
   report('no transcript for the unknown role', !fs.existsSync(compFileFor('scout')));
@@ -386,6 +400,75 @@ async function main() {
     'a second ask with role fails with the exists message',
     roleAgainErr === 'ask failed for librarian: companion exists; role is only for the first ask',
     roleAgainErr ?? 'no throw',
+  );
+
+  console.log('roles come from the fixture skill directory');
+  report(
+    'the fixture roles come from the fixture skill directory (no team file is written)',
+    !fs.existsSync(path.join(TMP, 'config', 'pi-agent-studio', 'team.json')),
+  );
+  fs.writeFileSync(
+    path.join(FIXTURE_SKILL_DIR, 'roles.json'),
+    `${JSON.stringify(
+      {
+        roles: [
+          ...FIXTURE_ROLES,
+          {
+            name: 'late-bloomer',
+            description: 'late',
+            prompt: 'LATE-BLOOMER-CONTRACT-TEXT',
+            tier: 'low',
+            mode: 'read',
+            tools: [],
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  const lateManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === parentId ? parentSession : null),
+    limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
+    resolveTierConfig: tierFixture,
+  });
+  const lateAsk = lateManager.toolsFor(parentId).find((t) => t.name === 'ask');
+  appendChildRule({ match: 'late bloomer probe', behavior: 'reply', reply: 'late bloomer done' });
+  const lateReply = await lateAsk.execute('ab1', {
+    companion: 'lateone',
+    message: 'late bloomer probe',
+    role: 'late-bloomer',
+  });
+  report(
+    'a role appended to the fixture roles.json resolves on the next ask (re-read per call)',
+    textOf(lateReply) === 'late bloomer done',
+    textOf(lateReply),
+  );
+  const lateEntry = customEntry(compFileFor('lateone'));
+  report(
+    'the appended role is recorded as the companion-role entry of its transcript',
+    lateEntry?.data?.role === 'late-bloomer',
+    JSON.stringify(lateEntry),
+  );
+  fs.writeFileSync(
+    path.join(FIXTURE_SKILL_DIR, 'roles.json'),
+    `${JSON.stringify({ roles: FIXTURE_ROLES }, null, 2)}\n`,
+  );
+  const otherRoleNames = Object.keys(SHIPPED_ROLES).filter((n) => n !== 'pdca-librarian');
+  const otherRolesRe = new RegExp(`\\b(${otherRoleNames.join('|')})\\b`);
+  report(
+    'the ask surface names pdca-librarian as its example role and no other skill role',
+    askTool.parameters.properties.role.description.includes('pdca-librarian') &&
+      askTool.promptSnippet.includes('pdca-librarian') &&
+      !otherRolesRe.test(JSON.stringify([askTool.description, askTool.promptSnippet, askTool.parameters])),
+    askTool.parameters.properties.role.description,
+  );
+  report(
+    "the ask description names the role source as a discovered skill's roles.json and never the team",
+    askTool.description.includes("an entry of a discovered skill's roles.json") &&
+      !/team/.test(askTool.description),
+    askTool.description,
   );
 
   const reopenManager = createSubagentManager({

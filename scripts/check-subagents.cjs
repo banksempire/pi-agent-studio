@@ -3035,6 +3035,17 @@ async function managerTests() {
   fs.writeFileSync(path.join(flatDir, `${flatStem}.result.json`), '{}\n');
   fs.writeFileSync(path.join(flatDir, `${flatStem}.report.txt`), 'legacy debris\n');
   fs.writeFileSync(path.join(flatDir, 'untracked.txt'), 'keep');
+  const dryDebris = flatManager.gc({ session: flatParentFile, dryRun: true });
+  const debrisStemRow = dryDebris.removed.find((r) => r.id === flatStem);
+  const debrisStemBytes =
+    fs.statSync(path.join(flatDir, `${flatStem}.jsonl`)).size +
+    fs.statSync(path.join(flatDir, `${flatStem}.result.json`)).size +
+    fs.statSync(path.join(flatDir, `${flatStem}.report.txt`)).size;
+  report(
+    'gc dry-run counts a transcript stem with legacy debris siblings exactly once with bytes = transcript + siblings',
+    dryDebris.ok && dryDebris.removed.length === 3 && debrisStemRow?.bytes === debrisStemBytes,
+    JSON.stringify([dryDebris.removed.map((r) => [r.id, r.bytes]), debrisStemBytes]),
+  );
   flatManager.gc({ session: flatParentFile });
   report(
     'gc removes the transcript + the seeded legacy siblings + the legacy dir + the companion file and keeps the folder while a foreign file remains',
@@ -3076,10 +3087,51 @@ async function managerTests() {
     beforeOrphan.ok && beforeOrphan.removed.length === 0,
     JSON.stringify(beforeOrphan.removed.map((r) => r.id)),
   );
+  const oldOrphanResult = path.join(flatDir, 'work.z.old.result.json');
+  const oldOrphanReport = path.join(flatDir, 'work.z.old.report.txt');
+  fs.writeFileSync(oldOrphanResult, '{"old":true}\n');
+  fs.writeFileSync(oldOrphanReport, 'old debris\n');
+  const oldOrphanAt = new Date(Date.now() - 2 * 3_600_000);
+  fs.utimesSync(oldOrphanResult, oldOrphanAt, oldOrphanAt);
+  fs.utimesSync(oldOrphanReport, oldOrphanAt, oldOrphanAt);
+  const beforeOldOrphan = flatManager.gc({ session: flatParentFile, before: '1h', dryRun: true });
+  report(
+    'gc --before 1h lists an orphan whose debris mtime is two hours old (the fresh one stays)',
+    beforeOldOrphan.ok && beforeOldOrphan.removed.map((r) => r.id).join(',') === 'work.z.old',
+    JSON.stringify(beforeOldOrphan.removed.map((r) => r.id)),
+  );
   flatManager.gc({ session: flatParentFile });
   report(
     'gc removes the orphan stem result and report files',
     !fs.existsSync(orphanResultFile) && !fs.existsSync(orphanReportFile),
+    JSON.stringify(fs.existsSync(flatDir) ? fs.readdirSync(flatDir) : null),
+  );
+  const legacyDebrisDir = path.join(flatDir, 'legacy-debris');
+  fs.mkdirSync(legacyDebrisDir, { recursive: true });
+  const legacyDebrisFile = path.join(legacyDebrisDir, 'result.json');
+  fs.writeFileSync(legacyDebrisFile, '{"abandoned":true}\n');
+  const legacyDebrisBytes = fs.statSync(legacyDebrisFile).size;
+  const legacyDebrisRows = flatManager.list({ session: flatParentFile });
+  report(
+    'a legacy directory holding only result.json lists no row',
+    legacyDebrisRows.every((r) => r.id !== 'legacy-debris'),
+    JSON.stringify(legacyDebrisRows.map((r) => r.id)),
+  );
+  const dryLegacyDebris = flatManager.gc({ session: flatParentFile, dryRun: true });
+  report(
+    'gc dry-run counts the transcript-less legacy dir as unknown with its result.json bytes',
+    dryLegacyDebris.ok &&
+      dryLegacyDebris.removed.length === 1 &&
+      dryLegacyDebris.removed[0].id === 'legacy-debris' &&
+      dryLegacyDebris.removed[0].label === 'legacy-debris' &&
+      dryLegacyDebris.removed[0].status === 'unknown' &&
+      dryLegacyDebris.bytes === legacyDebrisBytes,
+    JSON.stringify([dryLegacyDebris.removed, dryLegacyDebris.bytes, legacyDebrisBytes]),
+  );
+  flatManager.gc({ session: flatParentFile });
+  report(
+    'gc removes the transcript-less legacy directory',
+    !fs.existsSync(legacyDebrisDir),
     JSON.stringify(fs.existsSync(flatDir) ? fs.readdirSync(flatDir) : null),
   );
   const danglingAt = Date.now() - 2 * 3_600_000;

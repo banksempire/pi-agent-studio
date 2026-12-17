@@ -257,7 +257,7 @@ async function engineTests() {
   report(
     'bare node rejected: the session model is no longer an implicit fallback',
     !vPlain.ok &&
-      vPlain.error.includes('must set a model (plus thinking), a tier, or a team role') &&
+      vPlain.error.includes('must set a model (plus thinking), a tier, or a role') &&
       vPlain.error.includes('no longer an implicit fallback'),
     vPlain.error ?? 'accepted',
   );
@@ -465,7 +465,7 @@ async function engineTests() {
   const vThinkOnly = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', thinking: 'high' }] });
   report(
     'node thinking alone rejected: no model, tier, or role to anchor it',
-    !vThinkOnly.ok && vThinkOnly.error.includes('a tier, or a team role'),
+    !vThinkOnly.ok && vThinkOnly.error.includes('a tier, or a role'),
     vThinkOnly.error,
   );
   const vToGone = engine.validateSpec({ tier: 'high', nodes: [{ id: 'a', prompt: 'x', timeout: 5 }] });
@@ -590,53 +590,42 @@ async function engineTests() {
     vSpecModelNodeModelNoThink.error,
   );
 
-  console.log('team (seed from package default, strict validation, validateSpec roles)');
-  const { loadTeam } = await import(pathToFileURL(path.join(NEST, 'team.mjs')).href);
-  const team = loadTeam();
-  report(
-    'loadTeam seeds team.json byte-identical to the package default',
-    fs.readFileSync(team.path).equals(fs.readFileSync(team.defaultPath)),
-    team.path,
-  );
-  const expectedTiers = {
-    'debug-explorer': 'mid',
-    'debug-fixer': 'mid',
-    'debug-runner': 'mid',
-    'debug-verifier': 'high',
-    'pdca-checker': 'high',
-    'pdca-coder': 'mid',
-    'pdca-coordinator': 'high',
-    'pdca-ep-reviewer': 'high',
-    'pdca-explorer': 'mid',
-  };
-  report(
-    'seeded team carries the nine product roles with their tiers and non-empty prompts',
-    JSON.stringify([...team.roles.keys()].sort()) === JSON.stringify(Object.keys(expectedTiers)) &&
-      Object.entries(expectedTiers).every(
-        ([k, t]) =>
-          team.roles.get(k)?.tier === t &&
-          team.roles.get(k)?.prompt?.length > 0 &&
-          team.roles.get(k)?.description?.length > 0,
-      ),
-    JSON.stringify([...team.roles.keys()].sort()),
-  );
-  report(
-    'team roles default to read mode and empty tools (the write-mode coordinator excepted)',
-    [...team.roles.values()].every(
-      (r) =>
-        r.name === 'pdca-coordinator' ||
-        (r.mode === 'read' && Array.isArray(r.tools) && r.tools.length === 0),
-    ),
-  );
+  console.log('roles (in-memory fixture map: strict validation, validateSpec roles)');
+  const fixtureRoles = new Map([
+    [
+      'probe-check',
+      {
+        name: 'probe-check',
+        description: 'probe',
+        prompt: 'PROBE-CHECK-CONTRACT-TEXT',
+        tier: 'high',
+        mode: 'read',
+        tools: [],
+        skill: path.join(TMP, 'probe-check', 'SKILL.md'),
+      },
+    ],
+    [
+      'probe-scan',
+      {
+        name: 'probe-scan',
+        description: 'probe',
+        prompt: 'PROBE-SCAN-CONTRACT-TEXT',
+        tier: 'low',
+        mode: 'read',
+        tools: [],
+        skill: path.join(TMP, 'probe-scan', 'SKILL.md'),
+      },
+    ],
+  ]);
   const vRoleOnly = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }] },
-    team.roles,
+    { nodes: [{ id: 'a', prompt: 'x', role: 'probe-check' }] },
+    fixtureRoles,
   );
   report(
-    'team role satisfies resolution and normalizes prompt + roleTier with no roleMode/roleTools fields',
+    'a role satisfies resolution and normalizes prompt + roleTier with no roleMode/roleTools fields',
     vRoleOnly.ok &&
-      vRoleOnly.normalized.nodes[0].role === 'pdca-checker' &&
-      vRoleOnly.normalized.nodes[0].roleContract === team.roles.get('pdca-checker').prompt &&
+      vRoleOnly.normalized.nodes[0].role === 'probe-check' &&
+      vRoleOnly.normalized.nodes[0].roleContract === fixtureRoles.get('probe-check').prompt &&
       vRoleOnly.normalized.nodes[0].roleTier === 'high' &&
       !('roleMode' in vRoleOnly.normalized.nodes[0]) &&
       !('roleTools' in vRoleOnly.normalized.nodes[0]),
@@ -645,7 +634,7 @@ async function engineTests() {
   const vCustomBare = engine.validateSpec({ nodes: [{ id: 'a', prompt: 'x', role: 'custom' }] });
   report(
     'custom alone fails validation (satisfies nothing)',
-    !vCustomBare.ok && vCustomBare.error.includes('a tier, or a team role'),
+    !vCustomBare.ok && vCustomBare.error.includes('a tier, or a role'),
     vCustomBare.error ?? 'accepted',
   );
   const vCustomTier = engine.validateSpec({ tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 'custom' }] });
@@ -668,12 +657,12 @@ async function engineTests() {
     vRoleType.error ?? 'accepted',
   );
   const vRolePad = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: '  pdca-checker  ', tier: 'low' }] },
-    team.roles,
+    { nodes: [{ id: 'a', prompt: 'x', role: '  probe-check  ', tier: 'low' }] },
+    fixtureRoles,
   );
   report(
     'whitespace-padded role resolves after trim',
-    vRolePad.ok && vRolePad.normalized.nodes[0].role === 'pdca-checker',
+    vRolePad.ok && vRolePad.normalized.nodes[0].role === 'probe-check',
     vRolePad.error ?? '',
   );
   const vRoleBlank = engine.validateSpec({
@@ -687,28 +676,28 @@ async function engineTests() {
   );
   const vGhost = engine.validateSpec(
     { tier: 'low', nodes: [{ id: 'a', prompt: 'x', role: 'no-such-role' }] },
-    team.roles,
+    fixtureRoles,
   );
   report(
-    'unknown role rejected listing the team names',
+    'unknown role rejected listing the roles with their skill',
     !vGhost.ok &&
       vGhost.error.includes("unknown role 'no-such-role'") &&
-      vGhost.error.includes('pdca-checker') &&
-      vGhost.error.includes('debug-verifier'),
+      vGhost.error.includes(`probe-check (${path.join(TMP, 'probe-check', 'SKILL.md')})`) &&
+      vGhost.error.includes(`probe-scan (${path.join(TMP, 'probe-scan', 'SKILL.md')})`),
     vGhost.error ?? 'accepted',
   );
   const vGhostNoReg = engine.validateSpec({
     tier: 'low',
-    nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }],
+    nodes: [{ id: 'a', prompt: 'x', role: 'probe-check' }],
   });
   report(
-    'unknown role with no team lists none',
-    !vGhostNoReg.ok && vGhostNoReg.error.includes('team roles: none'),
+    'unknown role with no roles lists none',
+    !vGhostNoReg.ok && vGhostNoReg.error.includes('roles: none'),
     vGhostNoReg.error ?? 'accepted',
   );
   const vRoleAndTier = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker', tier: 'low' }] },
-    team.roles,
+    { nodes: [{ id: 'a', prompt: 'x', role: 'probe-check', tier: 'low' }] },
+    fixtureRoles,
   );
   report(
     'role + node tier accepted (node tier wins at runtime)',
@@ -716,95 +705,15 @@ async function engineTests() {
     vRoleAndTier.error ?? '',
   );
   const vRoleAndModel = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker', model: 'prov/m', thinking: 'off' }] },
-    team.roles,
+    { nodes: [{ id: 'a', prompt: 'x', role: 'probe-check', model: 'prov/m', thinking: 'off' }] },
+    fixtureRoles,
   );
   report(
     'role + node model accepted (model wins, contract still applies)',
     vRoleAndModel.ok &&
-      vRoleAndModel.normalized.nodes[0].roleContract === team.roles.get('pdca-checker').prompt,
+      vRoleAndModel.normalized.nodes[0].roleContract === fixtureRoles.get('probe-check').prompt,
     vRoleAndModel.error ?? '',
   );
-  const teamFileBytes = fs.readFileSync(team.path);
-  const editedRoles = JSON.parse(teamFileBytes.toString());
-  editedRoles.roles = editedRoles.roles.filter((r) => r.name !== 'pdca-checker');
-  fs.writeFileSync(team.path, `${JSON.stringify(editedRoles, null, 2)}\n`);
-  const editedBytes = fs.readFileSync(team.path);
-  const editedTeam = loadTeam();
-  report(
-    'edited team file read as-is (removed role gone, no re-seed)',
-    editedTeam.roles.size === 8 &&
-      !editedTeam.roles.has('pdca-checker') &&
-      editedBytes.equals(fs.readFileSync(team.path)),
-    String(editedTeam.roles.size),
-  );
-  const vMissing = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }] },
-    editedTeam.roles,
-  );
-  report(
-    'role removed from the team file fails validateSpec with unknown role',
-    !vMissing.ok && vMissing.error.includes("unknown role 'pdca-checker'"),
-    vMissing.error ?? 'accepted',
-  );
-  fs.writeFileSync(team.path, teamFileBytes);
-  const writeTeam = (roles) => fs.writeFileSync(team.path, JSON.stringify({ roles }));
-  const teamMalformed = (roles) => {
-    writeTeam(roles);
-    try {
-      loadTeam();
-    } catch (e) {
-      return e;
-    }
-    return null;
-  };
-  const mShape = teamMalformed(null);
-  fs.writeFileSync(team.path, '{not json');
-  const mBadJson = (() => {
-    try {
-      loadTeam();
-    } catch (e) {
-      return e;
-    }
-    return null;
-  })();
-  const mDup = teamMalformed([
-    { name: 'dup', description: 'd', prompt: 'p', tier: 'high' },
-    { name: 'dup', description: 'd', prompt: 'p', tier: 'low' },
-  ]);
-  const mTier = teamMalformed([{ name: 'bad-tier', description: 'd', prompt: 'p', tier: 'huge' }]);
-  const mName = teamMalformed([{ name: 'Bad Name', description: 'd', prompt: 'p', tier: 'low' }]);
-  const mPrompt = teamMalformed([{ name: 'no-prompt', description: 'd', tier: 'low' }]);
-  report(
-    'malformed team files throw with the malformed-team error',
-    mShape instanceof Error &&
-      mShape.message.includes('must be a JSON object with a "roles" array') &&
-      mBadJson instanceof Error &&
-      /team file .* is malformed:/.test(mBadJson.message) &&
-      [mDup, mTier, mName, mPrompt].every(
-        (e) => e instanceof Error && /team file .* is malformed:/.test(e.message),
-      ) &&
-      mDup.message.includes("duplicate role name 'dup'") &&
-      mTier.message.includes('tier must be one of') &&
-      mName.message.includes('must match') &&
-      mPrompt.message.includes('prompt must be a non-empty string'),
-    JSON.stringify([
-      mShape?.message,
-      mBadJson?.message,
-      mDup?.message,
-      mTier?.message,
-      mName?.message,
-      mPrompt?.message,
-    ]),
-  );
-  fs.writeFileSync(team.path, teamFileBytes);
-  const restored = loadTeam();
-  report(
-    'restored team loads again with the nine roles',
-    restored.roles.size === 9 && fs.readFileSync(team.path).equals(teamFileBytes),
-    String(restored.roles.size),
-  );
-
   console.log('model resolution (qualified only)');
   const { resolveModel } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
   const zaiModel = {
@@ -1040,14 +949,14 @@ async function managerTests() {
 
   const wfDef = tools.find((t) => t.name === 'workflow');
   report(
-    'workflow guidelines require an explicit model, tier, or team role per node',
-    wfDef.promptGuidelines.some((g) => /Every node needs an explicit model, tier, or a team role/.test(g)),
+    'workflow guidelines require an explicit model, tier, or role per node',
+    wfDef.promptGuidelines.some((g) => /Every node needs an explicit model, tier, or a role/.test(g)),
   );
   report(
-    'workflow description documents role contracts (team file, custom, precedence, strict lookup)',
-    wfDef.description.includes('team file') &&
-      wfDef.description.includes('team.json') &&
-      !wfDef.description.includes('roles.json') &&
+    'workflow description documents role contracts (roles.json of discovered skills, custom, precedence, strict lookup)',
+    wfDef.description.includes('roles.json') &&
+      !wfDef.description.includes('team.json') &&
+      !wfDef.description.includes('team file') &&
       !wfDef.description.includes('<skill>-<key>') &&
       wfDef.description.includes('node tier > role tier > spec') &&
       wfDef.description.includes('"custom"'),
@@ -1072,10 +981,13 @@ async function managerTests() {
       wfDef.parameters.properties.spec.description.includes('coordinator chooses per node'),
   );
   report(
-    'workflow spec schema documents role as a team role name or custom',
+    "workflow spec schema documents role as a role name from a discovered skill's roles.json or custom",
     wfDef.parameters.properties.spec.description.includes('role?') &&
-      wfDef.parameters.properties.spec.description.includes('team role name from the team file') &&
-      !wfDef.parameters.properties.spec.description.includes('roles.json') &&
+      wfDef.parameters.properties.spec.description.includes(
+        "role name - an entry of a discovered skill's roles.json",
+      ) &&
+      !wfDef.parameters.properties.spec.description.includes('team file') &&
+      !wfDef.parameters.properties.spec.description.includes('team role') &&
       !wfDef.parameters.properties.spec.description.includes('<skill>-<key>') &&
       wfDef.parameters.properties.spec.description.includes('"custom"') &&
       wfDef.parameters.properties.spec.description.includes('node tier > role tier > spec tier'),
@@ -2112,8 +2024,8 @@ async function managerTests() {
   tierManager.gc({ session: parentId });
   report('tier test runs cleaned up', !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1')));
 
-  console.log('workflow role contracts (team load, contract injection, tier precedence)');
-  const teamRoles = new Map([
+  console.log('workflow role contracts (loader calls, contract injection, tier precedence)');
+  const roleFixture = new Map([
     [
       'probe-check',
       {
@@ -2143,9 +2055,10 @@ async function managerTests() {
     getSession: (id) => (id === parentId ? parentSession : null),
     limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
     resolveTierConfig: tierFixture,
-    loadTeam: () => {
+    loadRoles: ({ cwd }) => {
+      void cwd;
       roleLoaderCalls += 1;
-      return { roles: teamRoles };
+      return { roles: roleFixture };
     },
   });
   const roleRun = async (name, node, spec = {}) => {
@@ -2282,7 +2195,7 @@ async function managerTests() {
   report(
     'custom with no model/tier/spec default fails validation before spawn',
     customBare instanceof Error &&
-      String(customBare.message).includes('a tier, or a team role') &&
+      String(customBare.message).includes('a tier, or a role') &&
       !readChildResults('parent-1').some((r) => r.label === 'role-custom-bare:a'),
     String(customBare?.message ?? 'accepted').slice(0, 160),
   );
@@ -2296,7 +2209,7 @@ async function managerTests() {
       (e) => e,
     );
   report(
-    'unknown role fails validation listing the team names',
+    'unknown role fails validation listing the fixture roles',
     ghost instanceof Error &&
       String(ghost.message).includes("unknown role 'probe-ghost'") &&
       String(ghost.message).includes('probe-check') &&
@@ -2320,17 +2233,20 @@ async function managerTests() {
     String(roleLoaderCalls),
   );
   roleManager.gc({ session: parentId });
-  const teamFilePath = path.join(TMP, 'config', 'pi-agent-studio', 'team.json');
-  fs.mkdirSync(path.dirname(teamFilePath), { recursive: true });
+  const diskSkillDir = path.join(TMP, '.pi', 'skills', 'disk-skill');
+  fs.mkdirSync(diskSkillDir, { recursive: true });
   fs.writeFileSync(
-    teamFilePath,
+    path.join(diskSkillDir, 'SKILL.md'),
+    '---\nname: disk-skill\ndescription: "disk fixture skill for the default-loader probe"\n---\n\n# disk-skill\n',
+  );
+  fs.writeFileSync(
+    path.join(diskSkillDir, 'roles.json'),
     JSON.stringify({
       roles: [
         { name: 'disk-role', description: 'disk probe', prompt: 'DISK-ROLE-CONTRACT-TEXT', tier: 'high' },
       ],
     }),
   );
-  const diskTeamBytes = fs.readFileSync(teamFilePath);
   const diskManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
@@ -2343,18 +2259,18 @@ async function managerTests() {
   });
   const diskMeta = readChildResults('parent-1').find((r) => r.label === 'role-disk:a');
   report(
-    'default loader reads the config-home team.json as-is (contract + tier, no re-seed)',
+    "default loader reads roles from a discovered skill's roles.json (contract + tier from disk, no team file written)",
     diskWf.ok &&
       diskMeta?.role === 'disk-role' &&
       diskMeta?.tier === 'high' &&
       childSessions().some(
         (s) => s.file.includes(diskMeta.id) && (s.contract ?? '').includes('DISK-ROLE-CONTRACT-TEXT'),
       ) &&
-      diskTeamBytes.equals(fs.readFileSync(teamFilePath)),
+      !fs.existsSync(path.join(TMP, 'config', 'pi-agent-studio', 'team.json')),
     JSON.stringify([diskWf.error, diskMeta?.role, diskMeta?.tier]),
   );
   diskManager.gc({ session: parentId });
-  fs.rmSync(teamFilePath, { force: true });
+  fs.rmSync(diskSkillDir, { recursive: true, force: true });
 
   console.log('provider error surfacing');
   appendChildRule({

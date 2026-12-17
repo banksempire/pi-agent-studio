@@ -339,6 +339,11 @@ async function main() {
     JSON.stringify([records()[0]?.tools, records()[0]?.contract?.slice(0, 80)]),
   );
   report(
+    'the companion receives the tier model as a runtime object, not the stored string',
+    records()[0].model === 'stub/stub-pro' && records()[0].thinkingLevel === 'high',
+    JSON.stringify([records()[0]?.model, records()[0]?.thinkingLevel]),
+  );
+  report(
     'the companion session inherits the parent modelRuntime',
     records()[0].modelRuntime === true,
     String(records()[0].modelRuntime),
@@ -703,16 +708,26 @@ async function main() {
     },
     sessionManager: { getCwd: () => TMP, getSessionId: () => 'registry-live-id' },
   };
+  const pendingParent = {
+    model: stub.STUB_RUNTIME_MODELS[0],
+    thinkingLevel: 'low',
+    modelRuntime: {
+      getAvailableSnapshot: () => stub.STUB_RUNTIME_MODELS,
+      getAvailable: async () => stub.STUB_RUNTIME_MODELS,
+    },
+    sessionManager: { getCwd: () => TMP },
+  };
+  let pendingFile = null;
   const regManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
-    getSession: (id) => (id === regLiveFile ? regLiveParent : null),
+    getSession: (id) => (id === regLiveFile ? regLiveParent : id === pendingFile ? pendingParent : null),
     limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     resolveTierConfig: tierFixture,
   });
   const registry = new AgentRegistry({ journal: null });
   registry.setSubagents(regManager);
 
-  const pendingFile = registry.createSession(TMP).file;
+  pendingFile = registry.createSession(TMP).file;
   report(
     'the pending session has no file on disk and is held by the registry',
     !fs.existsSync(pendingFile) && registry.pendingInfo(pendingFile) !== null,

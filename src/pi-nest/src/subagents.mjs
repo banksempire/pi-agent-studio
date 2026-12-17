@@ -1290,8 +1290,8 @@ export function createSubagentManager({
         }
         const tiered = resolveTier(entry.tier, null, resolveTierConfig);
         if (tiered.error) throw new Error(`ask failed for ${name}: ${tiered.error}`);
-        const model = tiered.model ?? null;
-        const thinking = tiered.thinking ?? null;
+        const resolved = resolveModelAndThinking(parent, tiered.model, tiered.thinking);
+        if (resolved.error) throw new Error(`ask failed for ${name}: ${resolved.error}`);
         const seq = (askSeqs.get(compFile) ?? 0) + 1;
         askSeqs.set(compFile, seq);
         const run = {
@@ -1302,11 +1302,11 @@ export function createSubagentManager({
           role: entry.name,
           mode,
           prompt: message,
-          model,
+          model: tiered.model ?? null,
           tier: tiered.tier ?? null,
-          modelApplied: model,
-          thinking,
-          thinkingApplied: thinking,
+          modelApplied: resolved.model ? modelKeyOf(resolved.model).model : null,
+          thinking: tiered.thinking ?? null,
+          thinkingApplied: resolved.thinking?.level ?? null,
           status: 'queued',
           result: '',
           error: '',
@@ -1352,8 +1352,8 @@ export function createSubagentManager({
               agentDir: layoutPaths().agentDir,
               resourceLoader: loader,
               modelRuntime: parent?.modelRuntime,
-              model,
-              thinkingLevel: thinking ?? undefined,
+              model: resolved.model,
+              thinkingLevel: resolved.thinking?.level ?? undefined,
               tools,
               customTools,
             });

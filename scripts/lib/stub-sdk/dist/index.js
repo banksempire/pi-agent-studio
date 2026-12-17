@@ -323,6 +323,12 @@ export async function createAgentSession(options = {}) {
       `${JSON.stringify({
         file,
         thinkingLevel: curThinking,
+        model:
+          options.model != null && typeof options.model === 'object'
+            ? `${options.model.provider}/${options.model.id}`
+            : typeof options.model === 'string'
+              ? `string:${options.model}`
+              : null,
         modelRuntime: options.modelRuntime != null,
         tools: Array.isArray(options.tools) ? options.tools : null,
         customTools: Array.isArray(options.customTools)

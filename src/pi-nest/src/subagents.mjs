@@ -739,7 +739,8 @@ export function createSubagentManager({
     const output = results.get(norm.output);
     const nodeLines = norm.nodes.map((n) => {
       const r = results.get(n.id);
-      return `${r ? r.status : 'skipped'}\t${n.id}${r?.error ? ` (${r.error})` : ''}`;
+      const stacked = Array.isArray(r?.items) && r.items.length > 0;
+      return `${r ? r.status : 'skipped'}\t${n.id}${r?.error && !stacked ? ` (${r.error})` : ''}`;
     });
     const resultsOut = norm.nodes.map((n) => {
       const r = results.get(n.id);
@@ -758,7 +759,6 @@ export function createSubagentManager({
         ? 'parent aborted'
         : (countedFailure ??
           (output?.status !== 'completed' ? `output node '${norm.output}' did not complete` : '')),
-      output: output?.text ?? '',
       nodes: nodeLines,
       results: resultsOut,
       outputResult: resultsOut.find((r) => r.id === norm.output) ?? null,
@@ -1118,9 +1118,10 @@ export function createSubagentManager({
         body.push('', `output (${r.name}/${r.ok ? 'ok' : 'incomplete'}):`, renderResultText(r.outputResult));
         for (const res of r.results) {
           if (res === r.outputResult) continue;
+          const stacked = Array.isArray(res.items) && res.items.length > 0;
           body.push(
             '',
-            `${res.id} (${res.status})${res.error ? `: ${res.error}` : ''}`,
+            `${res.id} (${res.status})${res.error && !stacked ? `: ${res.error}` : ''}`,
             renderResultText(res),
           );
         }
@@ -1839,6 +1840,7 @@ export function createSubagentManager({
           const row = readChildRow(p.name, stem);
           if (row?.status !== 'interrupted') continue;
           const entries = sdk.parseSessionEntries(readFileSync(file, 'utf8'));
+          if (entries[0]?.type !== 'session') continue;
           if (entries.some((x) => x?.type === 'custom' && x?.customType === 'interrupted')) continue;
           sdk.SessionManager.open(file).appendCustomEntry('interrupted', {
             error: 'backend restarted while the sub-agent was running',

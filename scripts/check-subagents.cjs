@@ -1215,7 +1215,7 @@ async function managerTests() {
   });
   report(
     'repair re-prompt recovers result',
-    repairWf.ok && repairWf.output.startsWith('stub sub-agent result'),
+    repairWf.ok && (repairWf.outputResult?.text ?? '').startsWith('stub sub-agent result'),
     `${repairWf.ok}:${repairWf.error}`,
   );
   const repairChildPrompts = childPrompts().filter(
@@ -1652,8 +1652,8 @@ async function managerTests() {
   );
   report(
     'feed child completes without feed leaking into answer',
-    feedWf.ok && feedWf.output === 'streamed final answer',
-    `${feedWf.ok}:${feedWf.error}:${feedWf.output}`,
+    feedWf.ok && (feedWf.outputResult?.text ?? '') === 'streamed final answer',
+    `${feedWf.ok}:${feedWf.error}:${feedWf.outputResult?.text ?? ''}`,
   );
   report(
     'feed carries status transitions',
@@ -1719,8 +1719,8 @@ async function managerTests() {
   report('workflow completes', result.ok, result.error);
   report(
     'workflow output is the verify node result',
-    result.output.includes('verify these findings'),
-    result.output.slice(0, 80),
+    (result.outputResult?.text ?? '').includes('verify these findings'),
+    (result.outputResult?.text ?? '').slice(0, 80),
   );
   report('workflow node lines', result.nodes.length === 3, JSON.stringify(result.nodes));
   report(
@@ -2708,7 +2708,7 @@ async function managerTests() {
     report(
       'aborted forEach items stack inline with their errors in launch order',
       abortFanResult instanceof Error &&
-        /^fan \(failed\): .*parent aborted/m.test(abortFanText) &&
+        /^fan \(failed\)$/m.test(abortFanText) &&
         abortFanText.includes('#1 (aborted): parent aborted') &&
         abortFanText.includes('#2 (aborted): parent aborted') &&
         abortFanText.includes('#3 (aborted): parent aborted') &&
@@ -2737,6 +2737,52 @@ async function managerTests() {
     );
   }
   manager.gc({ session: parentId });
+
+  console.log('forEach items carry each per-item error once');
+  appendChildRule({ match: 'once list probe', behavior: 'reply', reply: 'once one\nonce two\nonce three' });
+  appendChildRule({ match: 'once two', behavior: 'fail' });
+  const onceItemRef = '{' + '{item}' + '}';
+  const onceRun = await manager
+    .toolsFor(parentId)
+    .find((t) => t.name === 'workflow')
+    .execute('wf-once', {
+      spec: {
+        name: 'once',
+        nodes: [
+          { id: 'list', prompt: 'once list probe', model: 'stub/stub-pro', thinking: 'off' },
+          {
+            id: 'fan',
+            needs: ['list'],
+            forEach: 'list',
+            prompt: `fan once item ${onceItemRef} probe`,
+            model: 'stub/stub-pro',
+            thinking: 'off',
+          },
+          {
+            id: 'gather',
+            needs: ['fan'],
+            prompt: 'once gather probe',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+          },
+        ],
+      },
+    })
+    .then(
+      (v) => v,
+      (e) => e,
+    );
+  const onceText = String(onceRun?.message ?? '');
+  const onceTail = onceText.slice(onceText.indexOf('\n') + 1);
+  report(
+    'a failed forEach item names its error exactly once across the nodes lines and the fan section',
+    onceRun instanceof Error &&
+      /^ {2}failed\tfan$/m.test(onceText) &&
+      /^fan \(failed\)$/m.test(onceText) &&
+      (onceTail.match(/stub child failure/g) ?? []).length === 1 &&
+      onceText.includes('#2 (failed): stub child failure'),
+    JSON.stringify(onceText.split('\n').slice(0, 8)),
+  );
 
   console.log('dynamic readiness (event-driven scheduling)');
   const promptTsOf = (prefix) =>
@@ -2852,8 +2898,8 @@ async function managerTests() {
   });
   report(
     'onFailure continue: independent output completes and ok stays true',
-    cont.ok && cont.error === '' && cont.output.includes('dyn out node ok'),
-    JSON.stringify([cont.ok, cont.error, cont.output.slice(0, 60)]),
+    cont.ok && cont.error === '' && (cont.outputResult?.text ?? '').includes('dyn out node ok'),
+    JSON.stringify([cont.ok, cont.error, (cont.outputResult?.text ?? '').slice(0, 60)]),
   );
   report(
     'onFailure continue still skips the dependents of the failed node',
@@ -3191,11 +3237,49 @@ async function managerTests() {
     .list({ session: flatParentFile })
     .find((r) => r.status === 'running' && r.id.startsWith('work.'));
   const liveStemFile = liveStem ? path.join(flatDir, `${liveStem.id}.jsonl`) : '';
+  const nohdrFile = path.join(flatDir, 'work.nohdr.jsonl');
+  const nohdrTs = Date.now() - 60_000;
+  fs.writeFileSync(
+    nohdrFile,
+    `${JSON.stringify({
+      type: 'message',
+      id: 'nohdr-u',
+      parentId: null,
+      timestamp: new Date(nohdrTs).toISOString(),
+      message: { role: 'user', content: [{ type: 'text', text: 'nohdr probe' }], timestamp: nohdrTs },
+    })}\n${JSON.stringify({
+      type: 'message',
+      id: 'nohdr-a',
+      parentId: null,
+      timestamp: new Date(nohdrTs + 1000).toISOString(),
+      message: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'call-nohdr', name: 'read', arguments: { path: 'x' } }],
+        stopReason: 'toolUse',
+        timestamp: nohdrTs + 1000,
+      },
+    })}\n`,
+  );
+  const nohdrBytes = fs.readFileSync(nohdrFile);
+  const nohdrNames = fs.readdirSync(flatDir).sort();
   const swept = flatManager.sweepInterrupted();
   report(
     'sweepInterrupted appends the restart entry to the dangling transcripts (flat and legacy dir)',
     swept === 3,
     String(swept),
+  );
+  const nohdrRow = sweepRowOf('work.nohdr');
+  report(
+    'a header-less transcript lists like any transcript with startedAt null and interrupted status',
+    nohdrRow?.id === 'work.nohdr' && nohdrRow?.status === 'interrupted' && nohdrRow?.startedAt === null,
+    JSON.stringify([nohdrRow?.status, nohdrRow?.startedAt, nohdrRow?.label]),
+  );
+  report(
+    'the sweep leaves a header-less transcript untouched (same file names, same bytes, no count)',
+    swept === 3 &&
+      fs.readFileSync(nohdrFile).equals(nohdrBytes) &&
+      JSON.stringify(fs.readdirSync(flatDir).sort()) === JSON.stringify(nohdrNames),
+    JSON.stringify([swept, fs.readdirSync(flatDir).sort().join(',')]),
   );
   report(
     'a second sweep counts nothing (idempotent)',
@@ -3271,7 +3355,7 @@ async function managerTests() {
   report('flat storage fixtures cleaned up (empty parent folder pruned)', !fs.existsSync(flatDir));
   fs.rmSync(flatParentFile);
 
-  console.log('report files (workflow reports on disk)');
+  console.log('inline results (workflow reports in the tool result)');
   const { createForumStore } = await import(pathToFileURL(path.join(NEST, 'forum-store.mjs')).href);
   const forumDir = path.join(TMP, 'forum');
   const prevGitFlag = process.env.FORUM_GIT;
@@ -3310,6 +3394,15 @@ async function managerTests() {
         scanAudit.results.find((r) => r.id === 'scan')?.text === 'src/a.ts\nsrc/b.ts' &&
         scanAudit.results.find((r) => r.id === 'audit')?.text === 'audit settled: all routes clean',
       JSON.stringify(scanAudit.reports ?? scanAudit.results),
+    );
+    report(
+      'runWorkflow returns exactly the inline shape keys',
+      JSON.stringify(Object.keys(scanAudit).sort()) ===
+        JSON.stringify(['error', 'name', 'nodes', 'ok', 'outputResult', 'results']) &&
+        !('reports' in scanAudit) &&
+        !('outputFiles' in scanAudit) &&
+        !('output' in scanAudit),
+      JSON.stringify(Object.keys(scanAudit).sort()),
     );
     const scanAuditRuns = readChildRuns('parent-1').filter((r) => String(r.label).startsWith('scanaudit:'));
     report(
@@ -3525,7 +3618,7 @@ async function managerTests() {
       storeParityText.length > 0 && storeParityText === plainParityText,
       JSON.stringify([storeParityText.length, plainParityText.length]),
     );
-    console.log('report files (child tool surface)');
+    console.log('child tool surface');
     const childCustomTools = () =>
       childSessionRecords().filter((s) => Array.isArray(s.customTools) && s.customTools.length > 0);
     report(
@@ -3574,7 +3667,7 @@ async function managerTests() {
       !childWriteWf.ok && String(childWriteWf.error).includes("no custom tool 'forum-write'"),
       JSON.stringify([childWriteWf.ok, childWriteWf.error]),
     );
-    console.log('report files (workflow tool rendering)');
+    console.log('workflow tool rendering');
     const wfTool = reportManager.toolsFor(parentId).find((t) => t.name === 'workflow');
     const rendered = await wfTool.execute('wf-render', {
       spec: {

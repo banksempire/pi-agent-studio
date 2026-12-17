@@ -3207,6 +3207,33 @@ async function managerTests() {
     JSON.stringify([fs.existsSync(path.join(flatDir, 'legacy-link')), fs.existsSync(linkSource)]),
   );
   fs.rmSync(linkSource);
+  const danglingDir = path.join(flatDir, 'legacy-dangling');
+  fs.mkdirSync(danglingDir, { recursive: true });
+  fs.symlinkSync(path.join(TMP, 'missing-target.jsonl'), path.join(danglingDir, 'transcript.jsonl'));
+  const danglingRows = flatManager.list({ session: flatParentFile });
+  report(
+    'a legacy directory whose transcript.jsonl is a dangling symlink lists no row',
+    danglingRows.every((r) => r.id !== 'legacy-dangling'),
+    JSON.stringify(danglingRows.map((r) => r.id)),
+  );
+  const dryDangling = flatManager.gc({ session: flatParentFile, dryRun: true });
+  report(
+    'gc dry-run counts the dangling-symlink legacy dir as unknown with the symlink bytes',
+    dryDangling.ok &&
+      dryDangling.removed.length === 1 &&
+      dryDangling.removed[0].id === 'legacy-dangling' &&
+      dryDangling.removed[0].label === 'legacy-dangling' &&
+      dryDangling.removed[0].status === 'unknown' &&
+      dryDangling.removed[0].bytes > 0 &&
+      dryDangling.bytes === dryDangling.removed[0].bytes,
+    JSON.stringify([dryDangling.removed, dryDangling.bytes]),
+  );
+  flatManager.gc({ session: flatParentFile });
+  report(
+    'gc removes the dangling-symlink legacy directory whole and the empty parent folder goes with it',
+    !fs.existsSync(danglingDir) && !fs.existsSync(flatDir),
+    JSON.stringify([fs.existsSync(danglingDir), fs.existsSync(flatDir)]),
+  );
   if (process.getuid() !== 0) {
     const unreadDir = path.join(flatDir, 'unreadable-dir');
     fs.mkdirSync(unreadDir, { recursive: true });
@@ -4514,6 +4541,116 @@ function patchJson(port, p, body) {
   });
 }
 
+async function cliGcTests() {
+  console.log('cli subagents gc partial-failure printing');
+  const { cmdSubagents } = await import(
+    pathToFileURL(path.join(PRODUCT_ROOT, 'bin', 'lib', 'subagents.mjs')).href
+  );
+  const { formatBytes, okSym } = await import(
+    pathToFileURL(path.join(PRODUCT_ROOT, 'bin', 'lib', 'ui.mjs')).href
+  );
+  const { layoutPaths } = await import(pathToFileURL(path.join(NEST, 'layout.mjs')).href);
+  const stubBody = {
+    ok: false,
+    error: '1 run(s) could not be removed',
+    dryRun: false,
+    removed: [{ parent: 'parent-cli', id: 'work.a.1', label: 'wf:a', status: 'unknown', bytes: 1234 }],
+    failed: [{ parent: 'parent-cli', id: 'work.b.2', error: 'EACCES: removal refused' }],
+    bytes: 1234,
+  };
+  const noRemovedBody = {
+    ok: false,
+    error: '1 run(s) could not be removed',
+    dryRun: false,
+    removed: [],
+    failed: [{ parent: 'parent-cli', id: 'work.b.2', error: 'EACCES: removal refused' }],
+    bytes: 0,
+  };
+  const payloadQueue = [stubBody, stubBody, noRemovedBody];
+  const requests = [];
+  const stub = http.createServer((req, res) => {
+    let data = '';
+    req.on('data', (c) => {
+      data += c;
+    });
+    req.on('end', () => {
+      requests.push({ url: req.url, body: data });
+      res.writeHead(400, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(payloadQueue.shift() ?? stubBody));
+    });
+  });
+  const port = await freePort();
+  await new Promise((resolve) => stub.listen(port, '127.0.0.1', resolve));
+  const pidfile = path.join(layoutPaths().stateDir, 'pids', 'backend.json');
+  fs.mkdirSync(path.dirname(pidfile), { recursive: true });
+  fs.writeFileSync(pidfile, `${JSON.stringify({ pid: process.pid, port, serve: 'source' })}\n`);
+  const capture = (json) => ({
+    json,
+    lines: [],
+    raws: [],
+    line(t = '') {
+      this.lines.push(t);
+    },
+    raw(t = '') {
+      this.raws.push(t);
+    },
+  });
+  const runCli = async (out, args) => {
+    try {
+      await cmdSubagents(out, args);
+      return null;
+    } catch (err) {
+      return err;
+    }
+  };
+  try {
+    const tableOut = capture(false);
+    const tableError = await runCli(tableOut, ['gc', '--all']);
+    report(
+      'cli gc on a 400 with removed entries prints the summary line, the removed entry, then the failed entry and throws the server error',
+      tableError?.message === stubBody.error &&
+        requests[0]?.url === '/api/subagents/gc' &&
+        tableOut.lines.length === 3 &&
+        tableOut.lines[0] === `${okSym} removed 1 sub-agent run(s), ${formatBytes(1234)}` &&
+        tableOut.lines[1] === '  parent-cli/work.a.1  wf:a  unknown' &&
+        tableOut.lines[2] === '  parent-cli/work.b.2  EACCES: removal refused' &&
+        tableOut.raws.length === 0,
+      JSON.stringify([tableError?.message, requests[0]?.url, tableOut.lines, tableOut.raws]),
+    );
+    const jsonOut = capture(true);
+    const jsonError = await runCli(jsonOut, ['gc', '--all', '--json']);
+    let jsonParsed = null;
+    try {
+      jsonParsed = JSON.parse(jsonOut.raws[0] ?? 'null');
+    } catch {}
+    report(
+      'cli gc --json on a 400 prints the whole JSON body raw and still throws the server error',
+      jsonError?.message === stubBody.error &&
+        jsonOut.raws.length === 1 &&
+        jsonOut.lines.length === 0 &&
+        jsonParsed?.ok === false &&
+        jsonParsed?.error === stubBody.error &&
+        jsonParsed?.removed?.length === 1 &&
+        jsonParsed?.removed?.[0]?.id === 'work.a.1' &&
+        jsonParsed?.failed?.length === 1,
+      JSON.stringify([jsonError?.message, jsonOut.raws, jsonOut.lines]),
+    );
+    const plainOut = capture(false);
+    const plainError = await runCli(plainOut, ['gc', '--session', 'sess-x']);
+    report(
+      'cli gc on a 400 without removed entries keeps the failed-entries-then-error output',
+      plainError?.message === stubBody.error &&
+        plainOut.lines.length === 1 &&
+        plainOut.lines[0] === '  parent-cli/work.b.2  EACCES: removal refused' &&
+        plainOut.raws.length === 0,
+      JSON.stringify([plainError?.message, plainOut.lines, plainOut.raws]),
+    );
+  } finally {
+    fs.rmSync(pidfile, { force: true });
+    await new Promise((resolve) => stub.close(resolve));
+  }
+}
+
 async function httpTests() {
   console.log('backend http surface');
   const port = await freePort();
@@ -4731,6 +4868,7 @@ async function httpTests() {
   await engineTests();
   await compatTests();
   await managerTests();
+  await cliGcTests();
   await httpTests();
   console.log(failed ? 'check:subagents FAILED' : 'check:subagents OK');
   process.exit(failed ? 1 : 0);

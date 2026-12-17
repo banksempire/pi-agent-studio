@@ -62,6 +62,16 @@ async function ls(out, port, flags) {
   printTable(['SESSION', 'RUN', 'STATUS', 'STARTED', 'TOOK', 'SIZE', 'DETAIL'], rows);
 }
 
+function printRemoved(out, removed, bytes, dryRun) {
+  const verb = dryRun ? 'would remove' : 'removed';
+  out.line(
+    `${okSym} ${verb} ${removed.length} sub-agent run(s), ${formatBytes(bytes)}${dryRun ? ' (dry run)' : ''}`,
+  );
+  for (const item of removed) {
+    out.line(`  ${String(item.parent ?? '').slice(0, 18)}/${item.id}  ${item.label}  ${item.status}`);
+  }
+}
+
 async function gc(out, port, flags) {
   const body = {
     session: flags.session ?? null,
@@ -70,22 +80,21 @@ async function gc(out, port, flags) {
     dryRun: !!flags['dry-run'],
   };
   const r = await postJson(port, '/api/subagents/gc', body, 30000);
+  const { removed, bytes, dryRun } = r.json ?? {};
   if (r.status !== 200) {
-    for (const f of r.json?.failed ?? []) {
-      out.line(`  ${String(f.parent ?? '').slice(0, 18)}/${f.id}  ${f.error}`);
+    if (out.json) {
+      out.raw(`${JSON.stringify(r.json)}\n`);
+    } else {
+      if (removed?.length) printRemoved(out, removed, bytes, dryRun);
+      for (const f of r.json?.failed ?? []) {
+        out.line(`  ${String(f.parent ?? '').slice(0, 18)}/${f.id}  ${f.error}`);
+      }
     }
     throw new CliError(r.json?.error ?? `subagents gc failed (${r.status})`, 1);
   }
-  const { removed, bytes, dryRun } = r.json;
   if (out.json) {
     out.raw(`${JSON.stringify(r.json)}\n`);
     return;
   }
-  const verb = dryRun ? 'would remove' : 'removed';
-  out.line(
-    `${okSym} ${verb} ${removed.length} sub-agent run(s), ${formatBytes(bytes)}${dryRun ? ' (dry run)' : ''}`,
-  );
-  for (const item of removed) {
-    out.line(`  ${item.parent.slice(0, 18)}/${item.id}  ${item.label}  ${item.status}`);
-  }
+  printRemoved(out, removed, bytes, dryRun);
 }

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -1544,7 +1545,7 @@ export function createSubagentManager({
           unreadable.push({ id: e.name, error: `unreadable directory: ${err?.message ?? err}` });
           continue;
         }
-        if (files.some((f) => f.isFile())) orphanDirs.push(e.name);
+        if (files.some((f) => f.isFile() || f.isSymbolicLink())) orphanDirs.push(e.name);
       } else if (e.isFile()) {
         if (e.name.startsWith('comp.') && e.name.endsWith('.jsonl')) {
           const name = e.name.slice(5, -6);
@@ -1686,7 +1687,7 @@ export function createSubagentManager({
       const dir = path.join(pdir, target.id);
       try {
         return readdirSync(dir, { withFileTypes: true })
-          .filter((f) => f.isFile())
+          .filter((f) => f.isFile() || f.isSymbolicLink())
           .map((f) => path.join(dir, f.name));
       } catch {
         return [];
@@ -1702,8 +1703,8 @@ export function createSubagentManager({
     let mtime = 0;
     for (const f of orphanDebrisFiles(pdir, target)) {
       try {
-        if (!existsSync(f)) continue;
-        const st = statSync(f);
+        const st = existsSync(f) ? statSync(f) : lstatSync(f);
+        if (!st) continue;
         bytes += st.size;
         mtime = Math.max(mtime, st.mtimeMs);
       } catch {}

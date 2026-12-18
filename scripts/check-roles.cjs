@@ -498,6 +498,20 @@ const tierFixture = () => ({
     fs.writeFileSync(file, content);
     brokenFiles.push({ file, fragment });
   }
+  const quirkyRoles = path.join(writeSkill(PROJECT_SKILLS, 'quirky', 'quirky fixture skill'), 'roles');
+  fs.mkdirSync(quirkyRoles, { recursive: true });
+  const bomFile = path.join(quirkyRoles, 'bom.md');
+  fs.writeFileSync(bomFile, `\uFEFF---\nname: bom\ndescription: "d"\ntier: low\n---\n\nBOM-CONTRACT-TEXT\n`);
+  const crlfFile = path.join(quirkyRoles, 'crlf.md');
+  fs.writeFileSync(
+    crlfFile,
+    '---\r\nname: crlf\r\ndescription: "d"\r\ntier: low\r\n---\r\n\r\nCRLF-CONTRACT-TEXT\r\n',
+  );
+  const loneCrFile = path.join(quirkyRoles, 'lone-cr.md');
+  fs.writeFileSync(
+    loneCrFile,
+    '---\rname: lone-cr\rdescription: "d"\rtier: low\r---\r\rLONE-CR-CONTRACT-TEXT\r',
+  );
 
   const brokenRun = await captureRun(async () => loadRoles({ cwd: PROJ }));
   const brokenAgainRun = await captureRun(async () => loadRoles({ cwd: PROJ }));
@@ -526,6 +540,17 @@ const tierFixture = () => ({
     brokenLoad.problems[0]?.file === brokenFiles[0].file,
     JSON.stringify(brokenLoad.problems[0]),
   );
+  report(
+    'a BOM-prefixed, a CRLF and a lone-CR role file parse like the SDK parses them (roles, not problems)',
+    ['bom', 'crlf', 'lone-cr'].every(
+      (n) =>
+        brokenLoad.roles.get(n)?.file === path.join(quirkyRoles, `${n}.md`) &&
+        brokenLoad.roles.get(n)?.prompt.endsWith('CONTRACT-TEXT') &&
+        !brokenLoad.problems.some((p) => p.file === path.join(quirkyRoles, `${n}.md`)),
+    ),
+    JSON.stringify(['bom', 'crlf', 'lone-cr'].map((n) => brokenLoad.roles.get(n)?.prompt)),
+  );
+  fs.rmSync(path.join(PROJECT_SKILLS, 'quirky'), { recursive: true, force: true });
 
   const askManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,

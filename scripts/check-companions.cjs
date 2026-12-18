@@ -91,6 +91,29 @@ const FIXTURE_ROLES = [
   },
 ];
 
+const FIXTURE_ROLES_DIR = path.join(FIXTURE_SKILL_DIR, 'roles');
+const roleMdText = (role) =>
+  [
+    '---',
+    `name: ${role.name}`,
+    `description: "${role.description}"`,
+    `tier: ${role.tier}`,
+    `mode: ${role.mode}`,
+    ...(role.tools.length > 0 ? [`tools: ${JSON.stringify(role.tools)}`] : []),
+    '---',
+    '',
+    role.prompt,
+    '',
+  ].join('\n');
+const writeFixtureRole = (role) => {
+  fs.mkdirSync(FIXTURE_ROLES_DIR, { recursive: true });
+  fs.writeFileSync(path.join(FIXTURE_ROLES_DIR, `${role.name}.md`), roleMdText(role));
+};
+const removeFixtureRole = (name) => fs.rmSync(path.join(FIXTURE_ROLES_DIR, `${name}.md`), { force: true });
+const writeFixtureRoles = () => {
+  for (const role of FIXTURE_ROLES) writeFixtureRole(role);
+};
+
 let failed = false;
 const report = (name, ok, extra = '') => {
   console.log(`  ${ok ? '✓' : '✗ FAIL'} ${name}${extra ? ` — ${extra}` : ''}`);
@@ -129,10 +152,7 @@ async function main() {
     path.join(FIXTURE_SKILL_DIR, 'SKILL.md'),
     '---\nname: fixture\ndescription: "fixture skill providing the companions suite roles"\n---\n\n# fixture\n',
   );
-  fs.writeFileSync(
-    path.join(FIXTURE_SKILL_DIR, 'roles.json'),
-    `${JSON.stringify({ roles: FIXTURE_ROLES }, null, 2)}\n`,
-  );
+  writeFixtureRoles();
   fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
   fs.mkdirSync(STUB_STATE_DIR, { recursive: true });
 
@@ -276,20 +296,32 @@ async function main() {
     noRoleErr === 'ask failed for librarian: a new companion needs a role (first ask)',
     noRoleErr ?? 'no throw',
   );
-  const fixtureSkillPath = path.join(FIXTURE_SKILL_DIR, 'SKILL.md');
+  const fixtureRoleMd = (name) => path.join(FIXTURE_SKILL_DIR, 'roles', `${name}.md`);
+  const fixtureRoleNames = FIXTURE_ROLES.map((r) => r.name);
   const rolesLabel = [
-    ...FIXTURE_ROLES.map((r) => [r.name, fixtureSkillPath]),
-    ...Object.keys(SHIPPED_ROLES).map((n) => [n, shippedRolePath(n, PRODUCT_ROOT)]),
+    ...FIXTURE_ROLES.map((r) => [r.name, fixtureRoleMd(r.name)]),
+    ...Object.keys(SHIPPED_ROLES)
+      .filter((n) => !fixtureRoleNames.includes(n))
+      .map((n) => [n, shippedRolePath(n, PRODUCT_ROOT)]),
   ]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([name, skillPath]) => `${name} (${skillPath})`)
+    .map(([name, rolePath]) => `${name} (${rolePath})`)
     .join(', ');
+  const shadowedLibrarian = `librarian - ${shippedRolePath('librarian', PRODUCT_ROOT)} is shadowed by ${fixtureRoleMd(
+    'librarian',
+  )}`;
   const unknownErr = await errorOf(
     askTool.execute('a2', { companion: 'scout', message: 'probe', role: 'nope' }),
   );
   report(
-    'unknown role fails listing the roles with their skill (the fixture six and the ten shipped)',
-    unknownErr === `unknown role 'nope' (roles: ${rolesLabel})`,
+    'the fixture librarian shadows the product librarian: the listing shows the fixture md path, not the product one',
+    rolesLabel.includes(`librarian (${fixtureRoleMd('librarian')})`) &&
+      !rolesLabel.includes(shippedRolePath('librarian', PRODUCT_ROOT)),
+    rolesLabel,
+  );
+  report(
+    'unknown role fails listing the roles with their files (the fixture six and the ten shipped, librarian through the fixture path)',
+    unknownErr === `unknown role 'nope' (roles: ${rolesLabel}; shadowed roles: ${shadowedLibrarian})`,
     unknownErr ?? 'no throw',
   );
   report('no transcript for the unknown role', !fs.existsSync(compFileFor('scout')));
@@ -411,26 +443,14 @@ async function main() {
     'the fixture roles come from the fixture skill directory (no team file is written)',
     !fs.existsSync(path.join(TMP, 'config', 'pi-agent-studio', 'team.json')),
   );
-  fs.writeFileSync(
-    path.join(FIXTURE_SKILL_DIR, 'roles.json'),
-    `${JSON.stringify(
-      {
-        roles: [
-          ...FIXTURE_ROLES,
-          {
-            name: 'late-bloomer',
-            description: 'late',
-            prompt: 'LATE-BLOOMER-CONTRACT-TEXT',
-            tier: 'low',
-            mode: 'read',
-            tools: [],
-          },
-        ],
-      },
-      null,
-      2,
-    )}\n`,
-  );
+  writeFixtureRole({
+    name: 'late-bloomer',
+    description: 'late',
+    prompt: 'LATE-BLOOMER-CONTRACT-TEXT',
+    tier: 'low',
+    mode: 'read',
+    tools: [],
+  });
   const lateManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
@@ -445,7 +465,7 @@ async function main() {
     role: 'late-bloomer',
   });
   report(
-    'a role appended to the fixture roles.json resolves on the next ask (re-read per call)',
+    'a role file added to the fixture roles directory resolves on the next ask (re-read per call)',
     textOf(lateReply) === 'late bloomer done',
     textOf(lateReply),
   );
@@ -455,23 +475,19 @@ async function main() {
     lateEntry?.data?.role === 'late-bloomer',
     JSON.stringify(lateEntry),
   );
-  fs.writeFileSync(
-    path.join(FIXTURE_SKILL_DIR, 'roles.json'),
-    `${JSON.stringify({ roles: FIXTURE_ROLES }, null, 2)}\n`,
-  );
-  const otherRoleNames = Object.keys(SHIPPED_ROLES).filter((n) => n !== 'pdca-librarian');
-  const otherRolesRe = new RegExp(`\\b(${otherRoleNames.join('|')})\\b`);
+  removeFixtureRole('late-bloomer');
+  const skillRoleNames = Object.keys(SHIPPED_ROLES).filter((n) => n !== 'librarian' && n !== 'consultant');
+  const skillRolesRe = new RegExp(`\\b(${skillRoleNames.join('|')})\\b`);
   report(
-    'the ask surface names pdca-librarian as its example role and no other skill role',
-    askTool.parameters.properties.role.description.includes('pdca-librarian') &&
-      askTool.promptSnippet.includes('pdca-librarian') &&
-      !otherRolesRe.test(JSON.stringify([askTool.description, askTool.promptSnippet, askTool.parameters])),
+    'the ask surface names librarian as its example role and no skill role',
+    askTool.parameters.properties.role.description.includes('librarian') &&
+      askTool.promptSnippet.includes('librarian') &&
+      !skillRolesRe.test(JSON.stringify([askTool.description, askTool.promptSnippet, askTool.parameters])),
     askTool.parameters.properties.role.description,
   );
   report(
-    "the ask description names the role source as a discovered skill's roles.json and never the team",
-    askTool.description.includes("an entry of a discovered skill's roles.json") &&
-      !/team/.test(askTool.description),
+    'the ask description names the role source as a discovered role file and never the team',
+    askTool.description.includes('a discovered role file') && !/team/.test(askTool.description),
     askTool.description,
   );
 

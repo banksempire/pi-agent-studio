@@ -496,12 +496,7 @@ export function createSubagentManager({
     const parent = getSession(parentAgentId);
     if (!parent) throw new Error('parent session is not live');
     const cwd = parent?.sessionManager?.getCwd?.() ?? process.cwd();
-    const {
-      roles,
-      shadowed,
-      shadowedRoles = [],
-      problems = [],
-    } = rolesLoader({
+    const { roles, shadowed, shadowedRoles, problems } = rolesLoader({
       cwd,
       resourceLoader: parent?.resourceLoader ?? null,
     });
@@ -1194,12 +1189,7 @@ export function createSubagentManager({
         }
         const parent = getSession(agentId);
         const cwd = parent?.sessionManager?.getCwd?.() ?? process.cwd();
-        const {
-          roles,
-          shadowed,
-          shadowedRoles = [],
-          problems = [],
-        } = rolesLoader({
+        const { roles, shadowed, shadowedRoles, problems } = rolesLoader({
           cwd,
           resourceLoader: parent?.resourceLoader ?? null,
         });

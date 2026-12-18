@@ -713,6 +713,7 @@ async function engineTests() {
         tier: 'high',
         mode: 'read',
         tools: [],
+        file: path.join(TMP, 'probe-check', 'roles', 'probe-check.md'),
         skill: path.join(TMP, 'probe-check', 'SKILL.md'),
       },
     ],
@@ -725,6 +726,7 @@ async function engineTests() {
         tier: 'low',
         mode: 'read',
         tools: [],
+        file: path.join(TMP, 'probe-scan', 'roles', 'probe-scan.md'),
         skill: path.join(TMP, 'probe-scan', 'SKILL.md'),
       },
     ],
@@ -791,11 +793,11 @@ async function engineTests() {
     fixtureRoles,
   );
   report(
-    'unknown role rejected listing the roles with their skill',
+    'unknown role rejected listing the roles with their files',
     !vGhost.ok &&
       vGhost.error.includes("unknown role 'no-such-role'") &&
-      vGhost.error.includes(`probe-check (${path.join(TMP, 'probe-check', 'SKILL.md')})`) &&
-      vGhost.error.includes(`probe-scan (${path.join(TMP, 'probe-scan', 'SKILL.md')})`),
+      vGhost.error.includes(`probe-check (${path.join(TMP, 'probe-check', 'roles', 'probe-check.md')})`) &&
+      vGhost.error.includes(`probe-scan (${path.join(TMP, 'probe-scan', 'roles', 'probe-scan.md')})`),
     vGhost.error ?? 'accepted',
   );
   const vGhostNoReg = engine.validateSpec({
@@ -1065,8 +1067,9 @@ async function managerTests() {
     wfDef.promptGuidelines.some((g) => /Every node needs an explicit model, tier, or a role/.test(g)),
   );
   report(
-    'workflow description documents role contracts (roles.json of discovered skills, custom, precedence, strict lookup)',
-    wfDef.description.includes('roles.json') &&
+    'workflow description documents role contracts (discovered role files, custom, precedence, strict lookup)',
+    wfDef.description.includes('discovered role file') &&
+      !wfDef.description.includes('roles.json') &&
       !wfDef.description.includes('team.json') &&
       !wfDef.description.includes('team file') &&
       !wfDef.description.includes('<skill>-<key>') &&
@@ -1093,11 +1096,10 @@ async function managerTests() {
       wfDef.parameters.properties.spec.description.includes('coordinator chooses per node'),
   );
   report(
-    "workflow spec schema documents role as a role name from a discovered skill's roles.json or custom",
+    'workflow spec schema documents role as a role name from a discovered role file or custom',
     wfDef.parameters.properties.spec.description.includes('role?') &&
-      wfDef.parameters.properties.spec.description.includes(
-        "role name - an entry of a discovered skill's roles.json",
-      ) &&
+      wfDef.parameters.properties.spec.description.includes('role name - a discovered role file') &&
+      !wfDef.parameters.properties.spec.description.includes('roles.json') &&
       !wfDef.parameters.properties.spec.description.includes('team file') &&
       !wfDef.parameters.properties.spec.description.includes('team role') &&
       !wfDef.parameters.properties.spec.description.includes('<skill>-<key>') &&
@@ -2347,7 +2349,7 @@ async function managerTests() {
     loadRoles: ({ cwd }) => {
       void cwd;
       roleLoaderCalls += 1;
-      return { roles: roleFixture };
+      return { roles: roleFixture, shadowed: [], shadowedRoles: [], problems: [] };
     },
   });
   const roleRun = async (name, node, spec = {}) => {
@@ -2525,13 +2527,10 @@ async function managerTests() {
     path.join(diskSkillDir, 'SKILL.md'),
     '---\nname: disk-skill\ndescription: "disk fixture skill for the default-loader probe"\n---\n\n# disk-skill\n',
   );
+  fs.mkdirSync(path.join(diskSkillDir, 'roles'), { recursive: true });
   fs.writeFileSync(
-    path.join(diskSkillDir, 'roles.json'),
-    JSON.stringify({
-      roles: [
-        { name: 'disk-role', description: 'disk probe', prompt: 'DISK-ROLE-CONTRACT-TEXT', tier: 'high' },
-      ],
-    }),
+    path.join(diskSkillDir, 'roles', 'disk-role.md'),
+    '---\nname: disk-role\ndescription: "disk probe"\ntier: high\n---\n\nDISK-ROLE-CONTRACT-TEXT\n',
   );
   const diskManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
@@ -2545,7 +2544,7 @@ async function managerTests() {
   });
   const diskMeta = readChildRuns('parent-1').find((r) => r.label === 'role-disk:a');
   report(
-    "default loader reads roles from a discovered skill's roles.json (contract + tier from disk, no team file written)",
+    "default loader reads roles from a discovered skill's roles/ markdown files (contract + tier from disk, no team file written)",
     diskWf.ok &&
       diskMeta?.role === 'disk-role' &&
       diskMeta?.tier === 'high' &&

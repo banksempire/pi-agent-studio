@@ -237,7 +237,7 @@ export async function execSlash(registry, { agentId, command, args, extra = {} }
         const cause = String(e?.message ?? e);
         return {
           ok: false,
-          error: `Reload failed: ${cause} - the session keeps its previous resources; fix the cause and /reload again.`,
+          error: `Reload failed: ${cause} - the session keeps its previous prompt and skills; extensions stay down until a successful /reload. Fix the cause and /reload again.`,
         };
       }
       registry.broadcast('refresh', file, {});

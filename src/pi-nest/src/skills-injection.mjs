@@ -108,6 +108,6 @@ export async function buildMainSessionResourceOptions(cwd) {
 }
 
 export async function buildSessionResourceLoader(cwd, loaderOptions = {}) {
-  const built = await createLoader(cwd, loaderOptions);
+  const built = await createLoader(cwd, { loaderOptions });
   return built ? built.loader : null;
 }

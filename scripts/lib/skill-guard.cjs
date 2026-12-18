@@ -1,4 +1,4 @@
-const GENERIC_NON_PRODUCT_PAIR_SKILLS = new Set(['pdca', 'debug', 'forum']);
+const GENERIC_NON_PRODUCT_PAIR_SKILLS = new Set(['development-pipeline', 'forum']);
 
 function leakRefs(name, content) {
   const hits = [];

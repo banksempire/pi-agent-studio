@@ -30,13 +30,18 @@ const CONSULTANT_FIRST_SENTENCE =
 const CONSULTANT_CONTRACT_PHRASES = [
   'Judge the size',
   'Small work',
+  'no sub-agents',
   'A direction change',
   'interview',
   'same page',
   'record it on the forum',
   'go or no-go',
-  'pdca skill',
-  'debug skill',
+  'tag flip',
+  'coordinator companion',
+  'development-pipeline',
+  'exit report',
+  'symptom and the environment facts',
+  "owner's order",
   'Check the code, the EPs, the conventions and the forum before asking',
   'Stop and report',
   'Never merge a dev branch into main on your own initiative',
@@ -158,9 +163,9 @@ const tierFixture = () => ({
 
   const skills = discoverSkills({ cwd: PROJ });
   const byName = new Map(skills.map((s) => [s.name, s]));
-  const productNames = ['pdca', 'debug', 'forum', 'pi-studio-services'];
+  const productNames = ['development-pipeline', 'forum', 'pi-studio-services'];
   report(
-    'discoverSkills finds the four product skills with filePath under the package skills directory',
+    'discoverSkills finds the three product skills with filePath under the package skills directory',
     productNames.every((n) => byName.get(n)?.filePath === path.join(PRODUCT_ROOT, 'skills', n, 'SKILL.md')),
     JSON.stringify([...byName.keys()].sort()),
   );
@@ -178,8 +183,8 @@ const tierFixture = () => ({
   const shippedNames = Object.keys(SHIPPED_ROLES).sort();
   const clean = loadRoles({ cwd: PROJ });
   report(
-    'loadRoles resolves exactly the eleven shipped roles',
-    Object.keys(SHIPPED_ROLES).length === 11 &&
+    'loadRoles resolves exactly the six shipped roles',
+    Object.keys(SHIPPED_ROLES).length === 6 &&
       JSON.stringify([...clean.roles.keys()].sort()) === JSON.stringify(shippedNames),
     JSON.stringify([...clean.roles.keys()].sort()),
   );
@@ -213,12 +218,13 @@ const tierFixture = () => ({
       CONSULTANT_CONTRACT_PHRASES.filter((phrase) => !clean.roles.get('consultant')?.prompt.includes(phrase)),
     ),
   );
-  const coordinator = clean.roles.get('pdca-coordinator');
+  const coordinator = clean.roles.get('coordinator');
   report(
-    'the pdca-coordinator role is mode write with tools containing workflow',
-    coordinator?.mode === 'write' &&
-      Array.isArray(coordinator?.tools) &&
-      coordinator.tools.includes('workflow'),
+    'the coordinator role is tier high, mode write, with every main-agent tool except ask',
+    coordinator?.tier === 'high' &&
+      coordinator?.mode === 'write' &&
+      JSON.stringify(coordinator?.tools) ===
+        '["workflow","forum-read","forum-write","sandbox","url-read","env"]',
     JSON.stringify(coordinator ?? null),
   );
   const librarian = clean.roles.get('librarian');
@@ -233,7 +239,7 @@ const tierFixture = () => ({
   report(
     'every shipped role other than the coordinator and the librarian is read mode with no tools',
     shippedNames
-      .filter((n) => n !== 'pdca-coordinator' && n !== 'librarian')
+      .filter((n) => n !== 'coordinator' && n !== 'librarian')
       .every((n) => {
         const entry = clean.roles.get(n);
         return entry?.mode === 'read' && Array.isArray(entry?.tools) && entry.tools.length === 0;
@@ -346,10 +352,11 @@ const tierFixture = () => ({
       roles.get('proj-skill-role')?.skill === path.join(PROJECT_SKILLS, 'proj-probe', 'SKILL.md') &&
       roles.get('user-skill-role')?.file === userSkillRoleFile &&
       roles.get('user-skill-role')?.skill === path.join(USER_SKILLS, 'user-probe', 'SKILL.md') &&
-      roles.get('pdca-checker')?.file === shippedRolePath('pdca-checker', PRODUCT_ROOT) &&
-      roles.get('pdca-checker')?.skill === path.join(PRODUCT_ROOT, 'skills', 'pdca', 'SKILL.md') &&
-      roles.get('debug-verifier')?.file === shippedRolePath('debug-verifier', PRODUCT_ROOT) &&
-      roles.get('debug-verifier')?.skill === path.join(PRODUCT_ROOT, 'skills', 'debug', 'SKILL.md'),
+      roles.get('explorer')?.file === shippedRolePath('explorer', PRODUCT_ROOT) &&
+      roles.get('explorer')?.skill ===
+        path.join(PRODUCT_ROOT, 'skills', 'development-pipeline', 'SKILL.md') &&
+      roles.get('reviewer')?.file === shippedRolePath('reviewer', PRODUCT_ROOT) &&
+      roles.get('reviewer')?.skill === path.join(PRODUCT_ROOT, 'skills', 'development-pipeline', 'SKILL.md'),
     JSON.stringify({ proj: roles.get('proj-skill-role'), user: roles.get('user-skill-role') }),
   );
   report(
@@ -560,10 +567,10 @@ const tierFixture = () => ({
   });
   const askTool = askManager.toolsFor('p1').find((t) => t.name === 'ask');
   const wfMalformedError = await errorOfAsync(
-    askManager.runWorkflow('p1', { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }] }),
+    askManager.runWorkflow('p1', { nodes: [{ id: 'a', prompt: 'x', role: 'explorer' }] }),
   );
   const askMalformedError = await errorOfAsync(
-    askTool.execute('c1', { companion: 'scout', message: 'hi', role: 'pdca-checker' }),
+    askTool.execute('c1', { companion: 'scout', message: 'hi', role: 'explorer' }),
   );
   report(
     'runWorkflow throws role file(s) malformed naming the first problem file',
@@ -674,7 +681,7 @@ const tierFixture = () => ({
 
   const listing = loadRoles({ cwd: PROJ });
   const vRole = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: 'pdca-checker' }] },
+    { nodes: [{ id: 'a', prompt: 'x', role: 'reviewer' }] },
     listing.roles,
     listing.shadowed,
     listing.shadowedRoles,
@@ -682,8 +689,8 @@ const tierFixture = () => ({
   report(
     'validateSpec resolves a shipped role (prompt as roleContract, tier, no roleMode/roleTools fields)',
     vRole.ok &&
-      vRole.normalized.nodes[0].role === 'pdca-checker' &&
-      vRole.normalized.nodes[0].roleContract === listing.roles.get('pdca-checker').prompt &&
+      vRole.normalized.nodes[0].role === 'reviewer' &&
+      vRole.normalized.nodes[0].roleContract === listing.roles.get('reviewer').prompt &&
       vRole.normalized.nodes[0].roleTier === 'high' &&
       !('roleMode' in vRole.normalized.nodes[0]) &&
       !('roleTools' in vRole.normalized.nodes[0]),
@@ -699,8 +706,8 @@ const tierFixture = () => ({
     'an unknown role fails listing shipped roles with their shippedRolePath files',
     !vGhost.ok &&
       vGhost.error.includes("unknown role 'no-such-role'") &&
-      vGhost.error.includes(`pdca-checker (${shippedRolePath('pdca-checker', PRODUCT_ROOT)})`) &&
-      vGhost.error.includes(`debug-verifier (${shippedRolePath('debug-verifier', PRODUCT_ROOT)})`),
+      vGhost.error.includes(`explorer (${shippedRolePath('explorer', PRODUCT_ROOT)})`) &&
+      vGhost.error.includes(`reviewer (${shippedRolePath('reviewer', PRODUCT_ROOT)})`),
     vGhost.error ?? 'accepted',
   );
   report(
@@ -736,7 +743,7 @@ const tierFixture = () => ({
     'the ask tool rejects an unknown role listing discoverable roles with their files',
     askUnknownError?.startsWith("unknown role 'nope' (roles: ") &&
       askUnknownError.includes(`late-role (${lateRoleFile})`) &&
-      askUnknownError.includes(`pdca-coder (${shippedRolePath('pdca-coder', PRODUCT_ROOT)})`),
+      askUnknownError.includes(`coder (${shippedRolePath('coder', PRODUCT_ROOT)})`),
     askUnknownError ?? 'no throw',
   );
   report(
@@ -769,8 +776,8 @@ const tierFixture = () => ({
       JSON.stringify([sessionOnlySkill]) &&
       sessionRoles.get('session-role')?.file === sessionRoleFile &&
       sessionRoles.get('session-role')?.skill === sessionOnlySkill.filePath &&
-      !sessionRoles.has('pdca-checker') &&
-      !sessionRoles.has('debug-verifier'),
+      !sessionRoles.has('explorer') &&
+      !sessionRoles.has('reviewer'),
     JSON.stringify([...sessionRoles.entries()]),
   );
   const sessionParent = {
@@ -791,7 +798,7 @@ const tierFixture = () => ({
     "the ask tool resolves roles through the parent session's own resource loader",
     sessionAskError?.startsWith("unknown role 'nope' (roles: ") &&
       sessionAskError.includes(`session-role (${sessionRoleFile})`) &&
-      !sessionAskError.includes('pdca-coder') &&
+      !sessionAskError.includes('coder') &&
       findCompanionTranscripts(SESSIONS_ROOT, 'scout3').length === 0,
     sessionAskError ?? 'no throw',
   );
@@ -803,30 +810,32 @@ const tierFixture = () => ({
     typeof sessionWfError === 'string' &&
       sessionWfError.includes("unknown role 'nope' (roles: ") &&
       sessionWfError.includes(`session-role (${sessionRoleFile})`) &&
-      !sessionWfError.includes('pdca-coder') &&
+      !sessionWfError.includes('coder') &&
       findWorkTranscripts(SESSIONS_ROOT).length === 0,
     sessionWfError ?? 'no throw',
   );
 
-  const debugShadowSkill = writeSkill(
+  const pipelineShadowSkill = writeSkill(
     PROJECT_SKILLS,
-    'debug',
-    'project fixture shadowing the role-shipping product debug skill',
+    'development-pipeline',
+    'project fixture shadowing the role-shipping product development-pipeline skill',
   );
-  const productDebugSkill = path.join(PRODUCT_ROOT, 'skills', 'debug', 'SKILL.md');
-  const projectDebugSkill = path.join(debugShadowSkill, 'SKILL.md');
-  const shadowNote = `shadowed skills: debug - ${productDebugSkill} is shadowed by ${projectDebugSkill}, its roles are not loaded`;
+  const productPipelineSkill = path.join(PRODUCT_ROOT, 'skills', 'development-pipeline', 'SKILL.md');
+  const projectPipelineSkill = path.join(pipelineShadowSkill, 'SKILL.md');
+  const shadowNote = `shadowed skills: development-pipeline - ${productPipelineSkill} is shadowed by ${projectPipelineSkill}, its roles are not loaded`;
   const shadowedRun = await captureRun(async () => loadRoles({ cwd: PROJ }));
   const shadowedLoad = shadowedRun.result;
   report(
-    'a same-named project skill shadowing the product debug skill removes its roles and is reported',
-    !shadowedLoad.roles.has('debug-fixer') &&
+    'a same-named project skill shadowing the product development-pipeline skill removes its roles and is reported',
+    !shadowedLoad.roles.has('coder') &&
       JSON.stringify(shadowedLoad.shadowed) ===
-        JSON.stringify([{ name: 'debug', winnerPath: projectDebugSkill, loserPath: productDebugSkill }]),
+        JSON.stringify([
+          { name: 'development-pipeline', winnerPath: projectPipelineSkill, loserPath: productPipelineSkill },
+        ]),
     JSON.stringify(shadowedLoad.shadowed),
   );
   const shadowV = engine.validateSpec(
-    { nodes: [{ id: 'a', prompt: 'x', role: 'debug-fixer' }] },
+    { nodes: [{ id: 'a', prompt: 'x', role: 'coder' }] },
     shadowedLoad.roles,
     shadowedLoad.shadowed,
     shadowedLoad.shadowedRoles,
@@ -834,24 +843,24 @@ const tierFixture = () => ({
   report(
     'validateSpec names the shadowed skill alongside the shadowed roles in the unknown-role error',
     !shadowV.ok &&
-      shadowV.error.includes("unknown role 'debug-fixer'") &&
+      shadowV.error.includes("unknown role 'coder'") &&
       shadowV.error.includes(shadowNote) &&
       shadowV.error.includes('shadowed roles:'),
     shadowV.error ?? 'accepted',
   );
   const shadowAskError = await errorOfAsync(
-    askTool.execute('c4', { companion: 'scout4', message: 'hi', role: 'debug-fixer' }),
+    askTool.execute('c4', { companion: 'scout4', message: 'hi', role: 'coder' }),
   );
   report(
     'the ask tool names the shadowing in the unknown-role error and creates no companion',
-    shadowAskError?.includes("unknown role 'debug-fixer'") &&
+    shadowAskError?.includes("unknown role 'coder'") &&
       shadowAskError.includes(shadowNote) &&
       shadowAskError.includes('shadowed roles:') &&
       findCompanionTranscripts(SESSIONS_ROOT, 'scout4').length === 0,
     shadowAskError ?? 'no throw',
   );
   const shadowWfError = await errorOfAsync(
-    askManager.runWorkflow('p1', { nodes: [{ id: 'a', prompt: 'x', role: 'debug-fixer' }] }),
+    askManager.runWorkflow('p1', { nodes: [{ id: 'a', prompt: 'x', role: 'coder' }] }),
   );
   report(
     'runWorkflow names the shadowing in the unknown-role error and creates no child',
@@ -862,7 +871,7 @@ const tierFixture = () => ({
       findWorkTranscripts(SESSIONS_ROOT).length === 0,
     shadowWfError ?? 'no throw',
   );
-  fs.rmSync(debugShadowSkill, { recursive: true, force: true });
+  fs.rmSync(pipelineShadowSkill, { recursive: true, force: true });
 
   const leakFailures = [];
   for (const [roleName, entry] of Object.entries(SHIPPED_ROLES)) {

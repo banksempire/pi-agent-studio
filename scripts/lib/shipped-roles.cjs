@@ -2,16 +2,16 @@ const path = require('node:path');
 
 const SHIPPED_ROLES = {
   consultant: { source: 'product', tier: 'high' },
+  coordinator: {
+    source: 'product',
+    tier: 'high',
+    mode: 'write',
+    tools: ['workflow', 'forum-read', 'forum-write', 'sandbox', 'url-read', 'env'],
+  },
   librarian: { source: 'product', tier: 'mid', mode: 'read', tools: ['url-read'] },
-  'debug-explorer': { skill: 'debug', tier: 'mid' },
-  'debug-fixer': { skill: 'debug', tier: 'mid' },
-  'debug-runner': { skill: 'debug', tier: 'mid' },
-  'debug-verifier': { skill: 'debug', tier: 'high' },
-  'pdca-checker': { skill: 'pdca', tier: 'high' },
-  'pdca-coder': { skill: 'pdca', tier: 'mid' },
-  'pdca-coordinator': { skill: 'pdca', tier: 'high' },
-  'pdca-ep-reviewer': { skill: 'pdca', tier: 'high' },
-  'pdca-explorer': { skill: 'pdca', tier: 'mid' },
+  explorer: { skill: 'development-pipeline', tier: 'mid' },
+  coder: { skill: 'development-pipeline', tier: 'mid' },
+  reviewer: { skill: 'development-pipeline', tier: 'high' },
 };
 
 function shippedRolePath(roleName, productRoot) {

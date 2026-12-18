@@ -21,4 +21,5 @@ This set was retroactively ratified 2026-12-04 from a git-history reconstruction
 | 0011 | Publish review ports from dev-branch boxes | accepted | standards |
 | 0012 | Internal URL addressing and url-read | accepted | standards |
 | 0013 | Companion agents and the role team | accepted | standards |
-| 0014 | Roles live in skills | accepted | standards |
+| 0014 | Roles live in skills | rejected | standards |
+| 0015 | Roles are markdown files; session role | accepted | standards |

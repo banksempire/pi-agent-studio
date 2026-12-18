@@ -4,7 +4,7 @@ import path from 'node:path';
 import { layoutPaths } from './layout.mjs';
 import { serializeModel } from './models.mjs';
 import { NEW_CHAT_CWD, SESSIONS_ROOT, sdk, sdkDir } from './sdk-bridge.mjs';
-import { buildSessionResourceOptions } from './skills-injection.mjs';
+import { buildMainSessionResourceOptions } from './skills-injection.mjs';
 
 function treeToJson(nodes) {
   return (nodes ?? []).map((n) => ({
@@ -23,7 +23,7 @@ async function forkSession(registry, live, targetLeafId) {
   }
   const forkedPath = sm.createBranchedSession(targetLeafId);
   if (!forkedPath) throw new Error('Failed to create forked session');
-  const resourceOpts = await buildSessionResourceOptions(sm.getCwd());
+  const resourceOpts = await buildMainSessionResourceOptions(sm.getCwd());
   const { session } = await sdk.createAgentSession({
     sessionManager: sdk.SessionManager.open(forkedPath),
     agentDir: layoutPaths().agentDir,
@@ -231,7 +231,15 @@ export async function execSlash(registry, { agentId, command, args, extra = {} }
 
     case 'reload': {
       const live = await registry.open(file);
-      await live.session.reload().catch(() => {});
+      try {
+        await live.session.reload();
+      } catch (e) {
+        const cause = String(e?.message ?? e);
+        return {
+          ok: false,
+          error: `Reload failed: ${cause} - the session keeps its previous prompt and skills; extensions stay down until a successful /reload. Fix the cause and /reload again.`,
+        };
+      }
       registry.broadcast('refresh', file, {});
       return { ok: true, notice: 'Reloaded resources (skills, prompts, context files).' };
     }

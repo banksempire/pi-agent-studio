@@ -62,21 +62,83 @@ export function getAgentDir() {
   return stateDir;
 }
 
-function parseSkillFrontmatter(content) {
-  const lines = String(content).split('\n');
-  if (lines[0]?.trim() !== '---') return {};
-  const end = lines.findIndex((line, i) => i > 0 && line.trim() === '---');
-  if (end < 0) return {};
-  const fm = {};
-  for (const line of lines.slice(1, end)) {
-    const kv = line.match(/^(name|description):\s*(.*)$/);
-    if (!kv) continue;
-    let value = kv[2].trim();
-    const quoted = value.match(/^"(.*)"$/) ?? value.match(/^'(.*)'$/);
-    if (quoted) value = quoted[1];
-    fm[kv[1]] = value;
+function parseYamlQuoted(raw) {
+  const value = raw.trim();
+  if (value.startsWith('"')) {
+    if (!/^"(?:[^"\\]|\\.)*"$/.test(value)) throw new Error(`invalid YAML scalar: ${raw}`);
+    return JSON.parse(value);
   }
-  return fm;
+  if (!/^'.*'$/.test(value)) throw new Error(`invalid YAML scalar: ${raw}`);
+  return value.slice(1, -1).replaceAll("''", "'");
+}
+
+function splitYamlFlow(text) {
+  const parts = [];
+  let current = '';
+  let quote = null;
+  for (const ch of String(text)) {
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === ',') {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (quote) throw new Error(`invalid YAML sequence: ${text}`);
+  parts.push(current);
+  return parts;
+}
+
+function parseYamlValue(raw) {
+  const value = raw.trim();
+  if (value.startsWith('[')) {
+    if (!value.endsWith(']')) throw new Error(`invalid YAML sequence: ${raw}`);
+    const items = [];
+    for (const part of splitYamlFlow(value.slice(1, -1))) {
+      const item = part.trim();
+      if (!item) continue;
+      items.push(item.startsWith('"') || item.startsWith("'") ? parseYamlQuoted(item) : item);
+    }
+    return items;
+  }
+  if (value.startsWith('"') || value.startsWith("'")) return parseYamlQuoted(value);
+  return value;
+}
+
+function parseFrontmatterYaml(text) {
+  const frontmatter = {};
+  for (const rawLine of String(text ?? '').split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const kv = line.match(/^([A-Za-z][A-Za-z0-9_-]*):\s*(.*)$/);
+    if (!kv) throw new Error(`invalid frontmatter YAML: ${line}`);
+    frontmatter[kv[1]] = parseYamlValue(kv[2]);
+  }
+  return frontmatter;
+}
+
+export function parseFrontmatter(content) {
+  const normalized = String(content ?? '')
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+  if (!normalized.startsWith('---')) return { frontmatter: {}, body: normalized };
+  const endIndex = normalized.indexOf('\n---', 3);
+  if (endIndex === -1) return { frontmatter: {}, body: normalized };
+  const yamlString = normalized.slice(4, endIndex);
+  const body = normalized.slice(endIndex + 4).trim();
+  if (!yamlString) return { frontmatter: {}, body };
+  return { frontmatter: parseFrontmatterYaml(yamlString), body };
 }
 
 function skillFromDir(dir) {
@@ -87,7 +149,12 @@ function skillFromDir(dir) {
   } catch {
     return null;
   }
-  const fm = parseSkillFrontmatter(content);
+  let fm = {};
+  try {
+    fm = parseFrontmatter(content).frontmatter ?? {};
+  } catch {
+    fm = {};
+  }
   const description = typeof fm.description === 'string' ? fm.description.trim() : '';
   if (!description) return null;
   const name = typeof fm.name === 'string' && fm.name.trim() ? fm.name.trim() : path.basename(dir);

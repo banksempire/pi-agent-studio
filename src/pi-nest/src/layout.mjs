@@ -64,6 +64,7 @@ export function layoutPaths() {
   return {
     configDir,
     agentDir: path.join(configDir, 'agent'),
+    userRolesDir: path.join(configDir, 'agent', 'roles'),
     settingsPath: path.join(configDir, 'settings.json'),
     dataDir,
     sessionsDir: path.join(dataDir, 'sessions'),

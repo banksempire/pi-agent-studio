@@ -496,8 +496,13 @@ export function createSubagentManager({
     const parent = getSession(parentAgentId);
     if (!parent) throw new Error('parent session is not live');
     const cwd = parent?.sessionManager?.getCwd?.() ?? process.cwd();
-    const { roles, shadowed } = rolesLoader({ cwd, resourceLoader: parent?.resourceLoader ?? null });
-    const v = validateSpec(spec, roles, shadowed);
+    const { roles, shadowed, shadowedRoles, problems } = rolesLoader({
+      cwd,
+      resourceLoader: parent?.resourceLoader ?? null,
+    });
+    const problem = problems[0];
+    if (problem) throw new Error(`role file(s) malformed: ${problem.file}: ${problem.message}`);
+    const v = validateSpec(spec, roles, shadowed, shadowedRoles);
     if (!v.ok) throw new Error(`invalid workflow spec: ${v.error}`);
     const norm = v.normalized;
     const byId = new Map(norm.nodes.map((n) => [n.id, n]));
@@ -1059,10 +1064,10 @@ export function createSubagentManager({
         'Run a deterministic multi-step workflow of sub-agents from a JSON spec (mode defaults to "read"; set mode "write" when a node needs to edit files or run commands).',
         'Every node must resolve - to an explicit model or tier (node model (provider-qualified, plus thinking), node tier,',
         'spec.tier, or spec.model+spec.thinking as the workflow default) or to a role; there is no session-model fallback.',
-        "A node role names an entry of a discovered skill's roles.json (beside its SKILL.md - package, project, user and session skill paths; re-read on every call):",
+        "A node role names a discovered role file (markdown with YAML frontmatter - the product's roles/ directory, a skill's own roles/ directory, workspace .pas/roles/ directories and the user's agent/roles/; workspace over user over product, first name found wins; re-read on every call):",
         'the role injects a canned child system-prompt contract after the mode contract plus a preset tier',
         '(precedence: node model+thinking > node tier > role tier > spec model/tier; node thinking alone overrides role-tier thinking);',
-        '"custom" is the explicit no-contract choice and satisfies nothing alone; unknown role names fail validation, listing the available roles with their skill and any skill shadowed by name.',
+        '"custom" is the explicit no-contract choice and satisfies nothing alone; unknown role names fail validation, listing the available roles with their files and every shadowed role and skill by name.',
         'Role-only default: for any node carrying a role, pass only role for model/tier selection - omit node tier, model, thinking, and workflow-level spec.tier / spec.model+spec.thinking.',
         "Never pick or override a role's tier, model, or thinking on your own judgment; only when the user explicitly asks for a different tier, model, or thinking level,",
         'keep role (so its contract still applies) and add a node-level tier, model+thinking, or thinking override (spec.tier / spec.model cannot override a role tier).',
@@ -1094,7 +1099,7 @@ export function createSubagentManager({
         'nodes continue (spec.failure "abort-all" aborts the whole run instead) - never plan to keep working while it runs.',
         'Choose node mode yourself: default is "read" (read/grep/find/ls + forum-read + docker-gated sandbox); set mode "write" (adds edit/write/bash) when a node must edit files or run commands, giving each write node its own task-worktree cwd and merging task branches yourself afterwards.',
         'Every node needs an explicit model, tier, or a role - node-level or spec-level (spec.model+spec.thinking / spec.tier); model overrides are provider-qualified plus an explicit thinking level.',
-        'Roles: a role (an entry of a discovered skill\'s roles.json; "custom" opts out) injects the child contract and binds its preset tier. By default, pass only role for model/tier selection (omit node tier, model, thinking, and spec.tier / spec.model+spec.thinking) - never pick or override a role\'s tier, model, or thinking yourself. Only when the user explicitly asks for a different tier, model, or thinking level, keep role and add a node-level override (spec.tier/spec.model cannot beat a role tier).',
+        'Roles: a role (a discovered role file; "custom" opts out) injects the child contract and binds its preset tier. By default, pass only role for model/tier selection (omit node tier, model, thinking, and spec.tier / spec.model+spec.thinking) - never pick or override a role\'s tier, model, or thinking yourself. Only when the user explicitly asks for a different tier, model, or thinking level, keep role and add a node-level override (spec.tier/spec.model cannot beat a role tier).',
         'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier (for non-role / "custom" nodes or explicit user overrides) - the tier supplies model and thinking, explicit node model+thinking overrides it, a role tier sits between node and spec tier, unconfigured tiers fail the node.',
         'On ladders without off (flash tiers) off/minimal map to the model floor.',
         'Validate the plan shape before calling: node ids unique, needs acyclic, {{ref}} and forEach listed in needs, model overrides provider-qualified with thinking stated, every node carries a model, a tier, or a role (or "custom").',
@@ -1105,7 +1110,7 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs - omit on role workflows), model?+thinking? (workflow default model, provider-qualified - omit on role workflows), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; needs thinking - bare ids rejected; when role is set, override only on explicit user request), thinking? (required when model is set; alone overrides role-tier thinking on explicit user request), tier? ("high"|"mid"|"low"; overrides workflow/role tier; mutually exclusive with model/thinking; when role is set, override only on explicit user request), needs?: string[], forEach?: nodeId, cwd?, role? (role name - an entry of a discovered skill\'s roles.json - or "custom" (no contract); injects the child system-prompt contract and preset tier - node tier > role tier > spec tier; pass role alone for model/tier by default), mode?: "read"|"write" (default "read"; coordinator chooses per node), branch?, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output?, tier? ("high"|"mid"|"low"; workflow default model tier from Model Configs - omit on role workflows), model?+thinking? (workflow default model, provider-qualified - omit on role workflows), failure? ("isolate"|"abort-all"; node failure mode: isolate (default) skips only the failed node\'s transitive dependents while unrelated nodes continue, abort-all aborts the whole run on the first counted failure), nodes: [{ id, prompt, model? ("provider/model"; needs thinking - bare ids rejected; when role is set, override only on explicit user request), thinking? (required when model is set; alone overrides role-tier thinking on explicit user request), tier? ("high"|"mid"|"low"; overrides workflow/role tier; mutually exclusive with model/thinking; when role is set, override only on explicit user request), needs?: string[], forEach?: nodeId, cwd?, role? (role name - a discovered role file - or "custom" (no contract); injects the child system-prompt contract and preset tier - node tier > role tier > spec tier; pass role alone for model/tier by default), mode?: "read"|"write" (default "read"; coordinator chooses per node), branch?, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),
@@ -1140,7 +1145,7 @@ export function createSubagentManager({
       executionMode: 'sequential',
       description: [
         'ask(companion, message, role?) talks to a persistent companion session of this main agent: the first ask creates it',
-        "from a role (prompt, tier, mode, tools - an entry of a discovered skill's roles.json) - role is required on the first ask and remembered afterwards - later asks",
+        'from a role (prompt, tier, mode, tools - a discovered role file) - role is required on the first ask and remembered afterwards - later asks',
         'continue the same conversation. Its model and thinking are resolved from the role tier once at creation and stay fixed',
         "for the companion's lifetime - a tier edit never changes an existing companion; use a new companion name for a",
         'different model. Synchronous, never async: the reply is returned in full. Companions persist across asks',
@@ -1148,7 +1153,7 @@ export function createSubagentManager({
         '"ask failed for <name>: companion busy" (never a second live session on one file).',
       ].join(' '),
       promptSnippet:
-        'ask: talk to a persistent companion (librarian, coordinator) by name; the first ask names its role (e.g. pdca-librarian)',
+        'ask: talk to a persistent companion (librarian, coordinator) by name; the first ask names its role (e.g. librarian)',
       promptGuidelines: [
         'Use a companion for corpora you will ask about repeatedly and for a long multi-stage job you want out of your own context.',
         'Cite what a companion tells you as URLs so its claims stay checkable.',
@@ -1161,7 +1166,7 @@ export function createSubagentManager({
         role: typebox.Type.Optional(
           typebox.Type.String({
             description:
-              'role name - an entry of a discovered skill\'s roles.json (e.g. "pdca-librarian") - required on the first ask (creates the companion), invalid afterwards',
+              'role name - a discovered role file (e.g. "librarian") - required on the first ask (creates the companion), invalid afterwards',
           }),
         ),
       }),
@@ -1184,7 +1189,12 @@ export function createSubagentManager({
         }
         const parent = getSession(agentId);
         const cwd = parent?.sessionManager?.getCwd?.() ?? process.cwd();
-        const { roles, shadowed } = rolesLoader({ cwd, resourceLoader: parent?.resourceLoader ?? null });
+        const { roles, shadowed, shadowedRoles, problems } = rolesLoader({
+          cwd,
+          resourceLoader: parent?.resourceLoader ?? null,
+        });
+        const problem = problems[0];
+        if (problem) throw new Error(`role file(s) malformed: ${problem.file}: ${problem.message}`);
         let recorded = null;
         let roleName = wantedRole;
         if (existed) {
@@ -1196,7 +1206,9 @@ export function createSubagentManager({
         }
         const entry = roles.get(roleName) ?? null;
         if (!entry) {
-          throw new Error(`unknown role '${roleName}' (roles: ${describeRoles(roles, shadowed)})`);
+          throw new Error(
+            `unknown role '${roleName}' (roles: ${describeRoles(roles, shadowed, shadowedRoles)})`,
+          );
         }
         const mode = recorded?.mode === 'read' || recorded?.mode === 'write' ? recorded.mode : entry.mode;
         const granted = Array.isArray(recorded?.tools) ? recorded.tools : entry.tools;

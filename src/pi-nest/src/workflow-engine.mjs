@@ -10,19 +10,23 @@ const FAILURE_MODES = ['isolate', 'abort-all'];
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const REF_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
-export function describeRoles(roles, shadowed = []) {
+export function describeRoles(roles, shadowed = [], shadowedRoles = []) {
   const entries = [...roles.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const list =
-    entries.length === 0
-      ? 'none'
-      : entries.map(([name, entry]) => (entry?.skill ? `${name} (${entry.skill})` : name)).join(', ');
-  const hidden = (Array.isArray(shadowed) ? shadowed : [])
+    entries.length === 0 ? 'none' : entries.map(([name, entry]) => `${name} (${entry.file})`).join(', ');
+  const clauses = [];
+  const shadowedSkills = (Array.isArray(shadowed) ? shadowed : [])
     .filter((s) => s && typeof s.loserPath === 'string' && typeof s.winnerPath === 'string')
     .map((s) => `${s.name} - ${s.loserPath} is shadowed by ${s.winnerPath}, its roles are not loaded`);
-  return hidden.length > 0 ? `${list}; shadowed skills: ${hidden.join('; ')}` : list;
+  if (shadowedSkills.length > 0) clauses.push(`shadowed skills: ${shadowedSkills.join('; ')}`);
+  const shadowedRoleList = (Array.isArray(shadowedRoles) ? shadowedRoles : [])
+    .filter((s) => s && typeof s.loserPath === 'string' && typeof s.winnerPath === 'string')
+    .map((s) => `${s.name} - ${s.loserPath} is shadowed by ${s.winnerPath}`);
+  if (shadowedRoleList.length > 0) clauses.push(`shadowed roles: ${shadowedRoleList.join('; ')}`);
+  return clauses.length > 0 ? `${list}; ${clauses.join('; ')}` : list;
 }
 
-export function validateSpec(spec, roles = new Map(), shadowed = []) {
+export function validateSpec(spec, roles = new Map(), shadowed = [], shadowedRoles = []) {
   if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) {
     return { ok: false, error: 'spec must be a JSON object' };
   }
@@ -131,7 +135,7 @@ export function validateSpec(spec, roles = new Map(), shadowed = []) {
       if (!entry) {
         return {
           ok: false,
-          error: `node '${raw.id}': unknown role '${role}' (roles: ${describeRoles(roles, shadowed)}; '${RESERVED_ROLE}' runs with no contract)`,
+          error: `node '${raw.id}': unknown role '${role}' (roles: ${describeRoles(roles, shadowed, shadowedRoles)}; '${RESERVED_ROLE}' runs with no contract)`,
         };
       }
       roleContract = entry.prompt;

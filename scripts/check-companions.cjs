@@ -361,6 +361,13 @@ async function main() {
     JSON.stringify(greedyEntry?.data ?? null),
   );
   if (fs.existsSync(greedyFile)) fs.rmSync(greedyFile);
+  const subagentsSource = fs.readFileSync(path.join(NEST, 'subagents.mjs'), 'utf8');
+  report(
+    'the ask grant block pushes the env tool for a companion role when docker is available',
+    /else if \(t === 'env' && dockerCliAvailable\(\)\) customTools\.push\(buildEnvTool\(\)\);/.test(
+      subagentsSource,
+    ),
+  );
   const toolErr = await errorOf(
     askTool.execute('a5', { companion: 'dreamer', message: 'probe', role: 'dreamer' }),
   );

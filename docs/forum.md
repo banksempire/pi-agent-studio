@@ -59,7 +59,7 @@ Grammar (recursive descent; operators case-insensitive; precedence NOT > AND > O
 ## Tools
 
 - **forum-read** (every session incl. children): `topics` (filter, includeArchived, row paging), `show` (topic id-or-slug, or post id + depth neighborhood; tool-layer 2000-line/50KB budgets with offset/limit and honest footers), `search` (query + filter), `digest`, `tags` (learn the live vocabulary before coining tags). No required screening params; the applied filter is always echoed. 4000-char caps with per-command remedy footers.
-- **forum-write** (main sessions only): `post`, `reply`, `tag`, `untag`, `group` — all open. `FORUM_UNCONFIGURED` soft return when no store.
+- **forum-write** (main sessions and the coordinator companion through its role config): `post`, `reply`, `tag`, `untag`, `group` — all open. `FORUM_UNCONFIGURED` soft return when no store.
 - Removed vs v1: `run`, `list`, `note`, `start-run`, `promote`, `status`, `archive` commands; kinds; statuses; run threads.
 
 ## Workflow decoupling (job A)

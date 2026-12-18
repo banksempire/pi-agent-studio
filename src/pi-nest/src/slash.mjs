@@ -231,7 +231,15 @@ export async function execSlash(registry, { agentId, command, args, extra = {} }
 
     case 'reload': {
       const live = await registry.open(file);
-      await live.session.reload().catch(() => {});
+      try {
+        await live.session.reload();
+      } catch (e) {
+        const cause = String(e?.message ?? e);
+        return {
+          ok: false,
+          error: `Reload failed: ${cause} - the session keeps its previous resources; fix the cause and /reload again.`,
+        };
+      }
       registry.broadcast('refresh', file, {});
       return { ok: true, notice: 'Reloaded resources (skills, prompts, context files).' };
     }

@@ -1222,10 +1222,10 @@ export function createSubagentManager({
           'forum-read',
           'forum-write',
           'sandbox',
+          'env',
           'url-read',
         ]);
         for (const t of granted) {
-          if (t === 'env') throw new Error('ask failed: env is a main-agent tool');
           if (!grantable.has(t)) {
             throw new Error(`ask failed for ${name}: unknown tool '${t}' for role '${entry.name}'`);
           }
@@ -1237,6 +1237,7 @@ export function createSubagentManager({
           else if (t === 'forum-read') customTools.push(buildForumReadTool());
           else if (t === 'forum-write') customTools.push(buildForumWriteTool({ agentId }));
           else if (t === 'sandbox' && dockerCliAvailable()) customTools.push(buildSandboxTool(cwd));
+          else if (t === 'env' && dockerCliAvailable()) customTools.push(buildEnvTool());
           else if (t === 'url-read') customTools.push(buildUrlReadTool({ forumStore, sessionsRoot }));
         }
         let tiered = null;

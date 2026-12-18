@@ -161,6 +161,7 @@ async function main() {
   );
   const { AgentRegistry } = await import(pathToFileURL(path.join(NEST, 'registry.mjs')).href);
   const { SlotGovernor } = await import(pathToFileURL(path.join(NEST, 'governor.mjs')).href);
+  const { dockerCliAvailable } = await import(pathToFileURL(path.join(NEST, 'env-manager.mjs')).href);
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
 
   const appendChildRule = (rule) => {
@@ -334,15 +335,32 @@ async function main() {
     tierErr ?? 'no throw',
   );
   report('no transcript for the unconfigured tier', !fs.existsSync(compFileFor('archivist')));
-  const envErr = await errorOf(
+  const greedyFile = compFileFor('greedy');
+  const greedyErr = await errorOf(
     askTool.execute('a4', { companion: 'greedy', message: 'probe', role: 'greedy' }),
   );
   report(
-    'a role granting env fails with the main-agent-tool message',
-    envErr === 'ask failed: env is a main-agent tool',
-    envErr ?? 'no throw',
+    'a role granting env succeeds: the ask returns the stub reply',
+    greedyErr === null,
+    greedyErr ?? 'ok',
   );
-  report('no transcript for the env-granting role', !fs.existsSync(compFileFor('greedy')));
+  const greedyRecords = () => childSessions().filter((s) => s.file === greedyFile);
+  const greedyCustom = (greedyRecords()[0]?.customTools ?? []).map((t) => t.name);
+  report(
+    'the env-granting companion is created with env in its tools, and the env tool itself when docker is available',
+    greedyErr === null &&
+      greedyRecords().length === 1 &&
+      JSON.stringify(greedyRecords()[0].tools) === '["read","grep","find","ls","env"]' &&
+      JSON.stringify(greedyCustom) === JSON.stringify(dockerCliAvailable() ? ['env'] : []),
+    JSON.stringify([greedyRecords()[0]?.tools ?? null, greedyCustom]),
+  );
+  const greedyEntry = customEntry(greedyFile);
+  report(
+    'the companion-role entry of its transcript records the env grant',
+    greedyErr === null && JSON.stringify(greedyEntry?.data?.tools) === '["env"]',
+    JSON.stringify(greedyEntry?.data ?? null),
+  );
+  if (fs.existsSync(greedyFile)) fs.rmSync(greedyFile);
   const toolErr = await errorOf(
     askTool.execute('a5', { companion: 'dreamer', message: 'probe', role: 'dreamer' }),
   );

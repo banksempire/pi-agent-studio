@@ -4,7 +4,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 const { leakRefs } = require('./lib/skill-guard.cjs');
-const { SHIPPED_ROLES, shippedSkillPath } = require('./lib/shipped-roles.cjs');
+const { SHIPPED_ROLES, shippedRolePath } = require('./lib/shipped-roles.cjs');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'roles-'));
 Object.assign(process.env, xdgIsolationEnv(TMP));
@@ -22,7 +22,7 @@ const DEBUG_ROLES = path.join(PRODUCT_ROOT, 'skills', 'debug', 'roles.json');
 const SHIPPED_TIERS = Object.fromEntries(
   Object.entries(SHIPPED_ROLES).map(([roleName, role]) => [roleName, role.tier]),
 );
-const skillPathFor = (roleName) => shippedSkillPath(roleName, PRODUCT_ROOT);
+const skillPathFor = (roleName) => shippedRolePath(roleName, PRODUCT_ROOT);
 
 let failed = false;
 const report = (name, ok, extra = '') => {

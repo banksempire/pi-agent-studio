@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { leakRefs, crossSkillRoleRefs } = require('./lib/skill-guard.cjs');
@@ -7,7 +8,7 @@ const PRODUCT_ROOT = path.join(__dirname, '..');
 const PRODUCT_SKILLS = path.join(PRODUCT_ROOT, 'skills');
 
 const SKILLS = ['pdca', 'debug', 'pi-studio-services', 'forum'];
-const ROLE_SKILLS = SKILLS.filter((name) => fs.existsSync(path.join(PRODUCT_SKILLS, name, 'roles.json')));
+const ROLE_SKILLS = SKILLS.filter((name) => fs.existsSync(path.join(PRODUCT_SKILLS, name, 'roles')));
 
 function makeReporter() {
   let failed = false;
@@ -33,12 +34,25 @@ function frontmatterOf(content) {
   return { fm, raw };
 }
 
+function listRoleFiles(skillDir) {
+  const rolesDir = path.join(skillDir, 'roles');
+  if (!fs.existsSync(rolesDir)) return [];
+  return fs
+    .readdirSync(rolesDir, { withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.endsWith('.md'))
+    .map((e) => e.name)
+    .sort()
+    .map((name) => path.join(rolesDir, name));
+}
+
 function ancestorProjectSkillDirs(startDir) {
   const dirs = [];
   let cur = path.dirname(path.resolve(startDir));
   while (true) {
-    const candidate = path.join(cur, '.pi', 'skills');
-    if (fs.existsSync(candidate)) dirs.push(candidate);
+    for (const leaf of ['.pi', '.agents']) {
+      const candidate = path.join(cur, leaf, 'skills');
+      if (fs.existsSync(candidate)) dirs.push(candidate);
+    }
     const parent = path.dirname(cur);
     if (parent === cur) break;
     cur = parent;
@@ -51,9 +65,9 @@ function ancestorProjectSkillDirs(startDir) {
   const ancestorSkillDirs = ancestorProjectSkillDirs(PRODUCT_ROOT);
   console.log('pi-agent-studio product skills guard');
   console.log(
-    'rules: product skills must have valid frontmatter, pass workspace/machine leak checks,',
-    'ship a valid leak-free roles.json where declared, reference only their own roles,',
-    'and never be shadowed by duplicate copies under an ancestor .pi/skills directory',
+    'rules: product skills must have valid frontmatter, pass workspace/machine leak checks, ship',
+    'markdown role files that parse and pass the leak guard, reference only their own roles, and never',
+    'be shadowed by duplicate copies under an ancestor .pi/skills or .agents/skills directory',
   );
 
   for (const name of SKILLS) {
@@ -83,53 +97,89 @@ function ancestorProjectSkillDirs(startDir) {
       .flatMap((dir) => [path.join(dir, name, 'SKILL.md')])
       .filter((p) => fs.existsSync(p));
     report(
-      `${name}: no duplicate copy in ancestor .pi/skills shadowing the product skill`,
+      `${name}: no duplicate copy in ancestor .pi/skills or .agents/skills shadowing the product skill`,
       shadows.length === 0,
       shadows.join(', '),
     );
   }
 
-  console.log('roles.json guards');
-  const { readRolesFile } = await import(
+  const probeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'check-skills-ancestor-'));
+  try {
+    const agentSkills = path.join(probeRoot, 'repo', '.agents', 'skills', 'demo');
+    fs.mkdirSync(agentSkills, { recursive: true });
+    fs.writeFileSync(
+      path.join(agentSkills, 'SKILL.md'),
+      '---\nname: demo\ndescription: probe\n---\n\nprobe\n',
+    );
+    const found = ancestorProjectSkillDirs(path.join(probeRoot, 'repo', 'src'));
+    report(
+      'the ancestor walk sees a copy under an ancestor .agents/skills',
+      found.includes(path.join(probeRoot, 'repo', '.agents', 'skills')),
+      JSON.stringify(found),
+    );
+  } finally {
+    fs.rmSync(probeRoot, { recursive: true, force: true });
+  }
+
+  console.log('markdown role-file guards');
+  const retired = SKILLS.map((name) => path.join(PRODUCT_SKILLS, name, 'roles.json')).filter((p) =>
+    fs.existsSync(p),
+  );
+  report('no product skill ships a roles.json (retired format)', retired.length === 0, retired.join(', '));
+
+  const { readRoleFile } = await import(
     pathToFileURL(path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'roles.mjs')).href
   );
   const ownership = new Map();
-  const rolesText = new Map();
   for (const name of ROLE_SKILLS) {
-    const rolesPath = path.join(PRODUCT_SKILLS, name, 'roles.json');
-    const exists = fs.existsSync(rolesPath);
-    report(`${name}: roles.json exists`, exists, rolesPath);
-    let entries = null;
-    let readError = null;
-    if (exists) {
-      try {
-        entries = readRolesFile(rolesPath);
-      } catch (e) {
-        readError = e;
-      }
-    }
+    const files = listRoleFiles(path.join(PRODUCT_SKILLS, name));
     report(
-      `${name}: roles.json valid with at least one role`,
-      Array.isArray(entries) && entries.length >= 1,
-      readError ? String(readError.message ?? readError) : `${entries?.length ?? 0} roles`,
+      `${name}: roles/ directory carries at least one role file`,
+      files.length >= 1,
+      `${files.length} files`,
     );
-    const text = exists ? fs.readFileSync(rolesPath, 'utf-8') : '';
-    rolesText.set(name, text);
-    const roleRefs = leakRefs(name, text);
-    report(`${name}: roles.json free of machine/workspace leaks`, roleRefs.length === 0, roleRefs.join(', '));
-    for (const entry of entries ?? []) ownership.set(entry.name, name);
+    for (const file of files) {
+      const stem = path.basename(file, path.extname(file));
+      const text = fs.readFileSync(file, 'utf-8');
+      let entry = null;
+      let error = null;
+      try {
+        entry = readRoleFile(file, name);
+      } catch (e) {
+        error = e;
+      }
+      report(
+        `${name}: role file ${stem} parses through readRoleFile`,
+        entry !== null,
+        error ? String(error.message ?? error) : '',
+      );
+      if (entry) {
+        report(
+          `${name}: role file ${stem} name equals the file stem`,
+          entry.name === stem,
+          `name=${entry.name}`,
+        );
+        ownership.set(entry.name, name);
+      }
+      const roleRefs = leakRefs(name, text);
+      report(
+        `${name}: role file ${stem} free of machine/workspace leaks`,
+        roleRefs.length === 0,
+        roleRefs.join(', '),
+      );
+    }
   }
 
   for (const name of SKILLS) {
     const skillPath = path.join(PRODUCT_SKILLS, name, 'SKILL.md');
     if (!fs.existsSync(skillPath)) continue;
-    const rolesJson = rolesText.get(name);
-    const text = rolesJson
-      ? `${fs.readFileSync(skillPath, 'utf-8')}\n${rolesJson}`
-      : fs.readFileSync(skillPath, 'utf-8');
-    const roleHits = crossSkillRoleRefs(text, ownership, name);
+    const parts = [fs.readFileSync(skillPath, 'utf-8')];
+    for (const file of listRoleFiles(path.join(PRODUCT_SKILLS, name))) {
+      parts.push(fs.readFileSync(file, 'utf-8'));
+    }
+    const roleHits = crossSkillRoleRefs(parts.join('\n'), ownership, name);
     report(
-      `${name}: references no other skill's role (SKILL.md and roles.json)`,
+      `${name}: references no other skill's role (SKILL.md and role files)`,
       roleHits.length === 0,
       JSON.stringify(roleHits),
     );

@@ -127,6 +127,19 @@ function ancestorProjectSkillDirs(startDir) {
   );
   report('no product skill ships a roles.json (retired format)', retired.length === 0, retired.join(', '));
 
+  const shippedRoleFiles = [
+    ...listRoleFiles(PRODUCT_ROOT),
+    ...SKILLS.flatMap((name) => listRoleFiles(path.join(PRODUCT_SKILLS, name))),
+  ];
+  const rolesJsonHits = shippedRoleFiles
+    .filter((file) => fs.readFileSync(file, 'utf-8').includes('roles.json'))
+    .map((file) => path.relative(PRODUCT_ROOT, file));
+  report(
+    'no shipped role file (roles/, skills/*/roles/) mentions the retired roles.json',
+    rolesJsonHits.length === 0,
+    rolesJsonHits.join(', '),
+  );
+
   const { readRoleFile } = await import(
     pathToFileURL(path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src', 'roles.mjs')).href
   );

@@ -47,6 +47,7 @@
     "check:send-stop": "node scripts/check-send-stop.cjs",
     "check:sessions-read-all": "node scripts/check-sessions-read-all.cjs",
     "check:skills": "node scripts/check-skills.cjs",
+    "check:slash": "node scripts/check-slash.cjs",
     "check:sse": "node scripts/check-sse-flood.cjs",
     "check:states": "node scripts/check-session-states.cjs",
     "check:staticserve": "node scripts/check-static-serve.cjs",

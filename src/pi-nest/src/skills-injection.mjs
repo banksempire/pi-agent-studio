@@ -55,19 +55,30 @@ async function injectionSdk() {
   return null;
 }
 
-export async function buildSessionResourceOptions(cwd) {
+async function createLoader(
+  cwd,
+  { loaderOptions = {}, withSettingsManager = false, appendOverride = null } = {},
+) {
   const sdk = await injectionSdk();
-  if (!sdk) return {};
+  if (!sdk) return null;
   const agentDir = layoutPaths().agentDir;
-  const settingsManager = sdk.SettingsManager.create(cwd, agentDir);
-  const resourceLoader = new sdk.DefaultResourceLoader({
+  const settingsManager = withSettingsManager ? sdk.SettingsManager.create(cwd, agentDir) : undefined;
+  const loader = new sdk.DefaultResourceLoader({
     cwd,
     agentDir,
-    settingsManager,
     additionalSkillPaths: sessionSkillPaths(),
+    ...(settingsManager !== undefined ? { settingsManager } : {}),
+    ...(appendOverride ? { appendSystemPromptOverride: (base) => appendOverride(base, loader) } : {}),
+    ...loaderOptions,
   });
-  await resourceLoader.reload();
-  return { settingsManager, resourceLoader };
+  await loader.reload();
+  return { loader, settingsManager };
+}
+
+export async function buildSessionResourceOptions(cwd) {
+  const built = await createLoader(cwd, { withSettingsManager: true });
+  if (!built) return {};
+  return { settingsManager: built.settingsManager, resourceLoader: built.loader };
 }
 
 function sessionRoleBody(cwd, loader) {
@@ -88,31 +99,15 @@ function sessionRoleBody(cwd, loader) {
 }
 
 export async function buildMainSessionResourceOptions(cwd) {
-  const sdk = await injectionSdk();
-  if (!sdk) return {};
-  const agentDir = layoutPaths().agentDir;
-  const settingsManager = sdk.SettingsManager.create(cwd, agentDir);
-  const loader = new sdk.DefaultResourceLoader({
-    cwd,
-    agentDir,
-    settingsManager,
-    additionalSkillPaths: sessionSkillPaths(),
-    appendSystemPromptOverride: (base) => [...base, sessionRoleBody(cwd, loader)],
+  const built = await createLoader(cwd, {
+    withSettingsManager: true,
+    appendOverride: (base, loader) => [...base, sessionRoleBody(cwd, loader)],
   });
-  await loader.reload();
-  return { settingsManager, resourceLoader: loader };
+  if (!built) return {};
+  return { settingsManager: built.settingsManager, resourceLoader: built.loader };
 }
 
 export async function buildSessionResourceLoader(cwd, loaderOptions = {}) {
-  const sdk = await injectionSdk();
-  if (!sdk) return null;
-  const agentDir = layoutPaths().agentDir;
-  const loader = new sdk.DefaultResourceLoader({
-    cwd,
-    agentDir,
-    additionalSkillPaths: sessionSkillPaths(),
-    ...loaderOptions,
-  });
-  await loader.reload();
-  return loader;
+  const built = await createLoader(cwd, loaderOptions);
+  return built ? built.loader : null;
 }

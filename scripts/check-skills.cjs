@@ -144,7 +144,7 @@ function ancestorProjectSkillDirs(startDir) {
       let entry = null;
       let error = null;
       try {
-        entry = readRoleFile(file, name);
+        entry = readRoleFile(file, path.join(PRODUCT_SKILLS, name, 'SKILL.md'));
       } catch (e) {
         error = e;
       }

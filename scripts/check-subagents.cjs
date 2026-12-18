@@ -2326,6 +2326,7 @@ async function managerTests() {
         tier: 'high',
         mode: 'read',
         tools: [],
+        file: path.join(TMP, 'role-fixture', 'probe-check.md'),
       },
     ],
     [
@@ -2337,6 +2338,7 @@ async function managerTests() {
         tier: 'low',
         mode: 'read',
         tools: [],
+        file: path.join(TMP, 'role-fixture', 'probe-scan.md'),
       },
     ],
   ]);

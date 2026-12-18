@@ -282,7 +282,7 @@ function writeProbes() {
       `const { buildSessionResourceLoader } = await import(${JSON.stringify(SKILLS_INJECTION)});`,
       'const loader = await buildSessionResourceLoader(process.env.PROJ_CWD);',
       'const { skills, diagnostics } = loader.getSkills();',
-      `const wanted = ['pdca', 'debug', 'pi-studio-services', 'forum'];`,
+      `const wanted = ['development-pipeline', 'pi-studio-services', 'forum'];`,
       'console.log(JSON.stringify({',
       '  names: skills.map((s) => s.name),',
       '  hits: Object.fromEntries(wanted.map((w) => {',
@@ -313,7 +313,9 @@ function writeProbes() {
       '  noContextFiles: loader.noContextFiles,',
       '  appendSystemPrompt: loader.getAppendSystemPrompt(),',
       '  overrideIsContract: loader.appendSystemPromptOverride === contract,',
-      "  productSkills: ['pdca', 'debug', 'pi-studio-services', 'forum'].filter((n) => skills.some((s) => s.name === n)),",
+      "  productSkills: ['development-pipeline', 'pi-studio-services', 'forum'].filter(",
+      '    (n) => skills.some((s) => s.name === n),',
+      '  ),',
       '}));',
       '',
     ].join('\n'),
@@ -379,12 +381,12 @@ function buildFixtures() {
       defaultThinkingLevel: FIXTURE_MARKER_LEVEL,
     }),
   );
-  fs.mkdirSync(path.join(PROJECT_CWD, '.pi', 'skills', 'pdca'), { recursive: true });
+  fs.mkdirSync(path.join(PROJECT_CWD, '.pi', 'skills', 'development-pipeline'), { recursive: true });
   fs.writeFileSync(
-    path.join(PROJECT_CWD, '.pi', 'skills', 'pdca', 'SKILL.md'),
+    path.join(PROJECT_CWD, '.pi', 'skills', 'development-pipeline', 'SKILL.md'),
     [
       '---',
-      'name: pdca',
+      'name: development-pipeline',
       'description: project override beats the product copy',
       '---',
       '',
@@ -583,21 +585,22 @@ async function main() {
     ...xdgIsolationEnv(path.join(RUN_ROOT, 'root-skills')),
     PROJ_CWD: PROJECT_CWD,
   });
-  const productHits = ['debug', 'pi-studio-services', 'forum'].every(
+  const productHits = ['pi-studio-services', 'forum'].every(
     (name) => skills.json?.hits?.[name]?.filePath === path.join(PRODUCT_ROOT, 'skills', name, 'SKILL.md'),
   );
   report(
-    'product skills: getSkills() includes pdca, debug, pi-studio-services, forum, and debug/pi-studio-services/forum resolve to the package skills dir',
+    'product skills: getSkills() includes development-pipeline, pi-studio-services, forum, and pi-studio-services/forum resolve to the package skills dir',
     Array.isArray(skills.json?.names) &&
-      ['pdca', 'debug', 'pi-studio-services', 'forum'].every((n) => skills.json.names.includes(n)) &&
+      ['development-pipeline', 'pi-studio-services', 'forum'].every((n) => skills.json.names.includes(n)) &&
       productHits,
     `hits=${JSON.stringify(skills.json?.hits ?? null)}`,
   );
   report(
     'product skills: a same-named project .pi/skills skill wins over the product copy (project > product)',
-    skills.json?.hits?.pdca?.filePath === path.join(PROJECT_CWD, '.pi', 'skills', 'pdca', 'SKILL.md') &&
-      skills.json?.hits?.pdca?.scope === 'project',
-    `pdca=${JSON.stringify(skills.json?.hits?.pdca ?? null)}`,
+    skills.json?.hits?.['development-pipeline']?.filePath ===
+      path.join(PROJECT_CWD, '.pi', 'skills', 'development-pipeline', 'SKILL.md') &&
+      skills.json?.hits?.['development-pipeline']?.scope === 'project',
+    `development-pipeline=${JSON.stringify(skills.json?.hits?.['development-pipeline'] ?? null)}`,
   );
   report(
     'product skills: no skill-load error diagnostics',
@@ -637,7 +640,7 @@ async function main() {
   report(
     'child loader: the product skills are present in the child loader',
     Array.isArray(cl.productSkills) &&
-      ['pdca', 'debug', 'pi-studio-services', 'forum'].every((n) => cl.productSkills.includes(n)),
+      ['development-pipeline', 'pi-studio-services', 'forum'].every((n) => cl.productSkills.includes(n)),
     `productSkills=${JSON.stringify(cl.productSkills ?? null)}`,
   );
 

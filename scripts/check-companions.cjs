@@ -321,7 +321,7 @@ async function main() {
     rolesLabel,
   );
   report(
-    'unknown role fails listing the roles with their files (the fixture six and the ten shipped, librarian through the fixture path)',
+    'unknown role fails listing the roles with their files (the fixture six and the five shipped, librarian through the fixture path)',
     unknownErr === `unknown role 'nope' (roles: ${rolesLabel}; shadowed roles: ${shadowedLibrarian})`,
     unknownErr ?? 'no throw',
   );
@@ -494,7 +494,9 @@ async function main() {
     JSON.stringify(lateEntry),
   );
   removeFixtureRole('late-bloomer');
-  const skillRoleNames = Object.keys(SHIPPED_ROLES).filter((n) => n !== 'librarian' && n !== 'consultant');
+  const skillRoleNames = Object.keys(SHIPPED_ROLES).filter(
+    (n) => n !== 'librarian' && n !== 'consultant' && n !== 'coordinator',
+  );
   const skillRolesRe = new RegExp(`\\b(${skillRoleNames.join('|')})\\b`);
   report(
     'the ask surface names librarian as its example role and no skill role',

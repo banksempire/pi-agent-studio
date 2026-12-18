@@ -1108,7 +1108,7 @@ async function managerTests() {
   );
   report(
     'workflow surface never names methodology-specific roles',
-    !/pdca|debug|checker|coder|explorer|runner|fixer|verifier/i.test(
+    !/pdca|debug|checker|coder|explorer|runner|fixer|verifier|reviewer/i.test(
       JSON.stringify([
         wfDef.description,
         wfDef.promptGuidelines,

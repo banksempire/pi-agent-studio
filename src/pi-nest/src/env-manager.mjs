@@ -567,7 +567,7 @@ export function buildEnvTool() {
       'The /workspace mount source resolves as WORKSPACE_HOST_DIR, else the /workspace mount of the running pas container — add fails loud when neither resolves (container adds only).',
       'rm (docker rm -f the container, remove the worktrees, git branch -d — git refuses unmerged refs; a branch without a ref, e.g. an orphan worktree never committed, is a note),',
       'ls (each .branch dir with container state, its existing worktrees and the published ports classified against the configured ranges).',
-      'The coordinator owns environments as it owns merges: create before delegating work on a branch, remove on merge-back or when the user says clean your leftovers.',
+      'The consultant and the coordinator companion own environments: create before working on a branch, remove on merge-back or when the user says clean your leftovers.',
     ].join(' '),
     promptSnippet: 'env: create/list/remove dev environments (branch + worktrees + sandbox container)',
     parameters: typebox.Type.Object({

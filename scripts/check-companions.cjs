@@ -4,7 +4,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 const { transcriptFacts } = require('./lib/transcript-facts.cjs');
-const { SHIPPED_ROLES, shippedSkillPath } = require('./lib/shipped-roles.cjs');
+const { SHIPPED_ROLES, shippedRolePath } = require('./lib/shipped-roles.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const NEST = path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src');
@@ -279,7 +279,7 @@ async function main() {
   const fixtureSkillPath = path.join(FIXTURE_SKILL_DIR, 'SKILL.md');
   const rolesLabel = [
     ...FIXTURE_ROLES.map((r) => [r.name, fixtureSkillPath]),
-    ...Object.keys(SHIPPED_ROLES).map((n) => [n, shippedSkillPath(n, PRODUCT_ROOT)]),
+    ...Object.keys(SHIPPED_ROLES).map((n) => [n, shippedRolePath(n, PRODUCT_ROOT)]),
   ]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([name, skillPath]) => `${name} (${skillPath})`)

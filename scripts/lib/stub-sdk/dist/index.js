@@ -79,6 +79,85 @@ function parseSkillFrontmatter(content) {
   return fm;
 }
 
+function parseYamlQuoted(raw) {
+  const value = raw.trim();
+  if (value.startsWith('"')) {
+    if (!/^"(?:[^"\\]|\\.)*"$/.test(value)) throw new Error(`invalid YAML scalar: ${raw}`);
+    return JSON.parse(value);
+  }
+  if (!/^'.*'$/.test(value)) throw new Error(`invalid YAML scalar: ${raw}`);
+  return value.slice(1, -1).replaceAll("''", "'");
+}
+
+function splitYamlFlow(text) {
+  const parts = [];
+  let current = '';
+  let quote = null;
+  for (const ch of String(text)) {
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === ',') {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (quote) throw new Error(`invalid YAML sequence: ${text}`);
+  parts.push(current);
+  return parts;
+}
+
+function parseYamlValue(raw) {
+  const value = raw.trim();
+  if (value.startsWith('[')) {
+    if (!value.endsWith(']')) throw new Error(`invalid YAML sequence: ${raw}`);
+    const items = [];
+    for (const part of splitYamlFlow(value.slice(1, -1))) {
+      const item = part.trim();
+      if (!item) continue;
+      items.push(item.startsWith('"') || item.startsWith("'") ? parseYamlQuoted(item) : item);
+    }
+    return items;
+  }
+  if (value.startsWith('"') || value.startsWith("'")) return parseYamlQuoted(value);
+  return value;
+}
+
+function parseFrontmatterYaml(text) {
+  const frontmatter = {};
+  for (const rawLine of String(text ?? '').split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const kv = line.match(/^([A-Za-z][A-Za-z0-9_-]*):\s*(.*)$/);
+    if (!kv) throw new Error(`invalid frontmatter YAML: ${line}`);
+    frontmatter[kv[1]] = parseYamlValue(kv[2]);
+  }
+  return frontmatter;
+}
+
+export function parseFrontmatter(content) {
+  const normalized = String(content ?? '')
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+  if (!normalized.startsWith('---')) return { frontmatter: {}, body: normalized };
+  const endIndex = normalized.indexOf('\n---', 3);
+  if (endIndex === -1) return { frontmatter: {}, body: normalized };
+  const yamlString = normalized.slice(4, endIndex);
+  const body = normalized.slice(endIndex + 4).trim();
+  if (!yamlString) return { frontmatter: {}, body };
+  return { frontmatter: parseFrontmatterYaml(yamlString), body };
+}
+
 function skillFromDir(dir) {
   const skillFile = path.join(dir, 'SKILL.md');
   let content = null;

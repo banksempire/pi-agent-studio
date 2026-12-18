@@ -474,14 +474,25 @@ const tierFixture = () => ({
       '---\nname: c10-empty-body\ndescription: "d"\ntier: low\n---\n\n   \n',
       'prompt body must be a non-empty string',
     ],
+    [
+      'c11-leading-blank.md',
+      '\n---\nname: c11-leading-blank\ndescription: "d"\ntier: low\n---\n\nbody\n',
+      'no frontmatter',
+    ],
   ];
+  const underRoot = process.getuid?.() === 0;
   const unreadableFile = writeRoleFile(brokenRoles, 'c0-unreadable.md', {
     description: 'unreadable probe',
     tier: 'low',
     body: 'C0-CONTRACT-TEXT',
   });
-  fs.chmodSync(unreadableFile, 0o000);
-  const brokenFiles = [{ file: unreadableFile, fragment: 'unreadable' }];
+  const brokenFiles = [];
+  if (underRoot) {
+    report('an unreadable role file lands in problems (skipped under root)', true, 'skipped under root');
+  } else {
+    fs.chmodSync(unreadableFile, 0o000);
+    brokenFiles.push({ file: unreadableFile, fragment: 'unreadable' });
+  }
   for (const [fileName, content, fragment] of malformedCases) {
     const file = path.join(brokenRoles, fileName);
     fs.writeFileSync(file, content);
@@ -613,7 +624,7 @@ const tierFixture = () => ({
   );
   fs.rmSync(linkedRoleFile);
   fs.rmSync(symlinkSource);
-  if (process.getuid?.() === 0) {
+  if (underRoot) {
     report(
       'an unreadable roles directory lands in problems (skipped under root)',
       true,
@@ -621,7 +632,12 @@ const tierFixture = () => ({
     );
   } else {
     fs.chmodSync(REPO_ROLES, 0o000);
-    const unreadableDirRun = await captureRun(async () => loadRoles({ cwd: PROJ }));
+    let unreadableDirRun = null;
+    try {
+      unreadableDirRun = await captureRun(async () => loadRoles({ cwd: PROJ }));
+    } finally {
+      fs.chmodSync(REPO_ROLES, 0o755);
+    }
     report(
       'an unreadable roles directory lands in problems with unreadable roles directory',
       unreadableDirRun.result.problems.some(
@@ -629,7 +645,6 @@ const tierFixture = () => ({
       ),
       JSON.stringify(unreadableDirRun.result.problems),
     );
-    fs.chmodSync(REPO_ROLES, 0o755);
   }
 
   const listing = loadRoles({ cwd: PROJ });

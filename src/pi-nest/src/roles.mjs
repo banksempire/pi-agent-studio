@@ -81,13 +81,17 @@ export function readRoleFile(filePath, skill = null) {
   } catch (e) {
     throw malformed(filePath, `unreadable (${String(e?.message ?? e)})`);
   }
-  if (!content.trimStart().startsWith('---')) throw malformed(filePath, 'no frontmatter');
-  if (content.indexOf('\n---', 3) === -1) {
+  const normalized = content
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+  if (!normalized.startsWith('---')) throw malformed(filePath, 'no frontmatter');
+  if (normalized.indexOf('\n---', 3) === -1) {
     throw malformed(filePath, 'unterminated frontmatter (no closing ---)');
   }
   let parsed;
   try {
-    parsed = sdk.parseFrontmatter(content) ?? {};
+    parsed = sdk.parseFrontmatter(normalized) ?? {};
   } catch (e) {
     throw malformed(filePath, `invalid frontmatter YAML (${String(e?.message ?? e)})`);
   }

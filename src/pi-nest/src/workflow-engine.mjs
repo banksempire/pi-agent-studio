@@ -13,9 +13,7 @@ const REF_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
 export function describeRoles(roles, shadowed = [], shadowedRoles = []) {
   const entries = [...roles.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const list =
-    entries.length === 0
-      ? 'none'
-      : entries.map(([name, entry]) => (entry?.file ? `${name} (${entry.file})` : name)).join(', ');
+    entries.length === 0 ? 'none' : entries.map(([name, entry]) => `${name} (${entry.file})`).join(', ');
   const clauses = [];
   const shadowedSkills = (Array.isArray(shadowed) ? shadowed : [])
     .filter((s) => s && typeof s.loserPath === 'string' && typeof s.winnerPath === 'string')

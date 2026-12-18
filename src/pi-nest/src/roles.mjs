@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { layoutPaths } from './layout.mjs';
 import { sdk } from './sdk-bridge.mjs';
@@ -82,6 +82,9 @@ export function readRoleFile(filePath, skill = null) {
     throw malformed(filePath, `unreadable (${String(e?.message ?? e)})`);
   }
   if (!content.trimStart().startsWith('---')) throw malformed(filePath, 'no frontmatter');
+  if (content.indexOf('\n---', 3) === -1) {
+    throw malformed(filePath, 'unterminated frontmatter (no closing ---)');
+  }
   let parsed;
   try {
     parsed = sdk.parseFrontmatter(content) ?? {};
@@ -132,17 +135,30 @@ function listRoleMdFiles(dir) {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [];
+  } catch (e) {
+    if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return { files: [], problem: null };
+    return {
+      files: [],
+      problem: { file: dir, message: `unreadable roles directory (${e?.code ?? String(e?.message ?? e)})` },
+    };
   }
-  return entries
-    .filter((e) => e.isFile() && e.name.endsWith('.md'))
-    .map((e) => e.name)
-    .sort()
-    .map((name) => path.join(dir, name));
+  const files = [];
+  for (const entry of entries) {
+    let isFile = entry.isFile();
+    if (entry.isSymbolicLink()) {
+      try {
+        isFile = statSync(path.join(dir, entry.name)).isFile();
+      } catch {
+        isFile = false;
+      }
+    }
+    if (isFile && entry.name.endsWith('.md')) files.push(path.join(dir, entry.name));
+  }
+  files.sort();
+  return { files, problem: null };
 }
 
-function workspaceRoleDirs(cwd) {
+export function workspaceRoleDirs(cwd) {
   const dirs = [];
   let dir = path.resolve(cwd);
   for (;;) {
@@ -172,6 +188,9 @@ function problemMessageOf(e, filePath) {
 }
 
 export function loadRoles({ cwd = process.cwd(), resourceLoader = null } = {}) {
+  if (typeof sdk.parseFrontmatter !== 'function') {
+    throw new Error('pi SDK exposes no parseFrontmatter - role files cannot be read');
+  }
   const discovered = discoverSkillsWithDiagnostics({ cwd, resourceLoader });
   const workspaceSkills = [];
   const userSkills = [];
@@ -199,7 +218,13 @@ export function loadRoles({ cwd = process.cwd(), resourceLoader = null } = {}) {
   const shadowedRoles = [];
   const problems = [];
   for (const source of sources) {
-    for (const file of listRoleMdFiles(source.dir)) {
+    const listed = listRoleMdFiles(source.dir);
+    if (listed.problem) {
+      const { file, message } = listed.problem;
+      problems.push({ file, message });
+      logOnce(`role-problem|${file}|${message}`, `[pi-nest] role file ${file} is malformed: ${message}`);
+    }
+    for (const file of listed.files) {
       let entry;
       try {
         entry = readRoleFile(file, source.skill);

@@ -62,23 +62,6 @@ export function getAgentDir() {
   return stateDir;
 }
 
-function parseSkillFrontmatter(content) {
-  const lines = String(content).split('\n');
-  if (lines[0]?.trim() !== '---') return {};
-  const end = lines.findIndex((line, i) => i > 0 && line.trim() === '---');
-  if (end < 0) return {};
-  const fm = {};
-  for (const line of lines.slice(1, end)) {
-    const kv = line.match(/^(name|description):\s*(.*)$/);
-    if (!kv) continue;
-    let value = kv[2].trim();
-    const quoted = value.match(/^"(.*)"$/) ?? value.match(/^'(.*)'$/);
-    if (quoted) value = quoted[1];
-    fm[kv[1]] = value;
-  }
-  return fm;
-}
-
 function parseYamlQuoted(raw) {
   const value = raw.trim();
   if (value.startsWith('"')) {
@@ -166,7 +149,12 @@ function skillFromDir(dir) {
   } catch {
     return null;
   }
-  const fm = parseSkillFrontmatter(content);
+  let fm = {};
+  try {
+    fm = parseFrontmatter(content).frontmatter ?? {};
+  } catch {
+    fm = {};
+  }
   const description = typeof fm.description === 'string' ? fm.description.trim() : '';
   if (!description) return null;
   const name = typeof fm.name === 'string' && fm.name.trim() ? fm.name.trim() : path.basename(dir);

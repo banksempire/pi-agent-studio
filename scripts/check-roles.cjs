@@ -27,6 +27,23 @@ const PRODUCT_LIBRARIAN = path.join(PRODUCT_ROOT, 'roles', 'librarian.md');
 
 const CONSULTANT_FIRST_SENTENCE =
   "You are the owner's consultant: the main agent of this pi-agent-studio session.";
+const CONSULTANT_CONTRACT_PHRASES = [
+  'Judge the size',
+  'Small work',
+  'A direction change',
+  'interview',
+  'same page',
+  'record it on the forum',
+  'go or no-go',
+  'pdca skill',
+  'debug skill',
+  'Check the code, the EPs, the conventions and the forum before asking',
+  'Stop and report',
+  'Never merge a dev branch into main on your own initiative',
+  'plain English',
+  'emoji',
+  'rides the report',
+];
 const WORKSPACE_CONSULTANT_BODY = 'WORKSPACE-CONSULTANT-CONTRACT-TEXT';
 const INJECTION_CONSULTANT_BODY = 'WORKSPACE-INJECTION-CONSULTANT-CONTRACT-TEXT';
 const BROKEN_YAML = '---\nname: consultant\ndescription: "unterminated\n---\n\nbroken\n';
@@ -184,10 +201,17 @@ const tierFixture = () => ({
     JSON.stringify(shippedNames.filter((n) => !clean.roles.get(n)?.description.trim())),
   );
   report(
-    'the consultant role prompt starts with the §4 body first sentence in the loaded role and the product file',
+    'the consultant contract opens with its first sentence in the loaded role and the product file',
     clean.roles.get('consultant')?.prompt.startsWith(CONSULTANT_FIRST_SENTENCE) &&
       readRoleFile(PRODUCT_CONSULTANT).prompt.startsWith(CONSULTANT_FIRST_SENTENCE),
     JSON.stringify(clean.roles.get('consultant')?.prompt.slice(0, 80)),
+  );
+  report(
+    'the consultant contract is carried in full by the loaded consultant prompt',
+    CONSULTANT_CONTRACT_PHRASES.every((phrase) => clean.roles.get('consultant')?.prompt.includes(phrase)),
+    JSON.stringify(
+      CONSULTANT_CONTRACT_PHRASES.filter((phrase) => !clean.roles.get('consultant')?.prompt.includes(phrase)),
+    ),
   );
   const coordinator = clean.roles.get('pdca-coordinator');
   report(
@@ -363,7 +387,7 @@ const tierFixture = () => ({
   );
   const shadowPairs = new Map(first.shadowedRoles.map((s) => [s.name, s]));
   report(
-    'shadowedRoles names loser and winner for consultant, librarian, both-levels and everywhere',
+    'shadowedRoles names loser and winner for consultant, librarian, both-levels, everywhere and skill-clash',
     first.shadowedRoles.length === 5 &&
       shadowPairs.get('consultant')?.winnerPath === wsConsultantFile &&
       shadowPairs.get('consultant')?.loserPath === PRODUCT_CONSULTANT &&
@@ -465,7 +489,7 @@ const tierFixture = () => ({
   }
 
   const brokenRun = await captureRun(async () => loadRoles({ cwd: PROJ }));
-  await captureRun(async () => loadRoles({ cwd: PROJ }));
+  const brokenAgainRun = await captureRun(async () => loadRoles({ cwd: PROJ }));
   const brokenLoad = brokenRun.result;
   const problemByFile = new Map(brokenLoad.problems.map((p) => [p.file, p.message]));
   report(
@@ -480,6 +504,11 @@ const tierFixture = () => ({
     brokenRun.lines.filter((line) => line.startsWith('[pi-nest] role file')).length === brokenFiles.length &&
       brokenFiles.every(({ file }) => brokenRun.lines.filter((line) => line.includes(file)).length === 1),
     JSON.stringify(brokenRun.lines),
+  );
+  report(
+    'a re-read over the same broken files adds no role-file problem line',
+    brokenAgainRun.lines.filter((line) => line.startsWith('[pi-nest] role file')).length === 0,
+    JSON.stringify(brokenAgainRun.lines),
   );
   report(
     'problems arrive in discovery order with the first broken file first',
@@ -565,6 +594,43 @@ const tierFixture = () => ({
     tier: 'low',
     body: 'LATE-ROLE-CONTRACT-TEXT',
   });
+
+  const symlinkSource = writeRoleFile(path.join(TMP, 'symlink-src'), 'linked-role.md', {
+    description: 'symlink source role',
+    tier: 'low',
+    body: 'LINKED-ROLE-CONTRACT-TEXT',
+  });
+  const linkedRoleFile = path.join(lateRoles, 'linked-role.md');
+  fs.symlinkSync(symlinkSource, linkedRoleFile);
+  const withLinked = loadRoles({ cwd: PROJ }).roles;
+  report(
+    'a symlinked role file resolves like the file it points to',
+    withLinked.get('linked-role')?.file === linkedRoleFile &&
+      withLinked.get('linked-role')?.skill === path.join(lateSkill, 'SKILL.md') &&
+      withLinked.get('linked-role')?.name === 'linked-role' &&
+      withLinked.get('linked-role')?.prompt === 'LINKED-ROLE-CONTRACT-TEXT',
+    JSON.stringify(withLinked.get('linked-role')),
+  );
+  fs.rmSync(linkedRoleFile);
+  fs.rmSync(symlinkSource);
+  if (process.getuid?.() === 0) {
+    report(
+      'an unreadable roles directory lands in problems (skipped under root)',
+      true,
+      'skipped under root',
+    );
+  } else {
+    fs.chmodSync(REPO_ROLES, 0o000);
+    const unreadableDirRun = await captureRun(async () => loadRoles({ cwd: PROJ }));
+    report(
+      'an unreadable roles directory lands in problems with unreadable roles directory',
+      unreadableDirRun.result.problems.some(
+        (p) => p.file === REPO_ROLES && p.message.includes('unreadable roles directory'),
+      ),
+      JSON.stringify(unreadableDirRun.result.problems),
+    );
+    fs.chmodSync(REPO_ROLES, 0o755);
+  }
 
   const listing = loadRoles({ cwd: PROJ });
   const vRole = engine.validateSpec(

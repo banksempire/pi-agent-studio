@@ -135,7 +135,7 @@ function contextWindowFor(parentSession, model) {
   if (!key) return null;
   const snapshot = parentSession?.modelRuntime?.getAvailableSnapshot?.() ?? [];
   for (const m of snapshot) {
-    if (`${String(m?.provider)}/${String(m?.id)}`.toLowerCase() === key) {
+    if (modelKeyOf(m).model === key) {
       return m?.contextWindow > 0 ? m.contextWindow : null;
     }
   }
@@ -1698,11 +1698,11 @@ export function createSubagentManager({
     return [...names].sort();
   }
 
-  function companionStats(
-    folder,
-    name,
-    compFile = path.join(sessionsRoot, SUBAGENTS_DIRNAME, folder, `comp.${name}.jsonl`),
-  ) {
+  function compFileFor(folder, name) {
+    return path.join(sessionsRoot, SUBAGENTS_DIRNAME, folder, `comp.${name}.jsonl`);
+  }
+
+  function companionStats(folder, name, compFile = compFileFor(folder, name)) {
     const stats = {
       recorded: null,
       model: null,
@@ -1788,11 +1788,12 @@ export function createSubagentManager({
     const grants = Array.isArray(recorded?.tools) ? recorded.tools : [];
     let contextUsed = '- (no turn yet)';
     if (s.contextTokens != null) {
-      const pct = Math.round((s.contextTokens / window) * 1000) / 10;
-      contextUsed =
-        window == null
-          ? `${s.contextTokens} tokens (?% - context window unknown)`
-          : `${s.contextTokens} tokens (${pct}% of ${window})`;
+      if (window == null) {
+        contextUsed = `${s.contextTokens} tokens (?% - context window unknown)`;
+      } else {
+        const pct = Math.round((s.contextTokens / window) * 1000) / 10;
+        contextUsed = `${s.contextTokens} tokens (${pct}% of ${window})`;
+      }
     }
     return [
       name,
@@ -1832,7 +1833,7 @@ export function createSubagentManager({
   function companionRow(parentFolder, name) {
     let bytes = 0;
     try {
-      bytes = statSync(path.join(sessionsRoot, SUBAGENTS_DIRNAME, parentFolder, `comp.${name}.jsonl`)).size;
+      bytes = statSync(compFileFor(parentFolder, name)).size;
     } catch {}
     const live = liveCompanion(parentFolder, name);
     return {

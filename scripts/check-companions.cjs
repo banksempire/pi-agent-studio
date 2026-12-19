@@ -1042,6 +1042,18 @@ async function main() {
     /^oracle2 \| librarian \| read \| high \| - \| 1 \| main \| idle$/.test(oracle2Row ?? ''),
     oracle2Row ?? 'missing',
   );
+  const oracle2Show = textOf(await askTool.execute('s5', { command: 'show', companion: 'oracle2' })).split(
+    '\n',
+  );
+  report(
+    'the provider-error companion shows no context turn and lists idle',
+    oracle2Show.includes('context used: - (no turn yet)') &&
+      oracle2Show[oracle2Show.length - 1] === 'state: idle',
+    JSON.stringify([
+      oracle2Show.find((l) => l.startsWith('context used:')),
+      oracle2Show[oracle2Show.length - 1],
+    ]),
+  );
   const noWindowManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) =>
@@ -1055,6 +1067,14 @@ async function main() {
     'without a context window snapshot the sage row shows ? in the context column',
     /^sage \| librarian \| read \| high \| \? \| 2 \| comp\.asker \| idle$/.test(noWindowSageRow ?? ''),
     noWindowSageRow ?? 'missing',
+  );
+  const noWindowShow = textOf(await noWindowAsk.execute('s6', { command: 'show', companion: 'sage' })).split(
+    '\n',
+  );
+  report(
+    'without a context window snapshot the sage show renders the unknown-window context line',
+    noWindowShow.includes('context used: 34000 tokens (?% - context window unknown)'),
+    noWindowShow.find((l) => l.startsWith('context used:')) ?? 'missing',
   );
   const emptyManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
@@ -1311,8 +1331,39 @@ async function main() {
     heldRow?.status === 'running',
     JSON.stringify([heldRow?.id, heldRow?.status]),
   );
+  const busyLsText = textOf(await askTool.execute('cb3b', { command: 'ls' }));
+  const busySink2Row = lsRowFor(busyLsText, 'sink2');
+  report(
+    'ask ls while the caller-held ask runs lists the companion busy with no context turn',
+    /^sink2 \| librarian \| read \| high \| - \| 1 \| main \| busy$/.test(busySink2Row ?? ''),
+    busySink2Row ?? 'missing',
+  );
+  const busyShowLines = textOf(await askTool.execute('cb3c', { command: 'show', companion: 'sink2' })).split(
+    '\n',
+  );
+  report(
+    'ask show while the caller-held ask runs lists no context turn and a busy state',
+    busyShowLines.includes('context used: - (no turn yet)') &&
+      busyShowLines[busyShowLines.length - 1] === 'state: busy',
+    JSON.stringify([
+      busyShowLines.find((l) => l.startsWith('context used:')),
+      busyShowLines[busyShowLines.length - 1],
+    ]),
+  );
+  let heldTimer = null;
+  const heldOutcome = Promise.race([
+    held.then(
+      () => 'resolved',
+      (e) => String(e?.message ?? e),
+    ),
+    new Promise((r) => {
+      heldTimer = setTimeout(() => r('suite deadline: the caller-held ask never settled'), 15000);
+      if (typeof heldTimer.unref === 'function') heldTimer.unref();
+    }),
+  ]);
   ac.abort();
-  const heldErr = await errorOf(held);
+  const heldErr = await heldOutcome;
+  if (heldTimer) clearTimeout(heldTimer);
   report(
     'an aborted caller fails its own ask with caller aborted',
     heldErr === 'ask failed for sink2: caller aborted',

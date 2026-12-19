@@ -76,7 +76,8 @@ export const SUBAGENT_CONTRACT_WRITE = [
 ].join(' ');
 
 export const COMPANION_CONTRACT = [
-  'You are a companion agent: a persistent multi-turn session the main agent talks to through its ask tool.',
+  'You are a companion agent: a persistent multi-turn session the main agent - or another agent under it that holds ask - talks to through the ask tool.',
+  "Every ask is recorded with its asker: a message prefixed `[from <name>]` comes from a companion, `[from work.…]` from a one-shot child - the main agent's messages carry no prefix; if your role grants ask, it reaches the same companion set of the main session, never a private one, and a companion in flight is busy, yourself included.",
   'The session lives across asks; only the final reply of each ask reaches the main agent - make every reply self-contained.',
   'There are no report files: nothing you say is persisted for the main agent beyond the replies it receives.',
   'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
@@ -85,7 +86,8 @@ export const COMPANION_CONTRACT = [
 ].join(' ');
 
 export const COMPANION_CONTRACT_WRITE = [
-  'You are a hands-on companion agent: a persistent multi-turn session the main agent talks to through its ask tool.',
+  'You are a hands-on companion agent: a persistent multi-turn session the main agent - or another agent under it that holds ask - talks to through the ask tool.',
+  "Every ask is recorded with its asker: a message prefixed `[from <name>]` comes from a companion, `[from work.…]` from a one-shot child - the main agent's messages carry no prefix; if your role grants ask, it reaches the same companion set of the main session, never a private one, and a companion in flight is busy, yourself included.",
   'The session lives across asks; only the final reply of each ask reaches the main agent - make every reply self-contained.',
   'There are no report files: nothing you say is persisted for the main agent beyond the replies it receives.',
   'Work only inside your current directory.',
@@ -109,6 +111,35 @@ export function modelKeyOf(model) {
   const provider = String(model?.provider ?? 'unknown');
   const id = String(model?.id ?? 'unknown');
   return { provider, model: `${provider}/${id}`.toLowerCase() };
+}
+
+function askerKey(asker) {
+  if (!asker) return 'main';
+  if (asker.kind === 'companion') return `comp.${asker.name}`;
+  return String(asker.id ?? '');
+}
+
+function askerLabel(asker) {
+  if (!asker) return 'main';
+  if (asker.kind === 'companion') return String(asker.name ?? '');
+  return String(asker.id ?? '');
+}
+
+function usageTokensOf(usage) {
+  if (!usage) return 0;
+  return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+}
+
+function contextWindowFor(parentSession, model) {
+  const key = String(model ?? '').toLowerCase();
+  if (!key) return null;
+  const snapshot = parentSession?.modelRuntime?.getAvailableSnapshot?.() ?? [];
+  for (const m of snapshot) {
+    if (`${String(m?.provider)}/${String(m?.id)}`.toLowerCase() === key) {
+      return m?.contextWindow > 0 ? m.contextWindow : null;
+    }
+  }
+  return null;
 }
 
 export function resolveModel(parentSession, wanted) {
@@ -340,6 +371,7 @@ export function createSubagentManager({
     const cwd = resolveRunCwd(run, parent);
     const parentDir = baseDir(run.parent);
     mkdirSync(parentDir, { recursive: true });
+    const childGrants = Array.isArray(run.roleTools) && run.roleTools.includes('ask') ? ['ask'] : [];
     const sm = new sdk.SessionManager(cwd, parentDir, transcriptPathFor(run), true);
     sm.appendCustomEntry('subagent-run', {
       kind: 'workflow',
@@ -379,10 +411,13 @@ export function createSubagentManager({
       modelRuntime: modelRuntime ?? parent?.modelRuntime,
       model: model ?? parent?.model ?? undefined,
       thinkingLevel: thinkingLevel ?? undefined,
-      tools: run.mode === 'write' ? CHILD_TOOLS_WRITE : CHILD_TOOLS,
+      tools: [...(run.mode === 'write' ? CHILD_TOOLS_WRITE : CHILD_TOOLS), ...childGrants],
       customTools: [
         ...(forumStore ? [buildForumReadTool()] : []),
         ...(dockerCliAvailable() ? [buildSandboxTool(cwd)] : []),
+        ...(childGrants.includes('ask')
+          ? [buildAskTool({ agentId: run.parent, asker: { kind: 'child', id: run.id } })]
+          : []),
       ],
     });
   }
@@ -686,6 +721,7 @@ export function createSubagentManager({
             label: `${norm.name}:${nodeId}${suffix}`,
             role: node.role ?? null,
             roleContract: node.roleContract ?? null,
+            roleTools: node.role && node.role !== 'custom' ? (roles.get(node.role)?.tools ?? []) : [],
             prompt: manifest ? `${prompt}\n\n${manifest}` : prompt,
             model: wantedModel ?? null,
             tier: tiered.tier ?? null,
@@ -1086,8 +1122,8 @@ export function createSubagentManager({
         'counted failure, and the default (isolate) keeps the run going; no retries.',
         'A node prompt can reference upstream results with {{nodeId}} (must be listed in needs); a node with forEach (also listed in needs) splits an upstream result',
         'by JSON array or lines (up to 16 entries) and runs once per entry with {{item}}. Deterministic: the engine executes the plan, no runtime replanning.',
-        'Child tools: read nodes get read/grep/find/ls + forum-read (and sandbox when Docker is available); write nodes add edit/write/bash.',
-        'Workflow children cannot spawn children, have no forum-write (findings stay in their final message), and never commit, push, branch, or create worktrees.',
+        "Child tools: read nodes get read/grep/find/ls + forum-read (and sandbox when Docker is available); write nodes add edit/write/bash; a role's `ask` grant adds ask.",
+        "Workflow children cannot spawn children, have no forum-write (findings stay in their final message), and never commit, push, branch, or create worktrees; a role whose `tools:` lists `ask` grants the child `ask` - the only grant children honour - reaching the main session's companion set, never children of its own.",
         'Governor: shared concurrency caps (FIFO admission, perCallerMax fairness while another caller is active); writePerCwd is pinned to 1 (same-cwd writes serialize; extras queue).',
         'Write nodes must each get their own task-worktree cwd (manuals load from cwd upward); the main agent (or a companion holding workflow) owns version control and merges.',
         "Every node's final message comes back inline and in full in the result - the output node first, then every other node headed by node id and status,",
@@ -1142,45 +1178,91 @@ export function createSubagentManager({
     });
   }
 
-  function buildAskTool({ agentId } = {}) {
+  function buildAskTool({ agentId, asker = null } = {}) {
     return sdk.defineTool({
       name: 'ask',
       label: 'Ask',
       executionMode: 'sequential',
       description: [
-        'ask(companion, message, role?) talks to a persistent companion session of this main agent: the first ask creates it',
-        'from a role (prompt, tier, mode, tools - a discovered role file) - role is required on the first ask and remembered afterwards - later asks',
-        'continue the same conversation. Its model and thinking are resolved from the role tier once at creation and stay fixed',
-        "for the companion's lifetime - a tier edit never changes an existing companion; use a new companion name for a",
-        'different model. Synchronous, never async: the reply is returned in full. Companions persist across asks',
-        'and never see ask themselves; Stop aborts them with everything else. In flight, a second ask to the same companion fails',
-        '"ask failed for <name>: companion busy" (never a second live session on one file).',
+        "ask(command?, companion, message?, role?) talks to a persistent companion of this main session's one companion set: every holder",
+        'of ask - the main agent, a companion, a one-shot workflow child whose role grants it - resolves the same names: same name, same',
+        'session, one set. The first ask to a name creates the companion from a role (prompt, tier, mode, tools - a discovered role file) -',
+        'role is required on the first ask and remembered afterwards - later asks continue the same conversation. Its model and thinking are',
+        "resolved from the role tier once at creation and stay fixed for the companion's lifetime - a tier edit never changes an existing",
+        'companion; use a new companion name for a different model. command "ask" (default) sends message and returns the reply in full;',
+        'command "ls" lists the set, one row per companion: name | role | mode | tier | context used % | asks | last ask from | state;',
+        'command "show" renders one companion in detail: role, tier, model, thinking, mode, granted tools, created, asks, last ask (time',
+        "and asker), context used, transcript size, state. Every ask is recorded with its asker: a non-main asker's message reaches the",
+        'companion prefixed "[from <asker>]". Synchronous, never async. In flight, a second ask to the same companion fails',
+        '"ask failed for <name>: companion busy" (never a second live session on one file) - the asker itself included: no self-talk, no',
+        'cycles, a chain can only visit idle companions. Stop on the main agent aborts every ask in the set, and an aborted caller aborts',
+        'its own in-flight ask.',
       ].join(' '),
       promptSnippet:
-        'ask: talk to a persistent companion (librarian, coordinator) by name; the first ask names its role (e.g. librarian)',
+        "ask: talk to a persistent companion (librarian, coordinator) by name in the main session's companion set - the first ask names its role (e.g. librarian); command ls lists the set, show renders one",
       promptGuidelines: [
         'Use a companion for corpora you will ask about repeatedly and for a long multi-stage job you want out of your own context.',
         'Cite what a companion tells you as URLs so its claims stay checkable.',
       ],
       parameters: typebox.Type.Object({
-        companion: typebox.Type.String({
-          description: 'companion name, lowercase letters/digits/hyphens, max 64 chars (e.g. "librarian")',
-        }),
-        message: typebox.Type.String({ description: 'the message to send to the companion' }),
+        command: typebox.Type.Optional(
+          typebox.Type.Union(
+            [typebox.Type.Literal('ask'), typebox.Type.Literal('ls'), typebox.Type.Literal('show')],
+            {
+              description:
+                'ask (default) sends message to the companion; ls lists the companion set; show renders one companion in detail',
+            },
+          ),
+        ),
+        companion: typebox.Type.Optional(
+          typebox.Type.String({
+            description:
+              'companion name, lowercase letters/digits/hyphens, max 64 chars (e.g. "librarian") (ask, show)',
+          }),
+        ),
+        message: typebox.Type.Optional(
+          typebox.Type.String({ description: 'the message to send to the companion (ask)' }),
+        ),
         role: typebox.Type.Optional(
           typebox.Type.String({
             description:
-              'role name - a discovered role file (e.g. "librarian") - required on the first ask (creates the companion), invalid afterwards',
+              'role name - a discovered role file (e.g. "librarian") - required on the first ask (creates the companion), invalid afterwards (ask)',
           }),
         ),
       }),
-      async execute(_callId, params, _signal, onUpdate) {
+      async execute(_callId, params, signal, onUpdate) {
+        const command = params?.command ?? 'ask';
+        if (command === 'ls') {
+          return {
+            content: [{ type: 'text', text: companionLsText(parentSessionId(agentId), getSession(agentId)) }],
+          };
+        }
+        if (command === 'show') {
+          const showName = String(params?.companion ?? '');
+          if (!showName) throw new Error('ask failed: companion is required');
+          if (!COMPANION_NAME_RE.test(showName)) {
+            throw new Error(`ask failed: invalid companion name '${showName}'`);
+          }
+          const folder = parentSessionId(agentId);
+          if (!companionNamesIn(folder).includes(showName)) {
+            throw new Error(`ask failed for ${showName}: no such companion (ask ls lists them)`);
+          }
+          return {
+            content: [{ type: 'text', text: companionShowText(folder, showName, getSession(agentId)) }],
+          };
+        }
+        if (command !== 'ask') throw new Error(`ask failed: unknown command '${command}'`);
         const name = String(params?.companion ?? '');
+        if (!name) throw new Error('ask failed: companion is required');
+        if (signal?.aborted) throw new Error(`ask failed for ${name}: caller aborted`);
         if (!COMPANION_NAME_RE.test(name)) {
           throw new Error(`ask failed: invalid companion name '${name}'`);
         }
+        if (typeof params?.message !== 'string' || !params.message.trim()) {
+          throw new Error(`ask failed for ${name}: message is required`);
+        }
+        const message = params.message;
         const wantedRole = typeof params?.role === 'string' && params.role.trim() ? params.role.trim() : null;
-        const message = String(params?.message ?? '');
         const live = liveCompanion(parentSessionId(agentId), name);
         if (live) throw new Error(`ask failed for ${name}: companion busy`);
         const compFile = path.join(baseDir(agentId), `comp.${name}.jsonl`);
@@ -1228,6 +1310,7 @@ export function createSubagentManager({
           'sandbox',
           'env',
           'url-read',
+          'ask',
         ]);
         for (const t of granted) {
           if (!grantable.has(t)) {
@@ -1243,6 +1326,8 @@ export function createSubagentManager({
           else if (t === 'sandbox' && dockerCliAvailable()) customTools.push(buildSandboxTool(cwd));
           else if (t === 'env' && dockerCliAvailable()) customTools.push(buildEnvTool());
           else if (t === 'url-read') customTools.push(buildUrlReadTool({ forumStore, sessionsRoot }));
+          else if (t === 'ask')
+            customTools.push(buildAskTool({ agentId, asker: { kind: 'companion', name } }));
         }
         let tiered = null;
         if (!existed) {
@@ -1257,6 +1342,7 @@ export function createSubagentManager({
         if (resolved.error) throw new Error(`ask failed for ${name}: ${resolved.error}`);
         const seq = (askSeqs.get(compFile) ?? 0) + 1;
         askSeqs.set(compFile, seq);
+        const promptText = asker ? `[from ${askerLabel(asker)}] ${message}` : message;
         const run = {
           id: `comp-${name}-${seq}`,
           parent: agentId,
@@ -1264,7 +1350,7 @@ export function createSubagentManager({
           label: name,
           role: entry.name,
           mode,
-          prompt: message,
+          prompt: promptText,
           model: wantedModel ?? null,
           tier: existed ? (recorded.tier ?? null) : (tiered.tier ?? null),
           modelApplied: resolved.model ? modelKeyOf(resolved.model).model : null,
@@ -1278,6 +1364,8 @@ export function createSubagentManager({
           childSession: null,
         };
         track(run);
+        const onCallerAbort = () => abortRun(run, 'caller aborted');
+        if (signal) signal.addEventListener('abort', onCallerAbort, { once: true });
         const feed = createFeed(`ask:${name}`, onUpdate);
         feed.status(run.status);
         let reply = null;
@@ -1287,13 +1375,15 @@ export function createSubagentManager({
           run.startedAt = Date.now();
           feed.status(run.status);
           let session = null;
+          let sm = null;
           const cached = companionSessions.get(compFile);
           if (cached) {
             session = cached.session;
+            sm = cached.sm;
           } else {
             const dir = baseDir(agentId);
             mkdirSync(dir, { recursive: true });
-            const sm = new sdk.SessionManager(cwd, dir, compFile, true);
+            sm = new sdk.SessionManager(cwd, dir, compFile, true);
             const appendContract = (base) => [
               ...base,
               [mode === 'write' ? COMPANION_CONTRACT_WRITE : COMPANION_CONTRACT, entry.prompt]
@@ -1339,8 +1429,9 @@ export function createSubagentManager({
             run.error = run.error || 'parent aborted';
             throw new Error(`ask failed for ${name}: ${run.error}`);
           }
+          sm.appendCustomEntry('companion-ask', { from: askerKey(asker), seq });
           try {
-            await session.prompt(message);
+            await session.prompt(promptText);
           } catch (e) {
             if (run.status !== 'aborted') {
               run.status = 'failed';
@@ -1396,6 +1487,7 @@ export function createSubagentManager({
           }
           throw e;
         } finally {
+          if (signal) signal.removeEventListener('abort', onCallerAbort);
           run.finishedAt = Date.now();
           run.childSession = null;
           release(run);
@@ -1594,6 +1686,129 @@ export function createSubagentManager({
       return run;
     }
     return null;
+  }
+
+  function companionNamesIn(folder) {
+    const names = new Set(walkParent(folder).comps);
+    for (const run of runs.values()) {
+      if (run.kind !== 'companion') continue;
+      if (parentSessionId(run.parent) !== folder) continue;
+      names.add(run.label);
+    }
+    return [...names].sort();
+  }
+
+  function companionStats(
+    folder,
+    name,
+    compFile = path.join(sessionsRoot, SUBAGENTS_DIRNAME, folder, `comp.${name}.jsonl`),
+  ) {
+    const stats = {
+      recorded: null,
+      model: null,
+      asks: 0,
+      lastAskFrom: '-',
+      lastAskAt: null,
+      contextTokens: null,
+      created: null,
+      bytes: 0,
+    };
+    let raw = null;
+    try {
+      raw = readFileSync(compFile, 'utf8');
+    } catch {}
+    if (raw === null) return stats;
+    try {
+      stats.bytes = statSync(compFile).size;
+    } catch {}
+    let askCount = 0;
+    let userCount = 0;
+    let lastUserAt = null;
+    let modelChange = null;
+    let contextTokens = null;
+    for (const e of sdk.parseSessionEntries(raw)) {
+      if (!e || typeof e !== 'object') continue;
+      if (e.type === 'session') {
+        stats.created = e.timestamp ?? null;
+      } else if (e.type === 'custom' && e.customType === 'companion-role') {
+        stats.recorded = stats.recorded ?? e.data ?? null;
+      } else if (e.type === 'custom' && e.customType === 'companion-ask') {
+        askCount += 1;
+        stats.lastAskAt = e.timestamp ?? null;
+        stats.lastAskFrom = String(e.data?.from ?? '-');
+      } else if (e.type === 'model_change') {
+        modelChange = e;
+      } else if (e.type === 'message' && e.message?.role === 'user') {
+        userCount += 1;
+        lastUserAt = e.timestamp ?? null;
+      } else if (e.type === 'message' && e.message?.role === 'assistant') {
+        if (e.message.stopReason !== 'aborted' && e.message.stopReason !== 'error') {
+          const tokens = usageTokensOf(e.message.usage);
+          if (tokens > 0) contextTokens = tokens;
+        }
+      }
+    }
+    if (askCount > 0) {
+      stats.asks = askCount;
+    } else if (userCount > 0) {
+      stats.asks = userCount;
+      stats.lastAskFrom = 'main';
+      stats.lastAskAt = lastUserAt;
+    }
+    stats.model = modelChange
+      ? `${modelChange.provider}/${modelChange.modelId}`
+      : (stats.recorded?.model ?? null);
+    stats.contextTokens = contextTokens;
+    return stats;
+  }
+
+  function companionLsRow(folder, name, parent) {
+    const s = companionStats(folder, name);
+    const window = contextWindowFor(parent, s.model);
+    let ctx = '-';
+    if (s.contextTokens != null) {
+      ctx = window == null ? '?' : `${Math.round((s.contextTokens / window) * 1000) / 10}%`;
+    }
+    const role = s.recorded?.role || '?';
+    const mode = s.recorded?.mode || '?';
+    const tier = s.recorded?.tier || '-';
+    const state = liveCompanion(folder, name) ? 'busy' : 'idle';
+    return `${name} | ${role} | ${mode} | ${tier} | ${ctx} | ${s.asks} | ${s.lastAskFrom} | ${state}`;
+  }
+
+  function companionLsText(folder, parent) {
+    const rows = companionNamesIn(folder).map((n) => companionLsRow(folder, n, parent));
+    return [`companions (${rows.length})`, ...rows].join('\n');
+  }
+
+  function companionShowText(folder, name, parent) {
+    const s = companionStats(folder, name);
+    const window = contextWindowFor(parent, s.model);
+    const recorded = s.recorded ?? null;
+    const grants = Array.isArray(recorded?.tools) ? recorded.tools : [];
+    let contextUsed = '- (no turn yet)';
+    if (s.contextTokens != null) {
+      const pct = Math.round((s.contextTokens / window) * 1000) / 10;
+      contextUsed =
+        window == null
+          ? `${s.contextTokens} tokens (?% - context window unknown)`
+          : `${s.contextTokens} tokens (${pct}% of ${window})`;
+    }
+    return [
+      name,
+      `role: ${recorded?.role || '?'}`,
+      `tier: ${recorded?.tier || '-'}`,
+      `model: ${s.model || '-'}`,
+      `thinking: ${recorded?.thinking || '-'}`,
+      `mode: ${recorded?.mode || '?'}`,
+      `granted tools: ${grants.length > 0 ? grants.join(', ') : '-'}`,
+      `created: ${s.created || '-'}`,
+      `asks: ${s.asks}`,
+      s.lastAskAt ? `last ask: ${s.lastAskAt} from ${s.lastAskFrom}` : 'last ask: -',
+      `context used: ${contextUsed}`,
+      `transcript size: ${s.bytes} bytes`,
+      `state: ${liveCompanion(folder, name) ? 'busy' : 'idle'}`,
+    ].join('\n');
   }
 
   function evictCompanion(compFile) {
@@ -1869,21 +2084,27 @@ export function createSubagentManager({
     return false;
   }
 
+  function abortRun(run, reason) {
+    run.status = 'aborted';
+    run.error = run.error || reason;
+    try {
+      run.childSession?.abort?.()?.catch?.(() => {});
+    } catch {}
+  }
+
   function abortForParent(parentAgentId) {
     const ids = byParent.get(parentAgentId);
     if (!ids || ids.size === 0) return 0;
-    let n = 0;
+    const live = [];
     for (const id of ids) {
       const run = runs.get(id);
       if (run?.status !== 'running' && run?.status !== 'queued') continue;
-      n++;
+      live.push(run);
       run.status = 'aborted';
-      run.error = 'parent aborted';
-      try {
-        run.childSession?.abort?.()?.catch?.(() => {});
-      } catch {}
+      run.error = run.error || 'parent aborted';
     }
-    return n;
+    for (const run of live) abortRun(run, 'parent aborted');
+    return live.length;
   }
 
   function sweepInterrupted() {

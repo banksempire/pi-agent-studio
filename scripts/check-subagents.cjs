@@ -1093,7 +1093,7 @@ async function managerTests() {
       wfDef.description.includes('{{nodeId}} (must be listed in needs)') &&
       wfDef.description.includes('forEach (also listed in needs)') &&
       wfDef.promptGuidelines.some((g) => g.includes('Choose node mode yourself')) &&
-      wfDef.parameters.properties.spec.description.includes('coordinator chooses per node'),
+      wfDef.parameters.properties.spec.description.includes('the caller chooses per node'),
   );
   report(
     'workflow spec schema documents role as a role name from a discovered role file or custom',

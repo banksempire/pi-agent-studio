@@ -6,7 +6,6 @@ const SHIPPED_ROLES = {
     source: 'product',
     tier: 'high',
     mode: 'write',
-    tools: ['workflow', 'forum-read', 'forum-write', 'sandbox', 'url-read', 'env'],
   },
   librarian: { source: 'product', tier: 'mid', mode: 'read', tools: ['url-read'] },
   explorer: { skill: 'development-pipeline', tier: 'mid' },

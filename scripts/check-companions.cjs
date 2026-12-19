@@ -272,19 +272,21 @@ async function main() {
     `${tools.map((t) => t.name).join(',')} | ${mainAgentToolNames().join(',')}`,
   );
   report(
-    'ask stays out of the child tool lists',
+    "ask stays out of the base child tool lists and reaches a child only through its role's tools",
     !CHILD_TOOLS.includes('ask') && !CHILD_TOOLS_WRITE.includes('ask'),
     `${CHILD_TOOLS.join(',')} | ${CHILD_TOOLS_WRITE.join(',')}`,
   );
   const askProps = askTool?.parameters?.properties ?? {};
+  const commandLiterals = (askProps.command?.anyOf ?? []).map((v) => v?.const ?? v?.literal ?? null);
+  const requiredNames = Array.isArray(askTool.parameters.required) ? askTool.parameters.required : [];
   report(
-    'the ask schema pins companion, message and an optional role',
-    askProps.companion?.type === 'string' &&
+    'the ask schema gains command ask|ls|show with companion, message and role optional',
+    JSON.stringify(commandLiterals) === JSON.stringify(['ask', 'ls', 'show']) &&
+      askProps.companion?.type === 'string' &&
       askProps.message?.type === 'string' &&
       askProps.role !== undefined &&
-      Array.isArray(askTool.parameters.required) &&
-      !askTool.parameters.required.includes('role'),
-    JSON.stringify(askTool?.parameters?.required ?? null),
+      !requiredNames.some((r) => r === 'role' || r === 'companion' || r === 'message'),
+    JSON.stringify([commandLiterals, askTool?.parameters?.required ?? null]),
   );
   report(
     'the ask description documents the busy rule with no storage paths',
@@ -884,6 +886,462 @@ async function main() {
       customEntry(roverFile)?.customType === 'companion-role',
     fs.readFileSync(roverFile, 'utf8').split('\n', 1)[0],
   );
+
+  console.log('one companion set: nested ask, asker record, busy');
+  writeFixtureRole({
+    name: 'asker',
+    description: 'test asker',
+    prompt: 'ASKER-CONTRACT-TEXT',
+    tier: 'high',
+    mode: 'read',
+    tools: ['ask'],
+  });
+  const entriesOf = (file) => {
+    try {
+      return fs
+        .readFileSync(file, 'utf8')
+        .split('\n')
+        .filter((line) => line.trim())
+        .map((line) => {
+          try {
+            return JSON.parse(line);
+          } catch {
+            return null;
+          }
+        });
+    } catch {
+      return [];
+    }
+  };
+  const userTextOf = (e) => e?.message?.content?.find((c) => c?.type === 'text')?.text ?? '';
+  const lastUserIdxOf = (entries) => entries.map((e) => e?.message?.role === 'user').lastIndexOf(true);
+  const parentDir = path.dirname(compFileFor('sage'));
+  const compsBeforeSet = new Set(
+    fs.existsSync(parentDir) ? fs.readdirSync(parentDir).filter((f) => f.startsWith('comp.')) : [],
+  );
+  appendChildRule({
+    match: 'SET-NESTED',
+    behavior: 'call-tool',
+    tool: 'ask',
+    args: { companion: 'sage', message: 'nested hello' },
+  });
+  const sageReply = await askTool.execute('cs1', {
+    companion: 'sage',
+    message: 'hello sage',
+    role: 'librarian',
+  });
+  report(
+    'the main first ask of sage returns the stub reply',
+    textOf(sageReply).startsWith('stub sub-agent result:'),
+    textOf(sageReply).slice(0, 40),
+  );
+  const nestedReply = await askTool.execute('cs2', {
+    companion: 'asker',
+    message: 'SET-NESTED please',
+    role: 'asker',
+  });
+  report(
+    'the companion holding ask answers through its nested ask',
+    textOf(nestedReply).startsWith('stub sub-agent result:'),
+    textOf(nestedReply).slice(0, 40),
+  );
+  const sageEntries = entriesOf(compFileFor('sage'));
+  const nestedAskIdx = sageEntries.findIndex(
+    (e) => e?.type === 'custom' && e?.customType === 'companion-ask' && e?.data?.from === 'comp.asker',
+  );
+  report(
+    'sage records the nested asker and the prefixed message right behind it',
+    nestedAskIdx >= 0 &&
+      sageEntries[nestedAskIdx + 1]?.message?.role === 'user' &&
+      userTextOf(sageEntries[nestedAskIdx + 1]).startsWith('[from asker] nested hello'),
+    JSON.stringify([nestedAskIdx, userTextOf(sageEntries[nestedAskIdx + 1] ?? {})]),
+  );
+  report(
+    'sage has exactly two user entries after the nested ask',
+    userCount(compFileFor('sage')) === 2,
+    String(userCount(compFileFor('sage'))),
+  );
+  const compsAfterNested = fs.readdirSync(parentDir).filter((f) => f.startsWith('comp.'));
+  const newCompFiles = compsAfterNested.filter((f) => !compsBeforeSet.has(f)).sort();
+  report(
+    'the nested ask created no private copy: the new comp files are exactly sage and asker',
+    JSON.stringify(newCompFiles) === JSON.stringify(['comp.asker.jsonl', 'comp.sage.jsonl']),
+    JSON.stringify(newCompFiles),
+  );
+  const askerRecords = () => childSessions().filter((s) => s.file === compFileFor('asker'));
+  report(
+    'the asker companion carries ask in tools and custom tools and the contract sentences',
+    askerRecords().length === 1 &&
+      askerRecords()[0].tools.includes('ask') &&
+      (askerRecords()[0].customTools ?? []).some((t) => t.name === 'ask') &&
+      (askerRecords()[0].contract ?? '').includes('ASKER-CONTRACT-TEXT') &&
+      (askerRecords()[0].contract ?? '').includes('reaches the same companion set'),
+    JSON.stringify([askerRecords()[0]?.tools, (askerRecords()[0]?.customTools ?? []).map((t) => t.name)]),
+  );
+  appendChildRule({
+    match: 'SET-CREATE',
+    behavior: 'call-tool',
+    tool: 'ask',
+    args: { companion: 'scribe2', message: 'make me', role: 'librarian' },
+  });
+  await askTool.execute('cs3', { companion: 'asker', message: 'SET-CREATE please' });
+  const scribe2Entries = entriesOf(compFileFor('scribe2'));
+  const scribe2FirstUser = scribe2Entries.find((e) => e?.message?.role === 'user');
+  const scribe2AskIdx = scribe2Entries.findIndex(
+    (e) => e?.type === 'custom' && e?.customType === 'companion-ask',
+  );
+  report(
+    'a nested first ask creates the new companion in the main set from the named role',
+    fs.existsSync(compFileFor('scribe2')) && customEntry(compFileFor('scribe2'))?.data?.role === 'librarian',
+    JSON.stringify(customEntry(compFileFor('scribe2'))?.data ?? null),
+  );
+  report(
+    'the created companion records the asker on its first user message and companion-ask entry',
+    userTextOf(scribe2FirstUser ?? {}).startsWith('[from asker] make me') &&
+      scribe2AskIdx >= 0 &&
+      scribe2Entries[scribe2AskIdx]?.data?.from === 'comp.asker',
+    JSON.stringify([userTextOf(scribe2FirstUser ?? {}), scribe2Entries[scribe2AskIdx]?.data ?? null]),
+  );
+
+  console.log('ask ls and ask show');
+  const lsRowFor = (text, name) => text.split('\n').find((l) => l.startsWith(`${name} | `));
+  const lsText = textOf(await askTool.execute('l1', { command: 'ls' }));
+  const lsLines = lsText.split('\n');
+  report('ask ls opens with the companions count line', /^companions \(\d+\)$/.test(lsLines[0]), lsLines[0]);
+  report(
+    'the sage row pins role, mode, tier, context percent, asks, last asker and state',
+    /^sage \| librarian \| read \| high \| 3\.2% \| 2 \| comp\.asker \| idle$/.test(
+      lsRowFor(lsText, 'sage') ?? '',
+    ),
+    lsRowFor(lsText, 'sage') ?? 'missing',
+  );
+  report(
+    'the asker row pins its own role record and the main asker',
+    /^asker \| asker \| read \| high \| 3\.2% \| 2 \| main \| idle$/.test(lsRowFor(lsText, 'asker') ?? ''),
+    lsRowFor(lsText, 'asker') ?? 'missing',
+  );
+  const lsNames = lsLines.slice(1).map((l) => l.split(' | ')[0]);
+  report(
+    'ask ls rows are sorted by name',
+    JSON.stringify(lsNames) === JSON.stringify([...lsNames].sort()),
+    JSON.stringify(lsNames),
+  );
+  appendChildRule({ match: 'ORACLE-TWO', behavior: 'provider-error' });
+  const oracle2Err = await errorOf(
+    askTool.execute('l2', { companion: 'oracle2', message: 'ORACLE-TWO', role: 'librarian' }),
+  );
+  report(
+    'the provider-error ask fails with the provider message',
+    oracle2Err === 'ask failed for oracle2: provider error: 401 authentication_error api_key_expired',
+    oracle2Err ?? 'no throw',
+  );
+  const lsTextAfterOracle = textOf(await askTool.execute('l3', { command: 'ls' }));
+  const oracle2Row = lsRowFor(lsTextAfterOracle, 'oracle2');
+  report(
+    'a companion whose only turn failed lists a dash context and one main ask',
+    /^oracle2 \| librarian \| read \| high \| - \| 1 \| main \| idle$/.test(oracle2Row ?? ''),
+    oracle2Row ?? 'missing',
+  );
+  const noWindowManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) =>
+      id === parentId ? { ...parentSession, modelRuntime: { getAvailableSnapshot: () => [] } } : null,
+    resolveTierConfig: tierFixture,
+  });
+  const noWindowAsk = noWindowManager.toolsFor(parentId).find((t) => t.name === 'ask');
+  const noWindowLs = textOf(await noWindowAsk.execute('l4', { command: 'ls' }));
+  const noWindowSageRow = lsRowFor(noWindowLs, 'sage');
+  report(
+    'without a context window snapshot the sage row shows ? in the context column',
+    /^sage \| librarian \| read \| high \| \? \| 2 \| comp\.asker \| idle$/.test(noWindowSageRow ?? ''),
+    noWindowSageRow ?? 'missing',
+  );
+  const emptyManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: () => null,
+    resolveTierConfig: tierFixture,
+  });
+  const emptyAsk = emptyManager
+    .toolsFor(path.join(SESSIONS_ROOT, '--tmp--', 'ls-empty.jsonl'))
+    .find((t) => t.name === 'ask');
+  const emptyLs = textOf(await emptyAsk.execute('l5', { command: 'ls' }));
+  report(
+    'an unknown parent with no folder lists an empty set',
+    emptyLs === 'companions (0)',
+    JSON.stringify(emptyLs),
+  );
+  const showLines = textOf(await askTool.execute('s1', { command: 'show', companion: 'sage' })).split('\n');
+  const showBad = [];
+  if (showLines.length !== 13) showBad.push(`lines ${showLines.length} != 13`);
+  const expectAt = (i, value) => {
+    if (showLines[i] !== value) showBad.push(`[${i}] ${showLines[i]}`);
+  };
+  expectAt(0, 'sage');
+  expectAt(1, 'role: librarian');
+  expectAt(2, 'tier: high');
+  expectAt(3, 'model: stub/stub-pro');
+  expectAt(4, 'thinking: high');
+  expectAt(5, 'mode: read');
+  expectAt(6, 'granted tools: url-read');
+  if (!(showLines[7]?.startsWith('created: ') && Number.isFinite(Date.parse(showLines[7].slice(9)))))
+    showBad.push(`[7] ${showLines[7]}`);
+  expectAt(8, 'asks: 2');
+  const lastAskRest = showLines[9]?.startsWith('last ask: ') ? showLines[9].slice(10) : null;
+  if (
+    !lastAskRest?.endsWith(' from comp.asker') ||
+    !Number.isFinite(Date.parse(lastAskRest.slice(0, -' from comp.asker'.length)))
+  )
+    showBad.push(`[9] ${showLines[9]}`);
+  expectAt(10, 'context used: 34000 tokens (3.2% of 1048576)');
+  expectAt(11, `transcript size: ${fs.statSync(compFileFor('sage')).size} bytes`);
+  expectAt(12, 'state: idle');
+  report(
+    'ask show renders sage line by line in the documented order',
+    showBad.length === 0,
+    showBad.join(' ; ').slice(0, 160),
+  );
+  const showNoName = await errorOf(askTool.execute('s2', { command: 'show' }));
+  report(
+    'show without a companion fails with the required message',
+    showNoName === 'ask failed: companion is required',
+    showNoName ?? 'no throw',
+  );
+  const showUnknown = await errorOf(askTool.execute('s3', { command: 'show', companion: 'nobody-here' }));
+  report(
+    'show of an unknown companion fails naming ask ls',
+    showUnknown === 'ask failed for nobody-here: no such companion (ask ls lists them)',
+    showUnknown ?? 'no throw',
+  );
+  const showBadName = await errorOf(askTool.execute('s4', { command: 'show', companion: 'Bad Name' }));
+  report(
+    'show with an invalid name fails the invalid-name message',
+    showBadName === "ask failed: invalid companion name 'Bad Name'",
+    showBadName ?? 'no throw',
+  );
+
+  console.log('child grant: a role tool list naming ask reaches a one-shot child');
+  writeFixtureRole({
+    name: 'scout',
+    description: 'test scout',
+    prompt: 'SCOUT-CONTRACT-TEXT',
+    tier: 'high',
+    mode: 'read',
+    tools: ['ask', 'env', 'forum-write', 'workflow'],
+  });
+  appendChildRule({
+    match: 'GRANT-CHILD',
+    behavior: 'call-tool',
+    tool: 'ask',
+    args: { companion: 'sage', message: 'from a child' },
+  });
+  const grantErr = await errorOf(
+    workflowTool.execute('w-grant', {
+      spec: {
+        name: 'grant',
+        output: 'n',
+        nodes: [{ id: 'n', role: 'scout', prompt: 'GRANT-CHILD please' }],
+      },
+    }),
+  );
+  report('the workflow node with an ask-granting role completes', grantErr === null, grantErr ?? 'ok');
+  const grantRecords = childSessions().filter(
+    (s) => path.basename(s.file).startsWith('work.n.') && (s.contract ?? '').includes('SCOUT-CONTRACT-TEXT'),
+  );
+  const grantCustom = (grantRecords[0]?.customTools ?? []).map((t) => t.name).sort();
+  const expectedCustom = (dockerCliAvailable() ? ['ask', 'sandbox'] : ['ask']).sort();
+  report(
+    'the scout child carries ask in tools and exactly the ask custom tool beside the docker-gated sandbox',
+    grantRecords.length === 1 &&
+      grantRecords[0].tools.includes('ask') &&
+      !grantRecords[0].tools.includes('env') &&
+      !grantRecords[0].tools.includes('forum-write') &&
+      !grantRecords[0].tools.includes('workflow') &&
+      JSON.stringify(grantCustom) === JSON.stringify(expectedCustom) &&
+      (grantRecords[0].contract ?? '').includes('SCOUT-CONTRACT-TEXT'),
+    JSON.stringify([grantRecords[0]?.tools, grantCustom]),
+  );
+  const sageEntriesAfterChild = entriesOf(compFileFor('sage'));
+  const childUserIdx = lastUserIdxOf(sageEntriesAfterChild);
+  const childAskEntry = sageEntriesAfterChild[childUserIdx - 1];
+  report(
+    'the child ask reached sage with the work run id as asker',
+    childUserIdx >= 0 &&
+      userTextOf(sageEntriesAfterChild[childUserIdx]).startsWith('[from work.n.') &&
+      userTextOf(sageEntriesAfterChild[childUserIdx]).endsWith(' from a child') &&
+      childAskEntry?.type === 'custom' &&
+      childAskEntry?.customType === 'companion-ask' &&
+      /^work\.n\./.test(String(childAskEntry?.data?.from ?? '')),
+    JSON.stringify([userTextOf(sageEntriesAfterChild[childUserIdx] ?? {}), childAskEntry?.data ?? null]),
+  );
+  const controlErr = await errorOf(
+    workflowTool.execute('w-control', {
+      spec: {
+        name: 'grant-control',
+        output: 'p',
+        nodes: [{ id: 'p', role: 'librarian', prompt: 'PLAIN-CHILD please' }],
+      },
+    }),
+  );
+  const controlRecords = childSessions().filter(
+    (s) =>
+      path.basename(s.file).startsWith('work.p.') && (s.contract ?? '').includes('LIBRARIAN-CONTRACT-TEXT'),
+  );
+  report(
+    'the librarian-role control child has no ask grant',
+    controlErr === null && controlRecords.length === 1 && !controlRecords[0].tools.includes('ask'),
+    JSON.stringify([controlErr, controlRecords[0]?.tools]),
+  );
+
+  console.log('ask command validation');
+  const sageUsersBefore = userCount(compFileFor('sage'));
+  const explicitReply = await askTool.execute('cv1', {
+    command: 'ask',
+    companion: 'sage',
+    message: 'explicit ask',
+  });
+  const sageEntriesAfterExplicit = entriesOf(compFileFor('sage'));
+  const explicitUserText = userTextOf(
+    sageEntriesAfterExplicit[lastUserIdxOf(sageEntriesAfterExplicit)] ?? {},
+  );
+  report(
+    'an explicit command ask behaves as the default: reply, one more user entry, verbatim text',
+    textOf(explicitReply).startsWith('stub sub-agent result:') &&
+      userCount(compFileFor('sage')) === sageUsersBefore + 1 &&
+      explicitUserText === 'explicit ask',
+    JSON.stringify([textOf(explicitReply).slice(0, 30), userCount(compFileFor('sage')), explicitUserText]),
+  );
+  const noMessageErr = await errorOf(askTool.execute('cv2', { command: 'ask', companion: 'sage' }));
+  report(
+    'an ask without a message fails the message-required error',
+    noMessageErr === 'ask failed for sage: message is required',
+    noMessageErr ?? 'no throw',
+  );
+  const noCompanionErr = await errorOf(askTool.execute('cv3', { message: 'x' }));
+  report(
+    'an ask without a companion fails the companion-required error',
+    noCompanionErr === 'ask failed: companion is required',
+    noCompanionErr ?? 'no throw',
+  );
+  const purgeErr = await errorOf(askTool.execute('cv4', { command: 'purge' }));
+  report(
+    'an unknown command fails naming it',
+    purgeErr === "ask failed: unknown command 'purge'",
+    purgeErr ?? 'no throw',
+  );
+
+  console.log('busy and the abort cascade across the set');
+  appendChildRule({
+    match: 'SET-SELF',
+    behavior: 'call-tool',
+    tool: 'ask',
+    args: { companion: 'asker', message: 'loop' },
+  });
+  const askerUsersBeforeSelf = userCount(compFileFor('asker'));
+  const selfReply = await askTool.execute('cb1', { companion: 'asker', message: 'SET-SELF please' });
+  const askerToolResults = entriesOf(compFileFor('asker')).filter((e) => e?.message?.role === 'toolResult');
+  const lastSelfToolResult = askerToolResults[askerToolResults.length - 1];
+  report(
+    'a companion asking itself fails busy inside its own turn and never reaches a prompt',
+    textOf(selfReply).startsWith('stub sub-agent result:') &&
+      lastSelfToolResult?.message?.isError === true &&
+      userTextOf(lastSelfToolResult) === 'ask failed for asker: companion busy' &&
+      userCount(compFileFor('asker')) === askerUsersBeforeSelf + 1,
+    JSON.stringify([userTextOf(lastSelfToolResult ?? {}), userCount(compFileFor('asker'))]),
+  );
+  appendChildRule({
+    match: 'CHAIN',
+    behavior: 'call-tool',
+    tool: 'ask',
+    args: { companion: 'sink', message: 'to sink', role: 'librarian' },
+  });
+  appendChildRule({ match: 'to sink', behavior: 'hang' });
+  manager.releaseCompanions(parentId);
+  fs.rmSync(compFileFor('asker'), { force: true });
+  const chain = askTool.execute('cb2', { companion: 'asker', message: 'CHAIN now', role: 'asker' });
+  chain.catch(() => {});
+  await delay(300);
+  const chainRows = manager.list({});
+  report(
+    'the chained asks list both companions running',
+    chainRows.find((r) => r.id === 'comp.asker')?.status === 'running' &&
+      chainRows.find((r) => r.id === 'comp.sink')?.status === 'running',
+    JSON.stringify(
+      chainRows.filter((r) => r.id === 'comp.asker' || r.id === 'comp.sink').map((r) => [r.id, r.status]),
+    ),
+  );
+  const abortedCount = manager.abortForParent(parentId);
+  report('abortForParent reaches every ask in the set', abortedCount === 2, String(abortedCount));
+  const chainErr = await errorOf(chain);
+  report(
+    'the aborted chain ask fails with parent aborted',
+    chainErr === 'ask failed for asker: parent aborted',
+    chainErr ?? 'no throw',
+  );
+  const chainToolResults = entriesOf(compFileFor('asker')).filter((e) => e?.message?.role === 'toolResult');
+  const lastChainToolResult = chainToolResults[chainToolResults.length - 1];
+  report(
+    'the nested sink ask failed with the parent reason, not caller aborted',
+    lastChainToolResult?.message?.isError === true &&
+      userTextOf(lastChainToolResult) === 'ask failed for sink: parent aborted',
+    userTextOf(lastChainToolResult ?? {}),
+  );
+  const liveAfterChain = manager.hasLiveRuns(parentId);
+  report('no live runs remain under the parent', liveAfterChain === false, String(liveAfterChain));
+  const settledRows = manager.list({});
+  report(
+    'both chained companions list idle after the cascade',
+    settledRows.find((r) => r.id === 'comp.asker')?.status === 'idle' &&
+      settledRows.find((r) => r.id === 'comp.sink')?.status === 'idle',
+    JSON.stringify(
+      settledRows.filter((r) => r.id === 'comp.asker' || r.id === 'comp.sink').map((r) => [r.id, r.status]),
+    ),
+  );
+  appendChildRule({ match: 'hold sink2', behavior: 'hang' });
+  const ac = new AbortController();
+  const held = askTool.execute(
+    'cb3',
+    { companion: 'sink2', message: 'hold sink2', role: 'librarian' },
+    ac.signal,
+  );
+  held.catch(() => {});
+  await delay(300);
+  const heldRow = manager.list({}).find((r) => r.id === 'comp.sink2');
+  report(
+    'the caller-held ask lists its companion running',
+    heldRow?.status === 'running',
+    JSON.stringify([heldRow?.id, heldRow?.status]),
+  );
+  ac.abort();
+  const heldErr = await errorOf(held);
+  report(
+    'an aborted caller fails its own ask with caller aborted',
+    heldErr === 'ask failed for sink2: caller aborted',
+    heldErr ?? 'no throw',
+  );
+  const liveAfterHeld = manager.hasLiveRuns(parentId);
+  const idleSink2 = manager.list({}).find((r) => r.id === 'comp.sink2');
+  report(
+    'the caller abort released the run and the companion lists idle',
+    liveAfterHeld === false && idleSink2?.status === 'idle',
+    JSON.stringify([liveAfterHeld, idleSink2?.status]),
+  );
+  const sink2LsText = textOf(await askTool.execute('cb4', { command: 'ls' }));
+  const sink2Row = lsRowFor(sink2LsText, 'sink2');
+  report(
+    'the aborted turn has no context usage and one main ask in ask ls',
+    /^sink2 \| librarian \| read \| high \| - \| 1 \| main \| idle$/.test(sink2Row ?? ''),
+    sink2Row ?? 'missing',
+  );
+  const preAbortedErr = await errorOf(
+    askTool.execute('cb5', { companion: 'sink3', message: 'x', role: 'librarian' }, AbortSignal.abort()),
+  );
+  report(
+    'an already-aborted caller signal fails before anything is created',
+    preAbortedErr === 'ask failed for sink3: caller aborted' && !fs.existsSync(compFileFor('sink3')),
+    JSON.stringify([preAbortedErr, fs.existsSync(compFileFor('sink3'))]),
+  );
+  const leftover = manager.abortForParent(parentId);
+  report('the set is clean at the end of the section', leftover === 0, String(leftover));
 
   console.log('registry lifetime: close and idle eviction release the companion cache');
   const regLiveFile = path.join(SESSIONS_ROOT, '--tmp--', 'registry-live.jsonl');

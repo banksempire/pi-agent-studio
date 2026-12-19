@@ -1358,7 +1358,6 @@ async function main() {
     ),
     new Promise((r) => {
       heldTimer = setTimeout(() => r('suite deadline: the caller-held ask never settled'), 15000);
-      if (typeof heldTimer.unref === 'function') heldTimer.unref();
     }),
   ]);
   ac.abort();

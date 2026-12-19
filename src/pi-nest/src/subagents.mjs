@@ -1263,9 +1263,10 @@ export function createSubagentManager({
         }
         const message = params.message;
         const wantedRole = typeof params?.role === 'string' && params.role.trim() ? params.role.trim() : null;
-        const live = liveCompanion(parentSessionId(agentId), name);
+        const folder = parentSessionId(agentId);
+        const live = liveCompanion(folder, name);
         if (live) throw new Error(`ask failed for ${name}: companion busy`);
-        const compFile = path.join(baseDir(agentId), `comp.${name}.jsonl`);
+        const compFile = compFileFor(folder, name);
         const existed = existsSync(compFile);
         if (!existed && !wantedRole) {
           throw new Error(`ask failed for ${name}: a new companion needs a role (first ask)`);
@@ -2026,7 +2027,7 @@ export function createSubagentManager({
             if (t.kind === 'legacy' || t.kind === 'orphanDir')
               rmSync(path.join(pdir, t.id), { recursive: true, force: true });
             else if (t.kind === 'comp') {
-              const compFile = path.join(pdir, `comp.${t.comp}.jsonl`);
+              const compFile = compFileFor(p, t.comp);
               rmSync(compFile, { force: true });
               evictCompanion(compFile);
             } else if (t.kind === 'work') {

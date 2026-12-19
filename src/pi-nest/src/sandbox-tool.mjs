@@ -467,7 +467,7 @@ export function buildSandboxTool(cwd) {
       'Runs async: the backend event loop stays responsive and output streams back as partial updates.',
       'A command is terminated after timeout seconds (default 600 — pass a higher value for longer runs); abort and timeout stop the remote process group cleanly (SIGTERM, then SIGKILL).',
       'Output is truncated to the last 2000 lines / 50KB; the full output is spilled to a temp file named in the result footer.',
-      'Missing sandbox → ask the coordinator to run env add first. Never falls back to the cockpit.',
+      'Missing sandbox → run env add first, or ask the agent that spawned you to. Never falls back to the cockpit.',
     ].join(' '),
     promptSnippet: 'sandbox: run a shell command in your branch dev sandbox container (auto-resolved)',
     parameters: typebox.Type.Object({
@@ -485,7 +485,7 @@ export function buildSandboxTool(cwd) {
       const container = params.container || resolveSandboxContainer(cwd);
       if (!container) {
         throw new Error(
-          `sandbox: cannot resolve a dev box from '${cwd}' — the rule is a session cwd under ${envsRoot() ?? '<workspace>/.branch'}/<branch>/… → sf-dev-<branch>; pass container explicitly or ask the coordinator to run env add`,
+          `sandbox: cannot resolve a dev box from '${cwd}' — the rule is a session cwd under ${envsRoot() ?? '<workspace>/.branch'}/<branch>/… → sf-dev-<branch>; pass container explicitly, or run env add first (or ask the agent that spawned you to)`,
         );
       }
       const killSwitch = new AbortController();
@@ -508,7 +508,7 @@ export function buildSandboxTool(cwd) {
         }
         if (state !== 'running') {
           throw new Error(
-            `sandbox ${container} is not running (${state ?? 'absent'}) — the coordinator must run env add first`,
+            `sandbox ${container} is not running (${state ?? 'absent'}) — run env add first, or ask the agent that spawned you to`,
           );
         }
         const execId = randomUUID();

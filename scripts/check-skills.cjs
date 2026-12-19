@@ -7,7 +7,7 @@ const { leakRefs, crossSkillRoleRefs } = require('./lib/skill-guard.cjs');
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const PRODUCT_SKILLS = path.join(PRODUCT_ROOT, 'skills');
 
-const SKILLS = ['pdca', 'debug', 'pi-studio-services', 'forum'];
+const SKILLS = ['development-pipeline', 'pi-studio-services', 'forum'];
 const ROLE_SKILLS = SKILLS.filter((name) => fs.existsSync(path.join(PRODUCT_SKILLS, name, 'roles')));
 
 function makeReporter() {
@@ -198,20 +198,27 @@ function ancestorProjectSkillDirs(startDir) {
     );
   }
 
-  const probeOwnership = new Map([['pdca-coder', 'pdca']]);
-  const probeHits = crossSkillRoleRefs('spawn pdca-coder now', probeOwnership, 'debug');
+  const probeOwnership = new Map([['coder', 'development-pipeline']]);
+  const probeHits = crossSkillRoleRefs('spawn coder now', probeOwnership, 'forum');
   report(
     "the guard flags another skill's role name in a text",
-    probeHits.length === 1 && probeHits[0].role === 'pdca-coder' && probeHits[0].owner === 'pdca',
+    probeHits.length === 1 && probeHits[0].role === 'coder' && probeHits[0].owner === 'development-pipeline',
     JSON.stringify(probeHits),
   );
   report(
-    'the guard passes a routing mention of another skill (planned work → the pdca skill)',
-    crossSkillRoleRefs('planned work → the pdca skill', probeOwnership, 'debug').length === 0,
+    'the guard passes a routing mention of another skill (planned work → the development-pipeline skill)',
+    crossSkillRoleRefs('planned work → the development-pipeline skill', probeOwnership, 'forum').length === 0,
   );
   report(
     "the guard passes a skill's own role name",
-    crossSkillRoleRefs('use pdca-coder', probeOwnership, 'pdca').length === 0,
+    crossSkillRoleRefs('use coder', probeOwnership, 'development-pipeline').length === 0,
+  );
+  const leakProbe = leakRefs('development-pipeline', 'built with StudioFramework');
+  report(
+    'the leak guard flags a StudioFramework reference in the generic development-pipeline skill and not in the product-pair skill',
+    leakProbe.includes('StudioFramework reference in generic skill') &&
+      leakRefs('pi-studio-services', 'built with StudioFramework').length === 0,
+    JSON.stringify(leakProbe),
   );
 
   process.exit(isFailed() ? 1 : 0);

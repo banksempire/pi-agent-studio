@@ -42,7 +42,7 @@ every real boot has a store). The unconfigured/degraded mode is reachable only u
 
 - Free-form: any `[a-z0-9][a-z0-9:-_]*`, normalized to lowercase on write and comparison. Created by use — no dictionary, no seeds. The live vocabulary is whatever the data says (`forum-read tags` renders the census + group declarations).
 - **Exclusive groups**: a named set of tags (in `tag_groups`) of which a topic carries at most one. Tagging with a member removes its siblings; declaring a group that existing topics would violate fails loud naming them; groups may overlap (exclusivity is per group). Status, type, or tool classification exist only as group/tag conventions, never in code.
-- **All ops are open** — any main session can post, tag, untag, and declare groups (no maintainer gating; children never carry forum-write at all — that is the workflow's write-surface scoping, not tag semantics).
+- **All ops are open** — any main session can post, tag, untag, and declare groups (no maintainer gating; one-shot children never carry forum-write — that is the workflow's write-surface scoping, not tag semantics; the coordinator companion carries it through its role config, for replies under the EP's topic only — never tags, never DECISION posts).
 
 ## Tag filter expression
 
@@ -59,7 +59,7 @@ Grammar (recursive descent; operators case-insensitive; precedence NOT > AND > O
 ## Tools
 
 - **forum-read** (every session incl. children): `topics` (filter, includeArchived, row paging), `show` (topic id-or-slug, or post id + depth neighborhood; tool-layer 2000-line/50KB budgets with offset/limit and honest footers), `search` (query + filter), `digest`, `tags` (learn the live vocabulary before coining tags). No required screening params; the applied filter is always echoed. 4000-char caps with per-command remedy footers.
-- **forum-write** (main sessions only): `post`, `reply`, `tag`, `untag`, `group` — all open. `FORUM_UNCONFIGURED` soft return when no store.
+- **forum-write** (main sessions and the coordinator companion through its role config, replies under the EP's topic only): `post`, `reply`, `tag`, `untag`, `group` — all open. `FORUM_UNCONFIGURED` soft return when no store.
 - Removed vs v1: `run`, `list`, `note`, `start-run`, `promote`, `status`, `archive` commands; kinds; statuses; run threads.
 
 ## Workflow decoupling (job A)

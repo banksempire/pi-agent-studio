@@ -1093,7 +1093,7 @@ async function managerTests() {
       wfDef.description.includes('{{nodeId}} (must be listed in needs)') &&
       wfDef.description.includes('forEach (also listed in needs)') &&
       wfDef.promptGuidelines.some((g) => g.includes('Choose node mode yourself')) &&
-      wfDef.parameters.properties.spec.description.includes('coordinator chooses per node'),
+      wfDef.parameters.properties.spec.description.includes('the caller chooses per node'),
   );
   report(
     'workflow spec schema documents role as a role name from a discovered role file or custom',
@@ -1108,7 +1108,7 @@ async function managerTests() {
   );
   report(
     'workflow surface never names methodology-specific roles',
-    !/pdca|debug|checker|coder|explorer|runner|fixer|verifier/i.test(
+    !/pdca|debug|checker|coder|explorer|runner|fixer|verifier|reviewer/i.test(
       JSON.stringify([
         wfDef.description,
         wfDef.promptGuidelines,
@@ -2379,9 +2379,9 @@ async function managerTests() {
   report(
     'child system prompt carries the mode contract and then the role contract',
     typeof roleBasicSession?.contract === 'string' &&
-      roleBasicSession.contract.includes('spawned by a coordinator') &&
+      roleBasicSession.contract.includes('spawned by another agent') &&
       roleBasicSession.contract.includes('ROLE-CHECK-CONTRACT-TEXT') &&
-      roleBasicSession.contract.indexOf('spawned by a coordinator') <
+      roleBasicSession.contract.indexOf('spawned by another agent') <
         roleBasicSession.contract.indexOf('ROLE-CHECK-CONTRACT-TEXT'),
     String(roleBasicSession?.contract ?? '').slice(0, 160),
   );

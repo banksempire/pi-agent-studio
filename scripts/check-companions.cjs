@@ -156,11 +156,11 @@ async function main() {
   fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
   fs.mkdirSync(STUB_STATE_DIR, { recursive: true });
 
-  const { createSubagentManager, CHILD_TOOLS, CHILD_TOOLS_WRITE, REPAIR_PROMPT } = await import(
-    pathToFileURL(path.join(NEST, 'subagents.mjs')).href
-  );
+  const { createSubagentManager, CHILD_TOOLS, CHILD_TOOLS_WRITE, REPAIR_PROMPT, mainAgentToolNames } =
+    await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
   const { AgentRegistry } = await import(pathToFileURL(path.join(NEST, 'registry.mjs')).href);
   const { SlotGovernor } = await import(pathToFileURL(path.join(NEST, 'governor.mjs')).href);
+  const { dockerCliAvailable } = await import(pathToFileURL(path.join(NEST, 'env-manager.mjs')).href);
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
 
   const appendChildRule = (rule) => {
@@ -262,6 +262,16 @@ async function main() {
   );
   report('toolsFor ends with ask', tools[tools.length - 1]?.name === 'ask');
   report(
+    'the main session carries exactly mainAgentToolNames() (sandbox and env ride the docker gate)',
+    JSON.stringify(tools.map((t) => t.name).sort()) ===
+      JSON.stringify(
+        mainAgentToolNames()
+          .filter((n) => dockerCliAvailable() || (n !== 'sandbox' && n !== 'env'))
+          .sort(),
+      ),
+    `${tools.map((t) => t.name).join(',')} | ${mainAgentToolNames().join(',')}`,
+  );
+  report(
     'ask stays out of the child tool lists',
     !CHILD_TOOLS.includes('ask') && !CHILD_TOOLS_WRITE.includes('ask'),
     `${CHILD_TOOLS.join(',')} | ${CHILD_TOOLS_WRITE.join(',')}`,
@@ -320,7 +330,7 @@ async function main() {
     rolesLabel,
   );
   report(
-    'unknown role fails listing the roles with their files (the fixture six and the ten shipped, librarian through the fixture path)',
+    'unknown role fails listing the roles with their files (the fixture six and the five shipped, librarian through the fixture path)',
     unknownErr === `unknown role 'nope' (roles: ${rolesLabel}; shadowed roles: ${shadowedLibrarian})`,
     unknownErr ?? 'no throw',
   );
@@ -334,15 +344,39 @@ async function main() {
     tierErr ?? 'no throw',
   );
   report('no transcript for the unconfigured tier', !fs.existsSync(compFileFor('archivist')));
-  const envErr = await errorOf(
+  const greedyFile = compFileFor('greedy');
+  const greedyErr = await errorOf(
     askTool.execute('a4', { companion: 'greedy', message: 'probe', role: 'greedy' }),
   );
   report(
-    'a role granting env fails with the main-agent-tool message',
-    envErr === 'ask failed: env is a main-agent tool',
-    envErr ?? 'no throw',
+    'a role granting env succeeds: the ask returns the stub reply',
+    greedyErr === null,
+    greedyErr ?? 'ok',
   );
-  report('no transcript for the env-granting role', !fs.existsSync(compFileFor('greedy')));
+  const greedyRecords = () => childSessions().filter((s) => s.file === greedyFile);
+  const greedyCustom = (greedyRecords()[0]?.customTools ?? []).map((t) => t.name);
+  report(
+    'the env-granting companion is created with env in its tools, and the env tool itself when docker is available',
+    greedyErr === null &&
+      greedyRecords().length === 1 &&
+      JSON.stringify(greedyRecords()[0].tools) === '["read","grep","find","ls","env"]' &&
+      JSON.stringify(greedyCustom) === JSON.stringify(dockerCliAvailable() ? ['env'] : []),
+    JSON.stringify([greedyRecords()[0]?.tools ?? null, greedyCustom]),
+  );
+  const greedyEntry = customEntry(greedyFile);
+  report(
+    'the companion-role entry of its transcript records the env grant',
+    greedyErr === null && JSON.stringify(greedyEntry?.data?.tools) === '["env"]',
+    JSON.stringify(greedyEntry?.data ?? null),
+  );
+  if (fs.existsSync(greedyFile)) fs.rmSync(greedyFile);
+  const subagentsSource = fs.readFileSync(path.join(NEST, 'subagents.mjs'), 'utf8');
+  report(
+    'the ask grant block pushes the env tool for a companion role when docker is available',
+    /else if \(t === 'env' && dockerCliAvailable\(\)\) customTools\.push\(buildEnvTool\(\)\);/.test(
+      subagentsSource,
+    ),
+  );
   const toolErr = await errorOf(
     askTool.execute('a5', { companion: 'dreamer', message: 'probe', role: 'dreamer' }),
   );
@@ -476,7 +510,9 @@ async function main() {
     JSON.stringify(lateEntry),
   );
   removeFixtureRole('late-bloomer');
-  const skillRoleNames = Object.keys(SHIPPED_ROLES).filter((n) => n !== 'librarian' && n !== 'consultant');
+  const skillRoleNames = Object.keys(SHIPPED_ROLES).filter(
+    (n) => n !== 'librarian' && n !== 'consultant' && n !== 'coordinator',
+  );
   const skillRolesRe = new RegExp(`\\b(${skillRoleNames.join('|')})\\b`);
   report(
     'the ask surface names librarian as its example role and no skill role',

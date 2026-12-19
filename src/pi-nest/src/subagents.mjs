@@ -38,6 +38,10 @@ export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read', 'sandbox
 export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
 export { FORUM_MAINTAINER_CAPABILITY };
 
+export function mainAgentToolNames() {
+  return ['workflow', 'ask', 'forum-read', 'forum-write', 'url-read', 'sandbox', 'env'];
+}
+
 export const REPAIR_PROMPT =
   'You used tools but never produced a final answer. Respond now with a concise, self-contained summary of your findings. Do not use tools.';
 const RESULT_PREVIEW_CHARS = 400;
@@ -50,8 +54,8 @@ const COMPANION_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const COMPANION_BUILTIN_TOOLS = ['read', 'grep', 'find', 'ls'];
 
 export const SUBAGENT_CONTRACT = [
-  'You are a focused sub-agent spawned by a coordinator.',
-  'Your final message is the only thing the coordinator receives - end with a concise, self-contained answer.',
+  'You are a focused sub-agent spawned by another agent.',
+  'Your final message is the only thing your caller receives - end with a concise, self-contained answer.',
   'You are read-only: gather and report; do not attempt changes.',
   'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
   'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
@@ -59,14 +63,14 @@ export const SUBAGENT_CONTRACT = [
 ].join(' ');
 
 export const SUBAGENT_CONTRACT_WRITE = [
-  'You are a hands-on sub-agent spawned by a coordinator to do coding work.',
+  'You are a hands-on sub-agent spawned by another agent to do coding work.',
   'Work only inside your current directory.',
   'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
   'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
   'Never git commit, git push, or create branches or worktrees - the main agent (or a companion holding workflow) owns version control and merges.',
   'Run the checks relevant to your change before finishing.',
   'Before finishing, clean up after yourself: delete the temp files and scratch directories you created and stop any processes you started (kill by PID, never by pattern). Report anything you could not clean in your final summary.',
-  'Your final message is the only thing the coordinator receives - end with a structured summary:',
+  'Your final message is the only thing your caller receives - end with a structured summary:',
   'files changed, what and why, checks run with results, anything deferred.',
   'Do not spawn further agents. Do not prefix shell paths with cd - work from your current directory.',
 ].join(' ');

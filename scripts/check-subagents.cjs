@@ -2379,9 +2379,9 @@ async function managerTests() {
   report(
     'child system prompt carries the mode contract and then the role contract',
     typeof roleBasicSession?.contract === 'string' &&
-      roleBasicSession.contract.includes('spawned by a coordinator') &&
+      roleBasicSession.contract.includes('spawned by another agent') &&
       roleBasicSession.contract.includes('ROLE-CHECK-CONTRACT-TEXT') &&
-      roleBasicSession.contract.indexOf('spawned by a coordinator') <
+      roleBasicSession.contract.indexOf('spawned by another agent') <
         roleBasicSession.contract.indexOf('ROLE-CHECK-CONTRACT-TEXT'),
     String(roleBasicSession?.contract ?? '').slice(0, 160),
   );

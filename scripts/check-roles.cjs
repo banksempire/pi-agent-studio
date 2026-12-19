@@ -145,7 +145,9 @@ const tierFixture = () => ({
   const engine = await import(pathToFileURL(path.join(NEST, 'workflow-engine.mjs')).href);
   const injection = await import(pathToFileURL(path.join(NEST, 'skills-injection.mjs')).href);
   const { layoutPaths } = await import(pathToFileURL(path.join(NEST, 'layout.mjs')).href);
-  const { createSubagentManager } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
+  const { createSubagentManager, mainAgentToolNames } = await import(
+    pathToFileURL(path.join(NEST, 'subagents.mjs')).href
+  );
   const { sdk } = await import(pathToFileURL(path.join(NEST, 'sdk-bridge.mjs')).href);
 
   fs.mkdirSync(path.join(REPO, '.git'), { recursive: true });
@@ -223,8 +225,12 @@ const tierFixture = () => ({
     'the coordinator role is tier high, mode write, with every main-agent tool except ask',
     coordinator?.tier === 'high' &&
       coordinator?.mode === 'write' &&
-      JSON.stringify(coordinator?.tools) ===
-        '["workflow","forum-read","forum-write","sandbox","url-read","env"]',
+      JSON.stringify([...(coordinator?.tools ?? [])].sort()) ===
+        JSON.stringify(
+          mainAgentToolNames()
+            .filter((n) => n !== 'ask')
+            .sort(),
+        ),
     JSON.stringify(coordinator ?? null),
   );
   const librarian = clean.roles.get('librarian');

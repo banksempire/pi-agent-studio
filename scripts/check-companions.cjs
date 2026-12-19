@@ -156,9 +156,8 @@ async function main() {
   fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
   fs.mkdirSync(STUB_STATE_DIR, { recursive: true });
 
-  const { createSubagentManager, CHILD_TOOLS, CHILD_TOOLS_WRITE, REPAIR_PROMPT } = await import(
-    pathToFileURL(path.join(NEST, 'subagents.mjs')).href
-  );
+  const { createSubagentManager, CHILD_TOOLS, CHILD_TOOLS_WRITE, REPAIR_PROMPT, mainAgentToolNames } =
+    await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
   const { AgentRegistry } = await import(pathToFileURL(path.join(NEST, 'registry.mjs')).href);
   const { SlotGovernor } = await import(pathToFileURL(path.join(NEST, 'governor.mjs')).href);
   const { dockerCliAvailable } = await import(pathToFileURL(path.join(NEST, 'env-manager.mjs')).href);
@@ -262,6 +261,16 @@ async function main() {
     tools.map((t) => t.name).join(','),
   );
   report('toolsFor ends with ask', tools[tools.length - 1]?.name === 'ask');
+  report(
+    'the main session carries exactly mainAgentToolNames() (sandbox and env ride the docker gate)',
+    JSON.stringify(tools.map((t) => t.name).sort()) ===
+      JSON.stringify(
+        mainAgentToolNames()
+          .filter((n) => dockerCliAvailable() || (n !== 'sandbox' && n !== 'env'))
+          .sort(),
+      ),
+    `${tools.map((t) => t.name).join(',')} | ${mainAgentToolNames().join(',')}`,
+  );
   report(
     'ask stays out of the child tool lists',
     !CHILD_TOOLS.includes('ask') && !CHILD_TOOLS_WRITE.includes('ask'),

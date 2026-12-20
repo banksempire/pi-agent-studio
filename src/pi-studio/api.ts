@@ -1,4 +1,4 @@
-class ConnectivityError extends TypeError {}
+export class ConnectivityError extends TypeError {}
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);

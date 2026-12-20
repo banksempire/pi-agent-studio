@@ -159,7 +159,11 @@ const sessionsBody = '[data-sub-body="sessions"]';
 const readAllButton = '.sf-subsection-util[title="Mark all unread sessions as read"]';
 
 function isInducedReadAllResourceLine(m) {
-  if (!m.text().startsWith('Failed to load resource: the server responded with a status of 500'))
+  const text = m.text();
+  if (
+    !text.startsWith('Failed to load resource: the server responded with a status of 500') &&
+    !text.startsWith('Failed to load resource: the server responded with a status of 502')
+  )
     return false;
   return (m.location()?.url ?? '').includes('/api/events/read');
 }
@@ -373,6 +377,44 @@ function collectPageErrors(page, errors) {
       'R5 a failed bulk read surfaces the server error in the active chat window error banner',
       readAllHits === 1 && secondPostTargetsOpen && bannerText.includes('read-all probe failure'),
       `hits=${readAllHits} postOpen=${secondPostTargetsOpen} banner="${bannerText.trim()}"`,
+    );
+    await page.unroute('**/api/events/read');
+
+    let failAllHits = 0;
+    let failAllPost = '';
+    await page.route('**/api/events/read', (route) => {
+      failAllHits += 1;
+      failAllPost = route.request().postData() ?? '';
+      route.fulfill({ status: 502, contentType: 'text/plain', body: '' });
+    });
+    await button.click();
+    let connBannerText = '';
+    try {
+      const banner = page.locator('.chat-banner--error', {
+        hasText: 'Could not mark sessions read — HTTP 502',
+      });
+      await banner.waitFor({ timeout: 5000 });
+      connBannerText = (await banner.textContent()) ?? '';
+    } catch {}
+    const failPostTargetsOpen = (() => {
+      try {
+        const j = JSON.parse(failAllPost);
+        return (
+          Array.isArray(j.files) &&
+          j.files.length === 1 &&
+          j.files[0] === sessionFiles[0] &&
+          j.file === undefined
+        );
+      } catch {
+        return false;
+      }
+    })();
+    report(
+      'R6 a 502 bulk read failure surfaces the action fallback with the HTTP status in the active chat window error banner',
+      failAllHits === 1 &&
+        failPostTargetsOpen &&
+        connBannerText.includes('Could not mark sessions read — HTTP 502'),
+      `hits=${failAllHits} postOpen=${failPostTargetsOpen} banner="${connBannerText.trim()}"`,
     );
     await page.unroute('**/api/events/read');
 

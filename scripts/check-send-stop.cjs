@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { chromium } = createRequire(path.join(__dirname, '..', 'package.json'))('playwright');
+const { isInducedResourceLine } = require('./lib/induced-resource-line.cjs');
 const { writeStubClient } = require('./lib/stub-backend.cjs');
 const {
   assertMemoryHeadroom,
@@ -134,12 +135,6 @@ function writeSessionFile(name) {
   return file;
 }
 
-function isInducedAbortResourceLine(m) {
-  if (!m.text().startsWith('Failed to load resource: the server responded with a status of 500'))
-    return false;
-  return (m.location()?.url ?? '').includes('/api/abort');
-}
-
 (async () => {
   const { report, isFailed } = makeReporter();
   const procs = [];
@@ -230,7 +225,7 @@ function isInducedAbortResourceLine(m) {
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
       page.on('console', (m) => {
         if (m.type() !== 'error') return;
-        if (isInducedAbortResourceLine(m)) return;
+        if (isInducedResourceLine(m, '/api/abort', [500])) return;
         errors.push(`console: ${m.text()}`);
       });
       await page.goto(`http://127.0.0.1:${vitePort}/`, { waitUntil: 'domcontentloaded' });

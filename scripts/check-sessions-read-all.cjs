@@ -158,10 +158,18 @@ function appendTurn(file, name) {
 const sessionsBody = '[data-sub-body="sessions"]';
 const readAllButton = '.sf-subsection-util[title="Mark all unread sessions as read"]';
 
+function isInducedReadAllResourceLine(m) {
+  if (!m.text().startsWith('Failed to load resource: the server responded with a status of 500'))
+    return false;
+  return (m.location()?.url ?? '').includes('/api/events/read');
+}
+
 function collectPageErrors(page, errors) {
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+    if (m.type() !== 'error') return;
+    if (isInducedReadAllResourceLine(m)) return;
+    errors.push(`console: ${m.text()}`);
   });
 }
 
@@ -329,6 +337,44 @@ function collectPageErrors(page, errors) {
       minSeen >= 1,
       `minItems=${minSeen}`,
     );
+
+    let readAllHits = 0;
+    let readAllPost = '';
+    await page.route('**/api/events/read', (route) => {
+      readAllHits += 1;
+      readAllPost = route.request().postData() ?? '';
+      route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'read-all probe failure' }),
+      });
+    });
+    await button.click();
+    let bannerText = '';
+    try {
+      const banner = page.locator('.chat-banner--error', { hasText: 'read-all probe failure' });
+      await banner.waitFor({ timeout: 5000 });
+      bannerText = (await banner.textContent()) ?? '';
+    } catch {}
+    const secondPostTargetsOpen = (() => {
+      try {
+        const j = JSON.parse(readAllPost);
+        return (
+          Array.isArray(j.files) &&
+          j.files.length === 1 &&
+          j.files[0] === sessionFiles[0] &&
+          j.file === undefined
+        );
+      } catch {
+        return false;
+      }
+    })();
+    report(
+      'R5 a failed bulk read surfaces the server error in the active chat window error banner',
+      readAllHits === 1 && secondPostTargetsOpen && bannerText.includes('read-all probe failure'),
+      `hits=${readAllHits} postOpen=${secondPostTargetsOpen} banner="${bannerText.trim()}"`,
+    );
+    await page.unroute('**/api/events/read');
 
     await delay(400);
     report('no console/page errors', errors.length === 0, errors.join('; '));

@@ -162,6 +162,8 @@ async function main() {
   const { SlotGovernor } = await import(pathToFileURL(path.join(NEST, 'governor.mjs')).href);
   const { dockerCliAvailable } = await import(pathToFileURL(path.join(NEST, 'env-manager.mjs')).href);
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
+  const stubPro = stub.STUB_RUNTIME_MODELS.find((m) => `${m.provider}/${m.id}` === 'stub/stub-pro');
+  if (!stubPro) throw new Error('stub SDK: STUB_RUNTIME_MODELS has no stub/stub-pro model');
 
   const appendChildRule = (rule) => {
     fs.appendFileSync(path.join(STUB_STATE_DIR, 'subagent-script.jsonl'), `${JSON.stringify(rule)}\n`);
@@ -255,12 +257,28 @@ async function main() {
   const workflowTool = tools.find((t) => t.name === 'workflow');
 
   console.log('tool registration');
+  const expectedToolNames = [
+    'workflow',
+    'forum-read',
+    'forum-write',
+    'url-read',
+    'ask',
+    ...(dockerCliAvailable() ? ['sandbox', 'env'] : []),
+  ];
   report(
-    'toolsFor names workflow,forum-read,forum-write,url-read,ask (no docker)',
-    tools.map((t) => t.name).join(',') === 'workflow,forum-read,forum-write,url-read,ask',
+    'toolsFor names workflow,forum-read,forum-write,url-read,ask, plus sandbox,env only with docker',
+    JSON.stringify(tools.map((t) => t.name)) === JSON.stringify(expectedToolNames),
     tools.map((t) => t.name).join(','),
   );
-  report('toolsFor ends with ask', tools[tools.length - 1]?.name === 'ask');
+  report(
+    'ask is last in toolsFor, or followed only by the docker-gated sandbox,env pair',
+    dockerCliAvailable()
+      ? tools
+          .slice(-3)
+          .map((t) => t.name)
+          .join(',') === 'ask,sandbox,env'
+      : tools[tools.length - 1]?.name === 'ask',
+  );
   report(
     'the main session carries exactly mainAgentToolNames() (sandbox and env ride the docker gate)',
     JSON.stringify(tools.map((t) => t.name).sort()) ===
@@ -1004,8 +1022,6 @@ async function main() {
   );
 
   console.log('ask ls and ask show');
-  const stubPro = stub.STUB_RUNTIME_MODELS.find((m) => `${m.provider}/${m.id}` === 'stub/stub-pro');
-  if (!stubPro) throw new Error('stub SDK: STUB_RUNTIME_MODELS has no stub/stub-pro model');
   const stubProWindow = stubPro.contextWindow;
   const stubTurnTokens = stub.stubTurnUsage().totalTokens;
   const stubTurnPct = ((stubTurnTokens / stubProWindow) * 100).toFixed(1);

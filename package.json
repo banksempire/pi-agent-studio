@@ -45,6 +45,7 @@
     "check:roles": "node scripts/check-roles.cjs",
     "check:scheduler": "node scripts/check-scheduler.cjs",
     "check:send-stop": "node scripts/check-send-stop.cjs",
+    "check:server-hygiene": "node scripts/check-server-hygiene.cjs",
     "check:sessions-read-all": "node scripts/check-sessions-read-all.cjs",
     "check:skills": "node scripts/check-skills.cjs",
     "check:slash": "node scripts/check-slash.cjs",

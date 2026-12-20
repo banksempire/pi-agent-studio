@@ -22,8 +22,6 @@ import {
 import { AgentRegistry, WATCHDOG_INTERVAL_MS } from '../../pi-nest/src/registry.mjs';
 import { computeNextDue, Scheduler } from '../../pi-nest/src/scheduler.mjs';
 import {
-  compatToolCallView,
-  compatToolName,
   configureSessionPaths,
   extractImages,
   hashId,
@@ -32,6 +30,7 @@ import {
   usageTokensOf,
 } from '../../pi-nest/src/sdk-bridge.mjs';
 import { createSubagentManager, SUBAGENTS_DIRNAME } from '../../pi-nest/src/subagents.mjs';
+import { memoizedToDisplayMessage } from './display-message.mjs';
 import { normalizeJobInput, payloadFromInput, validateJob } from './job-input.mjs';
 import { createMessageQueue, normalizeAttachments } from './message-queue.mjs';
 import { createModelTiersStore } from './model-tiers.mjs';
@@ -327,85 +326,6 @@ function estimateContextTokens(chain) {
   return anchor >= 0 ? anchorTokens + trailing : trailing;
 }
 
-const displayMessageMemo = new WeakMap();
-
-function toDisplayMessage(message) {
-  const cached = displayMessageMemo.get(message);
-  if (cached) return cached;
-  const d = { role: message.role, text: '', ts: message.timestamp ?? Date.now() };
-  if (message.role === 'system') {
-    d.text = plainText(message.content);
-    if (!d.text) return null;
-    displayMessageMemo.set(message, d);
-    return d;
-  }
-  if (message.role === 'assistant') {
-    d.text = textOf(message.content);
-    d.model = message.model ?? null;
-    d.provider = message.provider ?? null;
-    d.stopReason = message.stopReason ?? null;
-    d.error = message.errorMessage ?? null;
-    const thinking = [];
-    const thinkings = [];
-    const toolCalls = [];
-    const blocks = [];
-    let textRun = null;
-    const flushTextRun = () => {
-      if (textRun?.trim()) blocks.push({ t: 'text', text: textRun });
-      textRun = null;
-    };
-    for (const block of Array.isArray(message.content) ? message.content : []) {
-      if (block.type === 'thinking') {
-        flushTextRun();
-        thinking.push(block.thinking);
-        thinkings.push(block.thinking ?? '');
-        blocks.push({ t: 'think', i: thinkings.length - 1 });
-      } else if (block.type === 'toolCall') {
-        flushTextRun();
-        const view = compatToolCallView(block);
-        toolCalls.push({
-          id: view.id,
-          name: view.name,
-          args: view.argsString,
-          result: undefined,
-          isError: undefined,
-        });
-        blocks.push({ t: 'tool', i: toolCalls.length - 1 });
-      } else if (block.type === 'text') {
-        textRun = textRun === null ? (block.text ?? '') : `${textRun}\n${block.text ?? ''}`;
-      }
-    }
-    flushTextRun();
-    d.thinking = thinking.length ? thinking.join('\n') : undefined;
-    d.thinkings = thinkings.length ? thinkings : undefined;
-    d.toolCalls = toolCalls.length ? toolCalls : undefined;
-    d.blocks = blocks.length ? blocks : undefined;
-  } else if (message.role === 'user') {
-    d.text = plainText(message.content);
-    const imgs = extractImages(message.content);
-    if (imgs.length) d.images = imgs;
-  } else if (message.role === 'toolResult') {
-    d.text = textOf(message.content);
-    d.toolCallId = message.toolCallId ?? null;
-    d.toolName = compatToolName(message.toolName) ?? null;
-    d.isError = !!message.isError;
-  } else if (message.role === 'bashExecution') {
-    d.role = 'bash';
-    d.text = message.output ?? '';
-    d.command = message.command ?? '';
-    d.exitCode = message.exitCode;
-  } else if (message.role === 'compactionSummary' || message.role === 'branchSummary') {
-    d.role = 'summary';
-    d.text = message.summary ?? '';
-  } else if (message.role === 'custom') {
-    d.role = 'custom';
-    d.text = textOf(message.content);
-    d.customType = message.customType ?? null;
-  }
-  displayMessageMemo.set(message, d);
-  return d;
-}
-
 function leafChain(entries) {
   if (entries.length === 0) return [];
   const byId = new Map();
@@ -502,7 +422,7 @@ function deriveSession(entries, st) {
       const t = textOf(msg.content);
       if (t) lastText = t;
     }
-    const dm = toDisplayMessage(msg);
+    const dm = memoizedToDisplayMessage(msg);
     if (!dm) continue;
     dm.id = entry.id;
     if (msg.role === 'assistant') dm.thinkingLevel = thinkingLevel;

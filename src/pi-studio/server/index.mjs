@@ -1453,7 +1453,7 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const p = url.pathname;
   try {
-    if (draining && req.method === 'POST' && p !== '/api/events/heartbeat') {
+    if (draining && req.method !== 'GET' && p !== '/api/events/heartbeat') {
       return sendJson(res, 503, { ok: false, error: 'backend is draining for restart' });
     }
     if (p === '/api/events' && req.method === 'GET') {

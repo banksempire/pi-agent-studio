@@ -253,6 +253,23 @@ async function main() {
         await delay(50);
       }
     }
+    const guard = drainObserved
+      ? {
+          post: await getJson(backendPort, '/api/events/visit', 'POST', {
+            clientId: 'none',
+            file: 'x',
+          }).catch(() => null),
+          patch: await getJson(backendPort, '/api/queue/none', 'PATCH', { text: 'x' }).catch(() => null),
+          health: await getJson(backendPort, '/api/health').catch(() => null),
+        }
+      : null;
+    report(
+      'while draining, every mutating method is refused with 503 and health still answers draining',
+      guard?.post?.error === 'backend is draining for restart' &&
+        guard?.patch?.error === 'backend is draining for restart' &&
+        guard?.health?.draining === true,
+      JSON.stringify(guard)?.slice(0, 200),
+    );
     const cliAlive = cli.exitCode === null;
     if (cliAlive) process.kill(cli.pid, 'SIGKILL');
     report(

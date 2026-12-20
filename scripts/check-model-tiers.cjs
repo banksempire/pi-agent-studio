@@ -11,6 +11,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  waitForFunction,
   xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
@@ -311,8 +312,7 @@ function deepEqual(a, b) {
     const catalogBtn = (label) => page.locator(`.model-catalog button:text-is("${label}")`).first();
     const dialogBtn = (label) => page.locator('.sf-dialog-foot button', { hasText: label }).first();
     const dialogGone = () =>
-      page
-        .waitForFunction(() => !document.querySelector('.sf-dialog'), null, { timeout: 10000 })
+      waitForFunction(page, () => !document.querySelector('.sf-dialog'), null, { timeout: 10000 })
         .then(() => true)
         .catch(() => false);
 

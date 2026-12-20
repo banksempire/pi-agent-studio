@@ -11,6 +11,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  waitForFunction,
   xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
@@ -421,7 +422,8 @@ function collectPageErrors(page, errors) {
     await pageB.waitForSelector(`${pinnedBody} .sf-pl-item:has-text("Pin-B")`, { timeout: 5000 });
     let liveA = false;
     try {
-      await page.waitForFunction(
+      await waitForFunction(
+        page,
         (sel) => document.querySelectorAll(`${sel} .sf-pl-item`).length === 2,
         pinnedBody,
         { timeout: 5000 },
@@ -435,7 +437,8 @@ function collectPageErrors(page, errors) {
     await page.waitForSelector(`${historyBody} .sf-pl-item:has-text("Pin-B")`, { timeout: 5000 });
     let liveB = false;
     try {
-      await pageB.waitForFunction(
+      await waitForFunction(
+        pageB,
         (sel) => document.querySelectorAll(`${sel} .sf-pl-item`).length === 1,
         pinnedBody,
         { timeout: 5000 },
@@ -498,7 +501,8 @@ function collectPageErrors(page, errors) {
     );
     let migratedLive = false;
     try {
-      await page.waitForFunction(
+      await waitForFunction(
+        page,
         (sel) =>
           [...document.querySelectorAll(`${sel} .sf-pl-item`)].some((n) => n.textContent.includes('Pin-B')),
         pinnedBody,
@@ -548,7 +552,7 @@ function collectPageErrors(page, errors) {
     await page.locator('.sf-dialog-foot button', { hasText: 'Cancel' }).click();
     let dialogClosed = false;
     try {
-      await page.waitForFunction(() => !document.querySelector('.sf-dialog'), null, { timeout: 5000 });
+      await waitForFunction(page, () => !document.querySelector('.sf-dialog'), null, { timeout: 5000 });
       dialogClosed = true;
     } catch {}
     const rowAfterCancel = await page.locator(`${historyBody} .sf-pl-item`, { hasText: 'Pin-A' }).count();
@@ -565,7 +569,8 @@ function collectPageErrors(page, errors) {
     await page.locator('.sf-dialog-foot button', { hasText: 'Delete' }).click();
     let rowGone = false;
     try {
-      await page.waitForFunction(
+      await waitForFunction(
+        page,
         (sel) =>
           ![...document.querySelectorAll(`${sel} .sf-pl-item`)].some((n) => n.textContent.includes('Pin-A')),
         historyBody,

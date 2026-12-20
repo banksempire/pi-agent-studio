@@ -10,6 +10,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  waitForFunction,
   xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
@@ -333,7 +334,7 @@ async function openCard(page, gid, idx) {
       toolCallId: 'call-live-1',
       text: '[task-1] queued\n[task-1] running\nthinking: shaping the patch',
     });
-    await page.waitForFunction(() => !!document.querySelector('[data-part-id="work-asst-live-1"]'), null, {
+    await waitForFunction(page, () => !!document.querySelector('[data-part-id="work-asst-live-1"]'), null, {
       timeout: 20000,
     });
     await delay(400);
@@ -380,7 +381,8 @@ async function openCard(page, gid, idx) {
       text: 'stub sub-agent result: build it',
       isError: false,
     });
-    await page.waitForFunction(
+    await waitForFunction(
+      page,
       () => {
         const part = document.querySelector('[data-part-id="work-asst-live-1"]');
         const card = part?.querySelectorAll('.chat-ab-sub')[1];
@@ -413,7 +415,7 @@ async function openCard(page, gid, idx) {
     );
 
     await page.locator('.sf-pl-item', { hasText: 'reload order probe' }).first().click({ force: true });
-    await page.waitForFunction(() => !!document.querySelector('[data-part-id="work-order2"]'), null, {
+    await waitForFunction(page, () => !!document.querySelector('[data-part-id="work-order2"]'), null, {
       timeout: 20000,
     });
     await delay(600);

@@ -54,6 +54,7 @@
     "check:stream-scroll": "node scripts/check-stream-scroll.cjs",
     "check:subagent-card": "node scripts/check-subagent-card.cjs",
     "check:subagents": "node scripts/check-subagents.cjs",
+    "check:suite-sweep": "node scripts/check-suite-sweep.cjs",
     "check:sync": "node scripts/check-session-sync.cjs",
     "check:tabresources": "node scripts/check-tab-resources.cjs",
     "check:toolusage": "node scripts/check-toolusage.cjs",

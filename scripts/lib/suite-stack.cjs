@@ -16,28 +16,50 @@ function livePids() {
   return out;
 }
 
-function pidEnvContains(pid, marker) {
+const STAMP_ENV_KEY = 'SF_SUITE_STACK_STAMP';
+
+function pidEnvStampMatches(pid, marker) {
   try {
     const env = fs.readFileSync(`/proc/${pid}/environ`, 'utf8');
-    return env.includes(marker);
+    return env.split('\0').includes(`${STAMP_ENV_KEY}=${marker}`);
   } catch {
     return false;
   }
 }
 
+function protectedPidSet() {
+  const spared = new Set([process.pid]);
+  const seen = new Set();
+  let pid = process.pid;
+  while (pid > 0 && !seen.has(pid)) {
+    seen.add(pid);
+    spared.add(pid);
+    let ppid = 0;
+    let session = 0;
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const fields = stat
+        .slice(stat.lastIndexOf(')') + 1)
+        .trim()
+        .split(/\s+/);
+      ppid = Number(fields[1]);
+      session = Number(fields[3]);
+    } catch {
+      break;
+    }
+    if (Number.isFinite(session) && session > 0) spared.add(session);
+    if (!Number.isFinite(ppid) || ppid <= 0) break;
+    pid = ppid;
+  }
+  return spared;
+}
+
 function sweepStaleStackProcesses(marker, { label = 'suite' } = {}) {
-  const me = process.pid;
+  const spared = protectedPidSet();
   let killed = 0;
   for (const pid of livePids()) {
-    if (pid === me) continue;
-    let cmdline = '';
-    try {
-      cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-    } catch {
-      continue;
-    }
-    if (!cmdline) continue;
-    if (!pidEnvContains(pid, marker) && !cmdline.includes(marker)) continue;
+    if (spared.has(pid)) continue;
+    if (!pidEnvStampMatches(pid, marker)) continue;
     try {
       process.kill(pid, 0);
       process.kill(pid, 9);
@@ -137,7 +159,7 @@ function spawnStackProc(spawn, stamp, cmd, args, opts = {}) {
   }
   return spawn(cmd, args, {
     ...opts,
-    env: { ...xdgIsolationEnv(suiteStudioRoot(stamp)), ...opts.env, SF_SUITE_STACK_STAMP: stamp },
+    env: { ...xdgIsolationEnv(suiteStudioRoot(stamp)), ...opts.env, [STAMP_ENV_KEY]: stamp },
   });
 }
 
@@ -177,6 +199,10 @@ function installStackCleanup({ procs, stamp, browserRef, label = 'suite' }) {
   return cleanup;
 }
 
+function waitForFunction(page, fn, arg, opts = {}) {
+  return page.waitForFunction(fn, arg, { ...opts, polling: 100 });
+}
+
 module.exports = {
   assertMemoryHeadroom,
   cgroupMemory,
@@ -184,6 +210,7 @@ module.exports = {
   spawnStackProc,
   suiteStudioRoot,
   sweepStaleStackProcesses,
+  waitForFunction,
   writeSuiteSettings,
   xdgIsolationEnv,
 };

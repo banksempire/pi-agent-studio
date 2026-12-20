@@ -360,7 +360,7 @@ function patchStatus(port, p, body) {
     const t1 = await page.evaluate(() => {
       const el = document.querySelector('.chat-send-btn');
       return {
-        label: (el?.innerText || '').trim(),
+        label: (el?.textContent || '').trim(),
         disabled: !!el?.disabled,
       };
     });
@@ -378,7 +378,7 @@ function patchStatus(port, p, body) {
     await delay(300);
     const t2 = await page.evaluate(() => {
       const el = document.querySelector('.chat-send-btn');
-      return { label: (el?.innerText || '').trim(), disabled: !!el?.disabled };
+      return { label: (el?.textContent || '').trim(), disabled: !!el?.disabled };
     });
     report('idle + text → Send enabled', t2.label === 'Send' && !t2.disabled, JSON.stringify(t2));
     const idleRects = await actionRects();
@@ -393,7 +393,7 @@ function patchStatus(port, p, body) {
     await delay(300);
     const stopInfo = await page.evaluate(() => {
       const el = document.querySelector('.chat-send-btn');
-      return { label: (el?.innerText || '').trim(), disabled: !!el?.disabled };
+      return { label: (el?.textContent || '').trim(), disabled: !!el?.disabled };
     });
     report(
       'running + empty input → button is enabled Stop',
@@ -408,7 +408,7 @@ function patchStatus(port, p, body) {
       const el = document.querySelector('.chat-send-btn');
       return {
         cls: el?.getAttribute('class') || '',
-        label: (el?.innerText || '').trim(),
+        label: (el?.textContent || '').trim(),
         disabled: !!el?.disabled,
         icons: el ? el.querySelectorAll('svg').length : -1,
       };
@@ -481,7 +481,7 @@ function patchStatus(port, p, body) {
     await delay(300);
     report(
       'cancel button removes that message from the queue',
-      (await boxes.count()) === 1 && (await boxes.first().innerText()).includes('first queued message'),
+      (await boxes.count()) === 1 && (await boxes.first().textContent())?.includes('first queued message'),
     );
 
     await boxes.first().locator('[title="Edit this queued message"]').click();
@@ -501,7 +501,7 @@ function patchStatus(port, p, body) {
       'saving the popup updates the box text',
       (await editPopup.count()) === 0 &&
         (await boxes.count()) === 1 &&
-        (await boxes.first().innerText()).includes('(edited)'),
+        (await boxes.first().textContent())?.includes('(edited)'),
     );
 
     await input.fill('third message');
@@ -532,7 +532,7 @@ function patchStatus(port, p, body) {
     await delay(1500);
     report(
       'after the flush only the second queued message remains',
-      (await boxes.count()) === 1 && (await boxes.first().innerText()).includes('third message'),
+      (await boxes.count()) === 1 && (await boxes.first().textContent())?.includes('third message'),
     );
     const sentBubble = await page
       .locator('.chat-user-bubble', { hasText: 'first queued message (edited)' })
@@ -569,7 +569,7 @@ function patchStatus(port, p, body) {
       const el = document.querySelector('.chat-send-btn');
       return {
         cls: el?.getAttribute('class') || '',
-        label: (el?.innerText || '').trim(),
+        label: (el?.textContent || '').trim(),
         disabled: !!el?.disabled,
       };
     });
@@ -636,7 +636,7 @@ function patchStatus(port, p, body) {
       await delay(250);
     }
     const retryInfo = retryShown
-      ? await retryBtn.evaluate((el) => ({ label: (el.innerText || '').trim(), disabled: !!el.disabled }))
+      ? await retryBtn.evaluate((el) => ({ label: (el.textContent || '').trim(), disabled: !!el.disabled }))
       : null;
     report(
       'an errored finish turns the Send button into an enabled Retry',
@@ -674,7 +674,7 @@ function patchStatus(port, p, body) {
     report(
       'typing while paused brings Send back (text wins over Retry)',
       (await retryBtn.count()) === 0 &&
-        ((await page.locator('.chat-send-btn').innerText()) || '').trim() === 'Send',
+        ((await page.locator('.chat-send-btn').textContent()) || '').trim() === 'Send',
     );
     await input.fill('');
     await delay(300);
@@ -716,7 +716,7 @@ function patchStatus(port, p, body) {
     report(
       'after recovery the composer is back to a disabled Send',
       (await retryBtn.count()) === 0 &&
-        ((await page.locator('.chat-send-btn').innerText()) || '').trim() === 'Send',
+        ((await page.locator('.chat-send-btn').textContent()) || '').trim() === 'Send',
     );
 
     await runUntilStop();
@@ -773,7 +773,7 @@ function patchStatus(port, p, body) {
     report(
       'Esc closes the edit popup without changing the message',
       (await page.locator('.chat-queue-edit').count()) === 0 &&
-        (await firstBox.innerText()).includes('layout short'),
+        (await firstBox.textContent())?.includes('layout short'),
     );
     await firstBox.locator('[title="Edit this queued message"]').click();
     await delay(300);
@@ -783,7 +783,7 @@ function patchStatus(port, p, body) {
     report(
       'Cancel in the edit popup keeps the original text',
       (await page.locator('.chat-queue-edit').count()) === 0 &&
-        (await firstBox.innerText()).includes('layout short'),
+        (await firstBox.textContent())?.includes('layout short'),
     );
     await firstBox.locator('[title="Edit this queued message"]').click();
     await delay(300);
@@ -1015,7 +1015,7 @@ function patchStatus(port, p, body) {
     await delay(300);
     report(
       'editing a queued image message updates its text and keeps the images',
-      (await boxes.first().innerText()).includes('two images (edited)') &&
+      (await boxes.first().textContent())?.includes('two images (edited)') &&
         (await page.evaluate(() => !!document.querySelector('.chat-queue-box .chat-queue-img-ind'))),
     );
     await idleUntilSend();
@@ -1411,7 +1411,7 @@ function patchStatus(port, p, body) {
     await delay(500);
     report(
       'Enter while running queues the text instead of sending',
-      (await boxes.count()) === 1 && (await boxes.first().innerText()).includes('via enter'),
+      (await boxes.count()) === 1 && (await boxes.first().textContent())?.includes('via enter'),
     );
     report(
       'queued-by-enter text never reaches the backend (no interrupting send)',

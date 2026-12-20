@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
-const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
+const { waitForFunction, xdgIsolationEnv } = require('./lib/suite-stack.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const TMP_BASE = process.env.XWIN_CHECK_TMP || '';
@@ -974,15 +974,13 @@ function makeReporter() {
         return { ok: ok1 && ok2 && ok3 && ok4, why: why.join(' | ') };
       } finally {
         await aux.close();
-        await page
-          .waitForFunction(
-            () =>
-              ![...document.querySelectorAll('.sf-tab-label')].some((t) =>
-                t.textContent?.includes('XWin-B:'),
-              ),
-            { timeout: 30000 },
-          )
-          .catch(() => {});
+        await waitForFunction(
+          page,
+          () =>
+            ![...document.querySelectorAll('.sf-tab-label')].some((t) => t.textContent?.includes('XWin-B:')),
+          null,
+          { timeout: 30000 },
+        ).catch(() => {});
         await delay(500);
         await openSession('XWin-B:');
       }

@@ -12,6 +12,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  waitForFunction,
   xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
@@ -295,7 +296,8 @@ const loadMoreRow = (page) => page.locator(`${historyBody} ${LOAD_MORE_SEL}`);
     });
     await page.goto(webBase, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector(`${historyBody} .sf-pl-item`, { timeout: 60000 });
-    await page.waitForFunction(
+    await waitForFunction(
+      page,
       ([sel]) => document.querySelectorAll(`${sel} .sf-pl-item`).length >= 50,
       [historyBody],
       { timeout: 30000 },
@@ -328,7 +330,9 @@ const loadMoreRow = (page) => page.locator(`${historyBody} ${LOAD_MORE_SEL}`);
     );
 
     await loadMoreRow(page).first().click();
-    await page.waitForFunction(([sel]) => !document.querySelector(sel), [LOAD_MORE_SEL], { timeout: 15000 });
+    await waitForFunction(page, ([sel]) => !document.querySelector(sel), [LOAD_MORE_SEL], {
+      timeout: 15000,
+    });
     const afterRows = await sessionRows(page).count();
     const afterPinned = await page.locator(`${pinnedBody} .sf-pl-item`).count();
     report(
@@ -338,7 +342,8 @@ const loadMoreRow = (page) => page.locator(`${historyBody} ${LOAD_MORE_SEL}`);
     );
 
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(
+    await waitForFunction(
+      page,
       ([sel]) => document.querySelectorAll(`${sel} .sf-pl-item`).length >= 50,
       [historyBody],
       { timeout: 30000 },

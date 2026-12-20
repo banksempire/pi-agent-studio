@@ -107,13 +107,6 @@ function writeSessions() {
   sessionFile('Pin-B', 2, 120_000);
 }
 
-function killProc(child) {
-  if (!child || child.exitCode !== null) return;
-  try {
-    child.kill('SIGTERM');
-  } catch {}
-}
-
 async function waitHttp(url, label, tries = 40) {
   for (let i = 0; i < tries; i++) {
     await delay(500);
@@ -208,7 +201,12 @@ function collectPageErrors(page, errors) {
   sweepStaleStackProcesses(STACK_STAMP);
   const procs = [];
   const browserRef = { current: null };
-  installStackCleanup({ procs, stamp: STACK_STAMP, browserRef, label: 'check-pinned' });
+  const { cleanupAndWait } = installStackCleanup({
+    procs,
+    stamp: STACK_STAMP,
+    browserRef,
+    label: 'check-pinned',
+  });
 
   let browser;
   try {
@@ -448,7 +446,11 @@ function collectPageErrors(page, errors) {
     report('P12 unpinning on one device disappears live on the other (SSE, no reload)', liveB);
 
     await delay(500);
-    killProc(backend);
+    if (backend && backend.exitCode === null && backend.signalCode === null) {
+      try {
+        backend.kill('SIGTERM');
+      } catch {}
+    }
     if (!(await waitDown(`${backendUrl}/api/health`))) throw new Error('old backend did not stop');
     backend = spawnBackend();
     procs.push(backend);
@@ -595,7 +597,7 @@ function collectPageErrors(page, errors) {
     process.exitCode = 1;
   } finally {
     if (browser) await browser.close().catch(() => {});
-    for (const p of procs) killProc(p);
+    await cleanupAndWait();
     fs.rmSync(RUN_ROOT, { recursive: true, force: true });
   }
   process.exit(isFailed() || process.exitCode === 1 ? 1 : 0);

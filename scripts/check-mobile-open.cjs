@@ -108,13 +108,6 @@ function writeSessions() {
   sessionFile('Mob-B', 2, 120_000);
 }
 
-function killProc(child) {
-  if (!child || child.exitCode !== null) return;
-  try {
-    process.kill(-child.pid, 'SIGTERM');
-  } catch {}
-}
-
 async function waitHttp(url, label, tries = 40) {
   for (let i = 0; i < tries; i++) {
     await delay(500);
@@ -158,7 +151,12 @@ const composerIsFocused = (page) =>
   sweepStaleStackProcesses(STACK_STAMP);
   const procs = [];
   const browserRef = { current: null };
-  installStackCleanup({ procs, stamp: STACK_STAMP, browserRef, label: 'check-mobile-open' });
+  const { cleanupAndWait } = installStackCleanup({
+    procs,
+    stamp: STACK_STAMP,
+    browserRef,
+    label: 'check-mobile-open',
+  });
 
   let browser;
   try {
@@ -379,7 +377,7 @@ const composerIsFocused = (page) =>
     process.exitCode = 1;
   } finally {
     if (browser) await browser.close().catch(() => {});
-    for (const p of procs) killProc(p);
+    await cleanupAndWait();
     fs.rmSync(RUN_ROOT, { recursive: true, force: true });
   }
   process.exit(isFailed() || process.exitCode === 1 ? 1 : 0);

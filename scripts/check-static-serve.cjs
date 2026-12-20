@@ -62,11 +62,12 @@ function makeReporter() {
   return { report, isFailed: () => failed };
 }
 
-function killProc(child) {
-  if (!child || child.exitCode !== null) return;
-  try {
-    child.kill('SIGTERM');
-  } catch {}
+function stopProc(child) {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    try {
+      child.kill('SIGTERM');
+    } catch {}
+  }
 }
 
 async function waitHttp(url, label, tries = 40) {
@@ -242,6 +243,7 @@ function cliEnv(root, extra = {}) {
     PI_STUDIO_APP_DIR: path.dirname(PRODUCT_ROOT),
     PI_SDK_DIR: STUB_SDK,
     STUB_STATE_DIR: path.join(RUN_ROOT, `stub-state-${path.basename(root)}`),
+    SF_SUITE_STACK_STAMP: STACK_STAMP,
     ...extra,
   };
 }
@@ -413,7 +415,12 @@ async function distModeTests({ report, procs }) {
   sweepStaleStackProcesses(STACK_STAMP);
   const procs = [];
   const browserRef = { current: null };
-  installStackCleanup({ procs, stamp: STACK_STAMP, browserRef, label: 'check-staticserve' });
+  const { cleanupAndWait } = installStackCleanup({
+    procs,
+    stamp: STACK_STAMP,
+    browserRef,
+    label: 'check-staticserve',
+  });
   const distExisted = fs.existsSync(DIST_INDEX);
   let distRemoved = false;
   try {
@@ -517,7 +524,7 @@ async function distModeTests({ report, procs }) {
       `status=${unknownApi.status} type=${unknownApi.headers['content-type']}`,
     );
 
-    killProc(backend);
+    stopProc(backend);
     await delay(500);
 
     const offPort = await freePort();
@@ -537,7 +544,7 @@ async function distModeTests({ report, procs }) {
       isJsonError(offAsset, 404),
       `status=${offAsset.status} type=${offAsset.headers['content-type']}`,
     );
-    killProc(serveOff);
+    stopProc(serveOff);
     await delay(500);
 
     await distModeTests({ report, procs });
@@ -565,18 +572,12 @@ async function distModeTests({ report, procs }) {
       isJsonError(noDistAsset, 404),
       `status=${noDistAsset.status} type=${noDistAsset.headers['content-type']}`,
     );
-    killProc(noDist);
+    stopProc(noDist);
   } catch (e) {
     console.error('check-staticserve crashed:', e);
     process.exitCode = 1;
   } finally {
-    for (const p of procs) killProc(p);
-    await delay(1500);
-    for (const p of procs) {
-      try {
-        if (p.exitCode === null) p.kill('SIGKILL');
-      } catch {}
-    }
+    await cleanupAndWait();
     if (distRemoved) {
       if (fs.existsSync(DIST_BACKUP)) {
         fs.rmSync(DIST_DIR, { recursive: true, force: true });

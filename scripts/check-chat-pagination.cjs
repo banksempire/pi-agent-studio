@@ -94,13 +94,6 @@ function writeSessions() {
   return files;
 }
 
-function killProc(child) {
-  if (!child || child.exitCode !== null) return;
-  try {
-    process.kill(-child.pid, 'SIGTERM');
-  } catch {}
-}
-
 async function waitHttp(url, label, tries = 40) {
   for (let i = 0; i < tries; i++) {
     await delay(500);
@@ -149,7 +142,12 @@ const loadMoreRow = (page) => page.locator(`${historyBody} ${LOAD_MORE_SEL}`);
   sweepStaleStackProcesses(STACK_STAMP);
   const procs = [];
   const browserRef = { current: null };
-  installStackCleanup({ procs, stamp: STACK_STAMP, browserRef, label: 'check-pagination' });
+  const { cleanupAndWait } = installStackCleanup({
+    procs,
+    stamp: STACK_STAMP,
+    browserRef,
+    label: 'check-pagination',
+  });
 
   let browser;
   try {
@@ -380,9 +378,7 @@ const loadMoreRow = (page) => page.locator(`${historyBody} ${LOAD_MORE_SEL}`);
     report('suite completed', false, String(e?.message ? e.message : e));
   } finally {
     if (browser) await browser.close().catch(() => {});
-    for (const child of procs) killProc(child);
-    await delay(500);
-    for (const child of procs) killProc(child);
+    await cleanupAndWait();
   }
   process.exit(isFailed() ? 1 : 0);
 })();

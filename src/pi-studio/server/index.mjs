@@ -1411,7 +1411,7 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const p = url.pathname;
   try {
-    if (draining && req.method === 'POST' && p !== '/api/events/heartbeat') {
+    if (draining && req.method !== 'GET' && p !== '/api/events/heartbeat') {
       return sendJson(res, 503, { ok: false, error: 'backend is draining for restart' });
     }
     if (p === '/api/events' && req.method === 'GET') {
@@ -2590,7 +2590,6 @@ async function shutdownGracefully(sig) {
   draining = true;
   const t0 = Date.now();
   console.log(`[backend] received ${sig} — draining (grace ${DRAIN_MS}ms)`);
-  server.close(() => {});
   try {
     if (registry) {
       const r = await registry.drain({ timeoutMs: DRAIN_MS });
@@ -2606,6 +2605,8 @@ async function shutdownGracefully(sig) {
     console.error('[backend] drain error:', e?.message ?? e);
   }
   console.log(`[backend] drain complete in ${Date.now() - t0}ms — exiting`);
+  server.close();
+  server.closeAllConnections();
   process.exit(0);
 }
 

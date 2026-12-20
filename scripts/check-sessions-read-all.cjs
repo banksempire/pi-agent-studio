@@ -158,10 +158,18 @@ function appendTurn(file, name) {
 const sessionsBody = '[data-sub-body="sessions"]';
 const readAllButton = '.sf-subsection-util[title="Mark all unread sessions as read"]';
 
+function isInducedReadAllResourceLine(m) {
+  if (!m.text().startsWith('Failed to load resource: the server responded with a status of 500'))
+    return false;
+  return (m.location()?.url ?? '').includes('/api/events/read');
+}
+
 function collectPageErrors(page, errors) {
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+    if (m.type() !== 'error') return;
+    if (isInducedReadAllResourceLine(m)) return;
+    errors.push(`console: ${m.text()}`);
   });
 }
 
@@ -275,11 +283,29 @@ function collectPageErrors(page, errors) {
         readPosts.push(req.postData() ?? '');
       }
     });
+    await page.evaluate((sel) => {
+      const body = document.querySelector(sel);
+      window.__readAllMin = body ? body.querySelectorAll('.sf-pl-item').length : 0;
+      const obs = new MutationObserver(() => {
+        const n = document.querySelectorAll(`${sel} .sf-pl-item`).length;
+        if (n < window.__readAllMin) window.__readAllMin = n;
+      });
+      window.__readAllObs = obs;
+      if (body) obs.observe(body, { childList: true, subtree: true, characterData: true });
+    }, sessionsBody);
     await button.click();
     await page.waitForFunction(
-      (sel) => document.querySelectorAll(`${sel} .sf-pl-item`).length === 0,
+      (sel) =>
+        ![...document.querySelectorAll(`${sel} .sf-pl-item`)].some((el) =>
+          el.textContent?.includes('ReadAll-B'),
+        ) &&
+        [...document.querySelectorAll(`${sel} .sf-pl-item`)].some(
+          (el) =>
+            el.textContent?.includes('ReadAll-A') &&
+            el.querySelector('.sf-pl-badge')?.textContent?.trim() === 'open',
+        ),
       sessionsBody,
-      { timeout: 5000 },
+      { timeout: 5000, polling: 100 },
     );
 
     const bulk = readPosts.find((body) => {
@@ -295,12 +321,60 @@ function collectPageErrors(page, errors) {
         return false;
       }
     });
-    const itemsLeft = await page.locator(`${sessionsBody} .sf-pl-item`).count();
+    const aBadge = await badgeOf(page, 'ReadAll-A');
+    const bLeft = await page.locator(`${sessionsBody} .sf-pl-item`, { hasText: 'ReadAll-B' }).count();
+    const minSeen = await page.evaluate(() => {
+      window.__readAllObs?.disconnect();
+      return window.__readAllMin;
+    });
     report(
-      'R3 one click marks every unread session read via a single bulk read request; read sessions leave the panel',
-      bulk !== undefined && itemsLeft === 0,
-      `bulk=${bulk !== undefined} items=${itemsLeft} posts=${readPosts.length}`,
+      'R3 one click marks every unread session read via a single bulk read request; the unviewed session leaves the panel and the session open in the chat tab shows open',
+      bulk !== undefined && bLeft === 0 && aBadge?.trim() === 'open',
+      `bulk=${bulk !== undefined} bLeft=${bLeft} aBadge=${aBadge?.trim()} posts=${readPosts.length}`,
     );
+    report(
+      'R4 the open session never leaves the panel during read-all (no optimistic-clear flicker)',
+      minSeen >= 1,
+      `minItems=${minSeen}`,
+    );
+
+    let readAllHits = 0;
+    let readAllPost = '';
+    await page.route('**/api/events/read', (route) => {
+      readAllHits += 1;
+      readAllPost = route.request().postData() ?? '';
+      route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'read-all probe failure' }),
+      });
+    });
+    await button.click();
+    let bannerText = '';
+    try {
+      const banner = page.locator('.chat-banner--error', { hasText: 'read-all probe failure' });
+      await banner.waitFor({ timeout: 5000 });
+      bannerText = (await banner.textContent()) ?? '';
+    } catch {}
+    const secondPostTargetsOpen = (() => {
+      try {
+        const j = JSON.parse(readAllPost);
+        return (
+          Array.isArray(j.files) &&
+          j.files.length === 1 &&
+          j.files[0] === sessionFiles[0] &&
+          j.file === undefined
+        );
+      } catch {
+        return false;
+      }
+    })();
+    report(
+      'R5 a failed bulk read surfaces the server error in the active chat window error banner',
+      readAllHits === 1 && secondPostTargetsOpen && bannerText.includes('read-all probe failure'),
+      `hits=${readAllHits} postOpen=${secondPostTargetsOpen} banner="${bannerText.trim()}"`,
+    );
+    await page.unroute('**/api/events/read');
 
     await delay(400);
     report('no console/page errors', errors.length === 0, errors.join('; '));

@@ -253,10 +253,17 @@ async function main() {
       backendRec?.port === backendPort && webRec?.port === webPort,
       `backend=${backendRec?.port} web=${webRec?.port}`,
     );
+    const bootAudited = await waitFor(
+      () =>
+        daemonAudit('daemon-boot').length >= 1 && daemonAudit('daemon-up').some((e) => e.reason === 'boot'),
+      10000,
+    );
     report(
       'daemon boot is audited (daemon-boot + daemon-up boot)',
-      daemonAudit('daemon-boot').length >= 1 && daemonAudit('daemon-up').some((e) => e.reason === 'boot'),
-      '',
+      !!bootAudited,
+      bootAudited
+        ? ''
+        : `boot=${daemonAudit('daemon-boot').length} upBoot=${daemonAudit('daemon-up').filter((e) => e.reason === 'boot').length}`,
     );
     report(
       'npm ci bootstrap is skipped when node_modules is present',

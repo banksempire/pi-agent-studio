@@ -1608,25 +1608,24 @@ export function noteVisit(sessionId: string) {
   }).catch(() => {});
 }
 
-export function markAllRead() {
+export async function markAllRead() {
   const files: string[] = [];
-  const cleared: string[] = [];
   for (const s of state.sessions) {
     const st = state.sessionStates[s.file];
     if (!st || (st.state !== 'unread' && st.state !== 'open')) continue;
-    if (st.state === 'unread') {
-      delete state.sessionStates[s.file];
-      cleared.push(s.file);
-    }
     files.push(s.file);
   }
-  if (cleared.length > 0) state.sessionStates = { ...state.sessionStates };
   if (!esClientId || files.length === 0) return;
-  fetch('/api/events/read', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ clientId: esClientId, files }),
-  }).catch(() => {});
+  try {
+    const j = await api<{ ok: boolean; error?: string }>('/api/events/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: esClientId, files }),
+    });
+    if (!j.ok) state.lastError = j.error || 'Could not mark sessions read';
+  } catch (e) {
+    if (!(e instanceof TypeError)) state.lastError = String((e as Error)?.message ?? e);
+  }
 }
 
 function syncViewSubscriptions() {

@@ -7,7 +7,16 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const { chromium } = createRequire(path.join(__dirname, '..', 'package.json'))('playwright');
 const { writeStubClient } = require('./lib/stub-backend.cjs');
-const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
+const {
+  assertMemoryHeadroom,
+  installStackCleanup,
+  spawnStackProc,
+  sweepStaleStackProcesses,
+  xdgIsolationEnv,
+} = require('./lib/suite-stack.cjs');
+
+const SUITE_STAMP = 'check-send-stop:stack';
+const STACK_EXIT_BOUND_MS = 8000;
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const RUN_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'send-stop-'));
@@ -37,11 +46,29 @@ function makeReporter() {
   return { report, isFailed: () => failed };
 }
 
-function killProc(child) {
-  if (!child || child.exitCode !== null) return;
-  try {
-    process.kill(-child.pid, 'SIGTERM');
-  } catch {}
+function waitProcsExited(procs, ms) {
+  return Promise.all(
+    procs
+      .filter((p) => p?.pid)
+      .map(
+        (p) =>
+          new Promise((resolve) => {
+            if (p.exitCode !== null || p.signalCode !== null) {
+              resolve({ pid: p.pid, exited: true });
+              return;
+            }
+            let limit = null;
+            const onExit = () => finish(true);
+            const finish = (exited) => {
+              if (limit) clearTimeout(limit);
+              p.removeListener('exit', onExit);
+              resolve({ pid: p.pid, exited });
+            };
+            limit = setTimeout(() => finish(false), ms);
+            p.once('exit', onExit);
+          }),
+      ),
+  );
 }
 
 function waitHttp(url, label, tries = 40) {
@@ -110,8 +137,12 @@ function writeSessionFile(name) {
 (async () => {
   const { report, isFailed } = makeReporter();
   const procs = [];
+  const browserRef = { current: null };
+  const cleanup = installStackCleanup({ procs, stamp: SUITE_STAMP, browserRef, label: 'send-stop' });
   let browser;
   try {
+    assertMemoryHeadroom({ label: 'send-stop' });
+    sweepStaleStackProcesses(SUITE_STAMP, { label: 'send-stop' });
     const backendPort = await freePort();
     const vitePort = await freePort();
     console.log(`stack: backend :${backendPort} vite :${vitePort}`);
@@ -120,7 +151,9 @@ function writeSessionFile(name) {
     fs.rmSync(ABORT_LOG, { force: true });
 
     procs.push(
-      spawn(
+      spawnStackProc(
+        spawn,
+        SUITE_STAMP,
         'node',
         [
           'src/pi-studio/server/index.mjs',
@@ -132,6 +165,7 @@ function writeSessionFile(name) {
           STATES_PATH,
         ],
         {
+          detached: true,
           cwd: PRODUCT_ROOT,
           env: {
             ...process.env,
@@ -151,7 +185,9 @@ function writeSessionFile(name) {
     );
     await waitHttp(`http://127.0.0.1:${backendPort}/api/health`, 'backend');
     procs.push(
-      spawn(
+      spawnStackProc(
+        spawn,
+        SUITE_STAMP,
         'node',
         [
           'node_modules/.bin/vite',
@@ -163,6 +199,7 @@ function writeSessionFile(name) {
           String(vitePort),
         ],
         {
+          detached: true,
           cwd: PRODUCT_ROOT,
           env: { ...process.env, PI_API_PROXY: `http://127.0.0.1:${backendPort}` },
           stdio: [
@@ -176,6 +213,7 @@ function writeSessionFile(name) {
     await waitHttp(`http://127.0.0.1:${vitePort}/`, 'vite');
 
     browser = await chromium.launch();
+    browserRef.current = browser;
     const errors = [];
 
     for (const vp of [
@@ -300,7 +338,15 @@ function writeSessionFile(name) {
     report('suite crashed', false, e.message);
   } finally {
     if (browser) await browser.close().catch(() => {});
-    for (const p of procs) killProc(p);
+    cleanup();
+    const exits = await waitProcsExited(procs, STACK_EXIT_BOUND_MS);
+    const swept = sweepStaleStackProcesses(SUITE_STAMP, { label: 'send-stop' });
+    const allExited = exits.every((e) => e.exited);
+    report(
+      "the suite's own stack is gone at exit (both processes exited, nothing stamped left to sweep)",
+      allExited && swept === 0,
+      `exited:[${exits.map((e) => `${e.pid}:${e.exited ? 'yes' : 'timeout'}`).join(', ')}] swept:${swept}`,
+    );
     fs.rmSync(RUN_ROOT, { recursive: true, force: true });
   }
   process.exit(isFailed() ? 1 : 0);

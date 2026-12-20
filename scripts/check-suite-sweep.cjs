@@ -70,7 +70,7 @@ const fs = require('node:fs');
 const { installStackCleanup } = require(${JSON.stringify(LIB_PATH)});
 const stub = cp.spawn(process.execPath, ['-e', ${JSON.stringify(STUB_PROC_SRC)}, process.argv[3]], {
   stdio: 'ignore',
-  env: { SF_SUITE_STACK_STAMP: process.argv[1] },
+  env: {},
 });
 const victim = cp.spawn(process.execPath, ['-e', ${JSON.stringify(VICTIM_SRC)}], {
   detached: true,

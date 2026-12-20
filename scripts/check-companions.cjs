@@ -1005,8 +1005,9 @@ async function main() {
 
   console.log('ask ls and ask show');
   const stubPro = stub.STUB_RUNTIME_MODELS.find((m) => `${m.provider}/${m.id}` === 'stub/stub-pro');
+  if (!stubPro) throw new Error('stub SDK: STUB_RUNTIME_MODELS has no stub/stub-pro model');
   const stubProWindow = stubPro.contextWindow;
-  const stubTurnTokens = 34000;
+  const stubTurnTokens = stub.stubTurnUsage().totalTokens;
   const stubTurnPct = ((stubTurnTokens / stubProWindow) * 100).toFixed(1);
   const lsRowFor = (text, name) => text.split('\n').find((l) => l.startsWith(`${name} | `));
   const lsText = textOf(await askTool.execute('l1', { command: 'ls' }));

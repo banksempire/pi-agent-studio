@@ -25,6 +25,8 @@ import {
   compatToolCallView,
   compatToolName,
   configureSessionPaths,
+  hashId,
+  textOf,
   usageTokensOf,
 } from '../../pi-nest/src/sdk-bridge.mjs';
 import { createSubagentManager, SUBAGENTS_DIRNAME } from '../../pi-nest/src/subagents.mjs';
@@ -116,28 +118,6 @@ function parseEntries(content) {
     } catch {}
   }
   return out;
-}
-
-function hashId(text) {
-  let h = 0;
-  for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0;
-  return (h >>> 0).toString(36);
-}
-
-function textOf(content) {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    const parts = [];
-    let images = 0;
-    for (const block of content) {
-      if (block.type === 'text') parts.push(block.text);
-      else if (block.type === 'image') images += 1;
-      else if (block.type === 'input_text') parts.push(block.text ?? '');
-    }
-    const base = parts.join('\n');
-    return images > 0 ? (base ? `${base}\n[📷 ${images} image]` : `[📷 ${images} image]`) : base;
-  }
-  return '';
 }
 
 function imagesOf(content) {

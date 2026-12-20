@@ -58,6 +58,17 @@ export const STUB_RUNTIME_MODELS = [
   },
 ];
 
+export function stubTurnUsage() {
+  return {
+    input: 32000,
+    output: 2000,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 34000,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+}
+
 export function getAgentDir() {
   return stateDir;
 }
@@ -372,14 +383,7 @@ function assistantMessage(content, stopReason = 'stop') {
     content,
     stopReason,
     timestamp: Date.now(),
-    usage: {
-      input: 32000,
-      output: 2000,
-      cacheRead: 0,
-      cacheWrite: 0,
-      totalTokens: 34000,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    },
+    usage: stubTurnUsage(),
   };
 }
 

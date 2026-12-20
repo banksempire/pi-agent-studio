@@ -72,10 +72,15 @@ const stub = cp.spawn(process.execPath, ['-e', ${JSON.stringify(STUB_PROC_SRC)},
   stdio: 'ignore',
   env: { SF_SUITE_STACK_STAMP: process.argv[1] },
 });
+const victim = cp.spawn(process.execPath, ['-e', ${JSON.stringify(VICTIM_SRC)}], {
+  detached: true,
+  stdio: 'ignore',
+  env: { SF_SUITE_STACK_STAMP: process.argv[1] },
+});
 const procs = [];
 procs.push(stub);
 installStackCleanup({ procs, stamp: process.argv[1], label: 's6' });
-fs.writeFileSync(process.argv[2], JSON.stringify({ suite: process.pid, stub: stub.pid }));
+fs.writeFileSync(process.argv[2], JSON.stringify({ suite: process.pid, stub: stub.pid, victim: victim.pid }));
 const waitStubReady = setInterval(() => {
   if (!fs.existsSync(process.argv[3])) return;
   clearInterval(waitStubReady);
@@ -374,8 +379,11 @@ async function scenarioSignalPathEscalates(marker, dir) {
   const suite = spawnTracked(['-e', SUITE_SRC, marker, resultFile, stubReadyFile]);
   const infoRaw = await waitFile(resultFile);
   const info = parseResult(infoRaw);
-  if (info && Number.isFinite(info.stub)) trackPid(info.stub);
-  if (!info || !Number.isFinite(info.suite) || !Number.isFinite(info.stub)) {
+  if (info) {
+    if (Number.isFinite(info.stub)) trackPid(info.stub);
+    if (Number.isFinite(info.victim)) trackPid(info.victim);
+  }
+  if (!info || !Number.isFinite(info.suite) || !Number.isFinite(info.stub) || !Number.isFinite(info.victim)) {
     return {
       ok: false,
       extra: `suite info missing — infoRaw=${JSON.stringify(infoRaw)} suiteErr=${JSON.stringify(suite.caps.err)}`,
@@ -388,8 +396,12 @@ async function scenarioSignalPathEscalates(marker, dir) {
   process.kill(info.suite, 'SIGTERM');
   const end = await suiteExit;
   const stubDead = !pidAlive(info.stub);
-  const ok = end?.code === 1 && end?.signal === null && stubDead;
-  return { ok, extra: `suiteExit=${fmtExit(end)} stubAliveAfterSuiteExit=${!stubDead}` };
+  const victimDead = !pidAlive(info.victim);
+  const ok = end?.code === 1 && end?.signal === null && stubDead && victimDead;
+  return {
+    ok,
+    extra: `suiteExit=${fmtExit(end)} stubAliveAfterSuiteExit=${!stubDead} untrackedVictimAliveAfterSuiteExit=${!victimDead}`,
+  };
 }
 
 function timeoutOutcome(ms) {
@@ -426,7 +438,7 @@ async function main() {
         () => scenarioDetachedVictimDies(markerFor(5)),
       ],
       [
-        'S6 — the SIGTERM teardown path escalates (SIGKILL + sweep) before exiting',
+        'S6 — the SIGTERM teardown path escalates before exiting: tracked procs SIGKILLed and untracked stamped procs swept',
         () => scenarioSignalPathEscalates(markerFor(6), dir),
       ],
     ];

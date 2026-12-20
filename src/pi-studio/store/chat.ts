@@ -1610,17 +1610,11 @@ export function noteVisit(sessionId: string) {
 
 export function markAllRead() {
   const files: string[] = [];
-  const cleared: string[] = [];
   for (const s of state.sessions) {
     const st = state.sessionStates[s.file];
     if (!st || (st.state !== 'unread' && st.state !== 'open')) continue;
-    if (st.state === 'unread') {
-      delete state.sessionStates[s.file];
-      cleared.push(s.file);
-    }
     files.push(s.file);
   }
-  if (cleared.length > 0) state.sessionStates = { ...state.sessionStates };
   if (!esClientId || files.length === 0) return;
   fetch('/api/events/read', {
     method: 'POST',

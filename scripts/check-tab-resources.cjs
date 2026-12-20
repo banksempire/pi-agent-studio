@@ -19,7 +19,7 @@ const SESSIONS_ROOT = path.join(RUN_ROOT, 'sessions');
 const STUB_STATE_DIR = path.join(RUN_ROOT, 'stub-state');
 const BACKEND_LOG = '/tmp/tab-resources-backend.log';
 const VITE_LOG = '/tmp/tab-resources-vite.log';
-const STAMP = `tab-resources-suite-${Date.now()}`;
+const STAMP = 'check-tab-resources:stack';
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 

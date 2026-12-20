@@ -21,7 +21,7 @@ const SESSIONS_ROOT = path.join(RUN_ROOT, 'sessions');
 const STUB_STATE_DIR = path.join(RUN_ROOT, 'stub-state');
 const BACKEND_LOG = '/tmp/new-chat-backend.log';
 const VITE_LOG = '/tmp/new-chat-vite.log';
-const STAMP = `new-chat-suite-${Date.now()}`;
+const STAMP = 'check-new-chat:stack';
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 

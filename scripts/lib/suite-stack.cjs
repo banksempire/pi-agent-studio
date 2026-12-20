@@ -25,11 +25,38 @@ function pidEnvContains(pid, marker) {
   }
 }
 
+function protectedPidSet() {
+  const spared = new Set([process.pid]);
+  const seen = new Set();
+  let pid = process.pid;
+  while (pid > 0 && !seen.has(pid)) {
+    seen.add(pid);
+    spared.add(pid);
+    let ppid = 0;
+    let session = 0;
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const fields = stat
+        .slice(stat.lastIndexOf(')') + 1)
+        .trim()
+        .split(/\s+/);
+      ppid = Number(fields[1]);
+      session = Number(fields[3]);
+    } catch {
+      break;
+    }
+    if (Number.isFinite(session) && session > 0) spared.add(session);
+    if (!Number.isFinite(ppid) || ppid <= 0) break;
+    pid = ppid;
+  }
+  return spared;
+}
+
 function sweepStaleStackProcesses(marker, { label = 'suite' } = {}) {
-  const me = process.pid;
+  const spared = protectedPidSet();
   let killed = 0;
   for (const pid of livePids()) {
-    if (pid === me) continue;
+    if (spared.has(pid)) continue;
     let cmdline = '';
     try {
       cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');

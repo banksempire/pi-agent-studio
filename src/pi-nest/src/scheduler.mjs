@@ -1,5 +1,5 @@
 import { countCronMatches, nextCronTime } from './cron.mjs';
-import { SlotGovernor } from './governor.mjs';
+import { normLimit, SlotGovernor } from './governor.mjs';
 import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 
 export const SCHEDULER_TICK_MS = 30_000;
@@ -20,11 +20,6 @@ function startOfNextLocalDay(ms) {
   d.setHours(0, 0, 0, 0);
   d.setDate(d.getDate() + 1);
   return d.getTime();
-}
-
-function normLimit(value, fallback) {
-  const n = Number(value);
-  return Number.isInteger(n) && n >= 1 ? n : fallback;
 }
 
 function jobModelKey(job) {

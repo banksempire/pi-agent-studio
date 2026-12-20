@@ -19,7 +19,7 @@ import { showPaged } from './paging.mjs';
 import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 import { loadRoles } from './roles.mjs';
 import { buildSandboxTool } from './sandbox-tool.mjs';
-import { sdk, supportedThinkingLevels, textOf, typebox } from './sdk-bridge.mjs';
+import { sdk, supportedThinkingLevels, textOf, typebox, usageTokensOf } from './sdk-bridge.mjs';
 import { buildSessionResourceLoader, childLoaderOptions, productSkillsDir } from './skills-injection.mjs';
 import { buildUrlReadTool } from './url-read-tool.mjs';
 import {
@@ -123,11 +123,6 @@ function askerLabel(asker) {
   if (!asker) return 'main';
   if (asker.kind === 'companion') return String(asker.name ?? '');
   return String(asker.id ?? '');
-}
-
-function usageTokensOf(usage) {
-  if (!usage) return 0;
-  return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
 }
 
 function contextWindowFor(parentSession, model) {

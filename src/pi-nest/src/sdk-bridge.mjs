@@ -249,6 +249,11 @@ export function messageId(message) {
   return `msg-${message.timestamp ?? Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+export function usageTokensOf(usage) {
+  if (!usage) return 0;
+  return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+}
+
 export function extractText(result) {
   if (!result) return '';
   const content = result.content;

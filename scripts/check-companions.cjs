@@ -1004,20 +1004,22 @@ async function main() {
   );
 
   console.log('ask ls and ask show');
+  const stubPro = stub.STUB_RUNTIME_MODELS.find((m) => `${m.provider}/${m.id}` === 'stub/stub-pro');
+  const stubProWindow = stubPro.contextWindow;
+  const stubTurnTokens = 34000;
+  const stubTurnPct = ((stubTurnTokens / stubProWindow) * 100).toFixed(1);
   const lsRowFor = (text, name) => text.split('\n').find((l) => l.startsWith(`${name} | `));
   const lsText = textOf(await askTool.execute('l1', { command: 'ls' }));
   const lsLines = lsText.split('\n');
   report('ask ls opens with the companions count line', /^companions \(\d+\)$/.test(lsLines[0]), lsLines[0]);
   report(
     'the sage row pins role, mode, tier, context percent, asks, last asker and state',
-    /^sage \| librarian \| read \| high \| 3\.2% \| 2 \| comp\.asker \| idle$/.test(
-      lsRowFor(lsText, 'sage') ?? '',
-    ),
+    lsRowFor(lsText, 'sage') === `sage | librarian | read | high | ${stubTurnPct}% | 2 | comp.asker | idle`,
     lsRowFor(lsText, 'sage') ?? 'missing',
   );
   report(
     'the asker row pins its own role record and the main asker',
-    /^asker \| asker \| read \| high \| 3\.2% \| 2 \| main \| idle$/.test(lsRowFor(lsText, 'asker') ?? ''),
+    lsRowFor(lsText, 'asker') === `asker | asker | read | high | ${stubTurnPct}% | 2 | main | idle`,
     lsRowFor(lsText, 'asker') ?? 'missing',
   );
   const lsNames = lsLines.slice(1).map((l) => l.split(' | ')[0]);
@@ -1073,7 +1075,7 @@ async function main() {
   );
   report(
     'without a context window snapshot the sage show renders the unknown-window context line',
-    noWindowShow.includes('context used: 34000 tokens (?% - context window unknown)'),
+    noWindowShow.includes(`context used: ${stubTurnTokens} tokens (?% - context window unknown)`),
     noWindowShow.find((l) => l.startsWith('context used:')) ?? 'missing',
   );
   const emptyManager = createSubagentManager({
@@ -1112,7 +1114,7 @@ async function main() {
     !Number.isFinite(Date.parse(lastAskRest.slice(0, -' from comp.asker'.length)))
   )
     showBad.push(`[9] ${showLines[9]}`);
-  expectAt(10, 'context used: 34000 tokens (3.2% of 1048576)');
+  expectAt(10, `context used: ${stubTurnTokens} tokens (${stubTurnPct}% of ${stubProWindow})`);
   expectAt(11, `transcript size: ${fs.statSync(compFileFor('sage')).size} bytes`);
   expectAt(12, 'state: idle');
   report(
@@ -1249,6 +1251,42 @@ async function main() {
     purgeErr ?? 'no throw',
   );
 
+  console.log('the stub call-tool signal pass in isolation');
+  const probeDir = path.join(SESSIONS_ROOT, '_subagents', 'stub-signal-probe');
+  const probeFile = path.join(probeDir, 'signal-probe.jsonl');
+  let recordedSignal = null;
+  const probeTool = {
+    name: 'signal-probe',
+    description: 'records the abort signal handed to it',
+    parameters: { type: 'object', properties: {} },
+    execute: async (_callId, _args, signal) => {
+      recordedSignal = signal;
+      return { content: [{ type: 'text', text: 'probed' }] };
+    },
+  };
+  const probeSession = (
+    await stub.createAgentSession({
+      sessionManager: new stub.SessionManager(TMP, probeDir, probeFile),
+      customTools: [probeTool],
+    })
+  ).session;
+  appendChildRule({ match: 'SIGNAL-PASS-PROBE', behavior: 'call-tool', tool: 'signal-probe', args: {} });
+  await probeSession.prompt('SIGNAL-PASS-PROBE please');
+  report(
+    "the stub call-tool pass hands the tool the session's AbortSignal as its third argument",
+    recordedSignal instanceof AbortSignal && recordedSignal === probeSession.abortController.signal,
+    JSON.stringify([
+      recordedSignal instanceof AbortSignal,
+      recordedSignal === probeSession.abortController.signal,
+    ]),
+  );
+  await probeSession.abort();
+  report(
+    'the passed signal is live: aborting the session flips it',
+    recordedSignal?.aborted === true,
+    String(recordedSignal?.aborted),
+  );
+
   console.log('busy and the abort cascade across the set');
   appendChildRule({
     match: 'SET-SELF',
@@ -1351,6 +1389,7 @@ async function main() {
     ]),
   );
   let heldTimer = null;
+  let heldErr = null;
   const heldOutcome = Promise.race([
     held.then(
       () => 'resolved',
@@ -1360,9 +1399,12 @@ async function main() {
       heldTimer = setTimeout(() => r('suite deadline: the caller-held ask never settled'), 15000);
     }),
   ]);
-  ac.abort();
-  const heldErr = await heldOutcome;
-  if (heldTimer) clearTimeout(heldTimer);
+  try {
+    ac.abort();
+    heldErr = await heldOutcome;
+  } finally {
+    clearTimeout(heldTimer);
+  }
   report(
     'an aborted caller fails its own ask with caller aborted',
     heldErr === 'ask failed for sink2: caller aborted',

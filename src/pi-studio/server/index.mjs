@@ -21,7 +21,12 @@ import {
 } from '../../pi-nest/src/models.mjs';
 import { AgentRegistry, WATCHDOG_INTERVAL_MS } from '../../pi-nest/src/registry.mjs';
 import { computeNextDue, Scheduler } from '../../pi-nest/src/scheduler.mjs';
-import { compatToolCallView, compatToolName, configureSessionPaths } from '../../pi-nest/src/sdk-bridge.mjs';
+import {
+  compatToolCallView,
+  compatToolName,
+  configureSessionPaths,
+  usageTokensOf,
+} from '../../pi-nest/src/sdk-bridge.mjs';
 import { createSubagentManager, SUBAGENTS_DIRNAME } from '../../pi-nest/src/subagents.mjs';
 import { normalizeJobInput, payloadFromInput, validateJob } from './job-input.mjs';
 import { createMessageQueue, normalizeAttachments } from './message-queue.mjs';
@@ -162,10 +167,6 @@ function plainTextOf(content) {
 
 const IMAGE_CHARS = 4800;
 const entryTokenMemo = new WeakMap();
-
-function usageTokensOf(usage) {
-  return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
-}
 
 function estimateEntryTokens(entry) {
   const cached = entryTokenMemo.get(entry);

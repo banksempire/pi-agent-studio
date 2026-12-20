@@ -2783,7 +2783,7 @@ const messagesInflight = new Set<string>();
 
 export async function fetchMessages(sessionId: string) {
   const s = findSession(sessionId);
-  if (!s || !s.file || messagesInflight.has(sessionId)) return;
+  if (!s?.file || messagesInflight.has(sessionId)) return;
   messagesInflight.add(sessionId);
   const params = new URLSearchParams({ file: s.file, limit: String(PAGE_SIZE) });
   try {

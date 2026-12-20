@@ -226,7 +226,7 @@ function writeSessionFile(name) {
           await delay(250);
         }
         const visible = (await stopBtn.count()) === 1;
-        const label = visible ? ((await stopBtn.innerText()) || '').trim() : '';
+        const label = visible ? ((await stopBtn.textContent()) || '').trim() : '';
         const enabled = visible ? !(await stopBtn.isDisabled()) : false;
         const sendGone = (await sendBtn.count()) === 0;
         return {
@@ -249,7 +249,7 @@ function writeSessionFile(name) {
         const stopGone = (await stopBtn.count()) === 0;
         const queueBtn = page.locator('.chat-send-btn--queue');
         const queueShown = (await queueBtn.count()) === 1;
-        const label = queueShown ? ((await queueBtn.innerText()) || '').trim() : '';
+        const label = queueShown ? ((await queueBtn.textContent()) || '').trim() : '';
         const enabled = queueShown ? !(await queueBtn.isDisabled()) : false;
         return {
           ok: stopGone && queueShown && /Queue/.test(label) && enabled,

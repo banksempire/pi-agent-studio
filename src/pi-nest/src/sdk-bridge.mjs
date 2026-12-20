@@ -122,7 +122,7 @@ export function extractImages(content) {
   return out;
 }
 
-function plainText(content) {
+export function plainText(content) {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
     return content

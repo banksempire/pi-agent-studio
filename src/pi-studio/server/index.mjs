@@ -25,7 +25,9 @@ import {
   compatToolCallView,
   compatToolName,
   configureSessionPaths,
+  extractImages,
   hashId,
+  plainText,
   textOf,
   usageTokensOf,
 } from '../../pi-nest/src/sdk-bridge.mjs';
@@ -118,31 +120,6 @@ function parseEntries(content) {
     } catch {}
   }
   return out;
-}
-
-function imagesOf(content) {
-  if (!Array.isArray(content)) return [];
-  const out = [];
-  for (const block of content) {
-    if (block?.type !== 'image') continue;
-    const data = block.data ?? block.source?.data;
-    const mimeType = block.mimeType ?? block.source?.mediaType;
-    if (typeof data === 'string' && data && typeof mimeType === 'string') out.push({ data, mimeType });
-  }
-  return out;
-}
-
-function plainTextOf(content) {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((block) =>
-        block.type === 'text' ? block.text : block.type === 'input_text' ? (block.text ?? '') : '',
-      )
-      .join('\n')
-      .trim();
-  }
-  return '';
 }
 
 const IMAGE_CHARS = 4800;
@@ -357,7 +334,7 @@ function toDisplayMessage(message) {
   if (cached) return cached;
   const d = { role: message.role, text: '', ts: message.timestamp ?? Date.now() };
   if (message.role === 'system') {
-    d.text = plainTextOf(message.content);
+    d.text = plainText(message.content);
     if (!d.text) return null;
     displayMessageMemo.set(message, d);
     return d;
@@ -404,8 +381,8 @@ function toDisplayMessage(message) {
     d.toolCalls = toolCalls.length ? toolCalls : undefined;
     d.blocks = blocks.length ? blocks : undefined;
   } else if (message.role === 'user') {
-    d.text = plainTextOf(message.content);
-    const imgs = imagesOf(message.content);
+    d.text = plainText(message.content);
+    const imgs = extractImages(message.content);
     if (imgs.length) d.images = imgs;
   } else if (message.role === 'toolResult') {
     d.text = textOf(message.content);
@@ -514,8 +491,8 @@ function deriveSession(entries, st) {
     const msg = entry.message;
     if (!msg) continue;
     if (msg.role === 'user') {
-      if (!firstMessage) firstMessage = plainTextOf(msg.content);
-      lastText = plainTextOf(msg.content);
+      if (!firstMessage) firstMessage = plainText(msg.content);
+      lastText = plainText(msg.content);
     }
     if (msg.role === 'assistant') {
       if (msg.model) {
@@ -965,8 +942,8 @@ async function lastUserTurn(file) {
   for (let i = chain.length - 1; i >= 0; i--) {
     const entry = chain[i];
     if (entry.type !== 'message' || entry.message?.role !== 'user') continue;
-    const message = plainTextOf(entry.message.content).trim();
-    const images = imagesOf(entry.message.content);
+    const message = plainText(entry.message.content).trim();
+    const images = extractImages(entry.message.content);
     if (message || images.length) return { message, images };
   }
   return null;

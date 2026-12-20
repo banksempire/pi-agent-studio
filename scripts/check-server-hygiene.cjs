@@ -78,7 +78,7 @@ const collectFunctions = (sourceFile) => {
         line: startLine(sourceFile, node),
         fn: node,
         exported: namedVar && isExported(decl.parent.parent),
-        topLevel,
+        topLevel: namedVar && ts.isSourceFile(decl.parent.parent.parent),
       });
     }
     ts.forEachChild(node, (child) => visit(child, false));
@@ -286,6 +286,36 @@ async function main() {
       JSON.stringify({ fns: fns.length, copies: copies.map((c) => `${c.name} ≡ ${c.exportName}`) }),
     );
   }
+
+  const h1ListSource = parse(
+    'h1-export-list.mjs',
+    'const g = (a) => { if (a) return 1; return a + 1; }\nexport { g };\n',
+  );
+  const h1ListExports = collectExportedFunctions(h1ListSource).map((e) => e.name);
+  const h1DirectSource = parse(
+    'h1-direct-export.mjs',
+    'export const g = (a) => { if (a) return 1; return a + 1; }\n',
+  );
+  const h1DirectExports = collectExportedFunctions(h1DirectSource).map((e) => e.name);
+  const h1ConstFns = collectFunctions(
+    parse('h1-const-copy.mjs', 'function h(a) { if (a) return 1; return a + 1; }\n'),
+  ).map((fn) => ({ ...fn, file: 'h1-const-copy.mjs' }));
+  const h1ConstCopies = detectCopies(h1ConstFns, collectExportedFunctions(h1ListSource));
+  report(
+    'H1: a top-level function-valued const re-exported through an export list is collected and a copy of it is flagged',
+    h1ListExports.length === 1 &&
+      h1ListExports[0] === 'g' &&
+      h1DirectExports.length === 1 &&
+      h1DirectExports[0] === 'g' &&
+      h1ConstCopies.length === 1 &&
+      h1ConstCopies[0].name === 'h' &&
+      h1ConstCopies[0].exportName === 'g',
+    JSON.stringify({
+      listExports: h1ListExports,
+      directExports: h1DirectExports,
+      copies: h1ConstCopies.map((c) => `${c.name} ≡ ${c.exportName}`),
+    }),
+  );
 
   const serverFns = [];
   const serverFiles = fs

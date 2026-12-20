@@ -138,10 +138,10 @@ function asstMsg(id, ts, segments, stop = 'stop') {
 (async () => {
   const { report, isFailed } = makeReporter();
   assertMemoryHeadroom({ label: 'check-workgroups' });
-  sweepStaleStackProcesses('check-workgroups:stack');
+  sweepStaleStackProcesses('check-workgroups:stack', { label: 'check-workgroups' });
   const procs = [];
   const browserRef = { current: null };
-  const { cleanup } = installStackCleanup({
+  const { cleanupAndWait } = installStackCleanup({
     procs,
     stamp: 'check-workgroups:stack',
     browserRef,
@@ -189,7 +189,7 @@ function asstMsg(id, ts, segments, stop = 'stop') {
     procs.push(
       spawnStackProc(
         spawn,
-        'check-workgroups:vite',
+        'check-workgroups:stack',
         'node',
         [
           'node_modules/.bin/vite',
@@ -380,7 +380,7 @@ function asstMsg(id, ts, segments, stop = 'stop') {
     report('suite completed', false, e.message);
   } finally {
     if (browser) await browser.close().catch(() => {});
-    cleanup();
+    await cleanupAndWait();
     fs.rmSync(RUN_ROOT, { recursive: true, force: true });
   }
   process.exit(isFailed() ? 1 : 0);

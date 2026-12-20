@@ -130,7 +130,7 @@ function asstMsg(id, ts, opts) {
   sweepStaleStackProcesses('check-flash:stack');
   const procs = [];
   const browserRef = { current: null };
-  const cleanup = installStackCleanup({
+  const { cleanup } = installStackCleanup({
     procs,
     stamp: 'check-flash:stack',
     browserRef,

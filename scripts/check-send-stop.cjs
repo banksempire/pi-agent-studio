@@ -138,7 +138,7 @@ function writeSessionFile(name) {
   const { report, isFailed } = makeReporter();
   const procs = [];
   const browserRef = { current: null };
-  const cleanup = installStackCleanup({ procs, stamp: SUITE_STAMP, browserRef, label: 'send-stop' });
+  const { cleanup } = installStackCleanup({ procs, stamp: SUITE_STAMP, browserRef, label: 'send-stop' });
   let browser;
   try {
     assertMemoryHeadroom({ label: 'send-stop' });

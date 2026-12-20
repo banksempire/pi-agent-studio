@@ -183,7 +183,7 @@ async function main() {
   sweepStaleStackProcesses('studio-restart-selfkill', { label: 'restart-selfkill' });
 
   const procs = [];
-  const cleanupRef = installStackCleanup({
+  const { cleanup: cleanupRef } = installStackCleanup({
     procs,
     stamp: STAMP,
     label: 'restart-selfkill',

@@ -141,7 +141,7 @@ function asstMsg(id, ts, segments, stop = 'stop') {
   sweepStaleStackProcesses('check-workgroups:stack');
   const procs = [];
   const browserRef = { current: null };
-  const cleanup = installStackCleanup({
+  const { cleanup } = installStackCleanup({
     procs,
     stamp: 'check-workgroups:stack',
     browserRef,

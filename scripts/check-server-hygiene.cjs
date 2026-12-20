@@ -42,43 +42,57 @@ const functionSignature = (fn) => {
   return `${params}->${signatureOf(ts.factory.createReturnStatement(fn.body))}`;
 };
 
-const isFunctionValued = (node) => ts.isArrowFunction(node) || ts.isFunctionExpression(node);
-
 const startLine = (sourceFile, node) =>
   ts.getLineAndCharacterOfPosition(sourceFile, node.getStart(sourceFile)).line + 1;
 
 const isExported = (statement) =>
   Boolean(statement.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
 
-const collectFunctions = (sourceFile, { exportedOnly }) => {
+const collectFunctions = (sourceFile) => {
   const out = [];
-  for (const statement of sourceFile.statements) {
-    if (ts.isFunctionDeclaration(statement) && statement.name && statement.body) {
-      if (exportedOnly && !isExported(statement)) continue;
-      out.push({ name: statement.name.text, line: startLine(sourceFile, statement), fn: statement });
-      continue;
+  const visit = (node, topLevel) => {
+    if (ts.isFunctionDeclaration(node) && node.body) {
+      out.push({
+        name: node.name?.text ?? `<anonymous>@${startLine(sourceFile, node)}`,
+        line: startLine(sourceFile, node),
+        fn: node,
+        exported: isExported(node),
+        topLevel,
+      });
+    } else if (ts.isMethodDeclaration(node) && node.body) {
+      const named =
+        ts.isIdentifier(node.name) || ts.isStringLiteral(node.name) || ts.isNumericLiteral(node.name);
+      out.push({
+        name: named ? node.name.text : `<anonymous>@${startLine(sourceFile, node)}`,
+        line: startLine(sourceFile, node),
+        fn: node,
+        exported: false,
+        topLevel,
+      });
+    } else if ((ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && node.body) {
+      const decl = node.parent;
+      const namedVar =
+        ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && decl.initializer === node;
+      out.push({
+        name: namedVar ? decl.name.text : `<anonymous>@${startLine(sourceFile, node)}`,
+        line: startLine(sourceFile, node),
+        fn: node,
+        exported: namedVar && isExported(decl.parent.parent),
+        topLevel,
+      });
     }
-    if (ts.isVariableStatement(statement)) {
-      if (exportedOnly && !isExported(statement)) continue;
-      for (const decl of statement.declarationList.declarations) {
-        if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
-        if (!isFunctionValued(decl.initializer)) continue;
-        out.push({
-          name: decl.name.text,
-          line: startLine(sourceFile, decl.initializer),
-          fn: decl.initializer,
-        });
-      }
-    }
-  }
+    ts.forEachChild(node, (child) => visit(child, false));
+  };
+  ts.forEachChild(sourceFile, (statement) => visit(statement, true));
   return out;
 };
 
 const collectExportedFunctions = (sourceFile) => {
-  const exports = collectFunctions(sourceFile, { exportedOnly: true });
+  const all = collectFunctions(sourceFile);
+  const exports = all.filter((fn) => fn.exported);
   const local = new Map();
-  for (const fn of collectFunctions(sourceFile, { exportedOnly: false })) {
-    if (!local.has(fn.name)) local.set(fn.name, fn);
+  for (const fn of all) {
+    if (fn.topLevel && !local.has(fn.name)) local.set(fn.name, fn);
   }
   for (const statement of sourceFile.statements) {
     if (!ts.isExportDeclaration(statement) || !statement.exportClause) continue;
@@ -87,7 +101,7 @@ const collectExportedFunctions = (sourceFile) => {
       const exportedName = element.name.text;
       const found = local.get(element.propertyName?.text ?? element.name.text);
       if (found && !exports.some((e) => e.name === exportedName)) {
-        exports.push({ name: exportedName, line: found.line, fn: found.fn });
+        exports.push({ name: exportedName, line: found.line, fn: found.fn, exported: true, topLevel: true });
       }
     }
   }
@@ -114,27 +128,49 @@ const H1_VARIANTS = [
     label: 'H1: a verbatim copy under another name is flagged',
     source: 'export function g(a) { if (a) return 1; return a + 1; }\n',
     expectCopy: true,
+    expectFns: 1,
+    expectName: 'g',
   },
   {
     label: 'H1: a copy with the braceless if body braced is flagged',
     source: 'export function h(a) { if (a) { return 1; } return a + 1; }\n',
     expectCopy: true,
+    expectFns: 1,
+    expectName: 'h',
   },
   {
     label: 'H1: a whitespace-reformatted copy is flagged',
     source:
       'export function\n    k(\n      a\n    ) {\n      if (a)\n        return 1;\n      return a + 1;\n    }\n',
     expectCopy: true,
+    expectFns: 1,
+    expectName: 'k',
   },
   {
     label: 'H1: a copy with one identifier changed is not flagged',
     source: 'export function m(b) { if (b) return 1; return b + 1; }\n',
     expectCopy: false,
+    expectFns: 1,
   },
   {
     label: 'H1: an unrelated function is not flagged',
     source: 'export function z(q) { return q * 2; }\n',
     expectCopy: false,
+    expectFns: 1,
+  },
+  {
+    label: 'H1: a verbatim copy nested inside another function is flagged',
+    source: 'function outer() { function g(a) { if (a) return 1; return a + 1; } return g; }\n',
+    expectCopy: true,
+    expectFns: 2,
+    expectName: 'g',
+  },
+  {
+    label: 'H1: a verbatim copy as an object-literal method is flagged',
+    source: 'const o = { m(a) { if (a) return 1; return a + 1; } };\n',
+    expectCopy: true,
+    expectFns: 1,
+    expectName: 'm',
   },
 ];
 
@@ -233,18 +269,22 @@ async function main() {
   const baseExports = collectExportedFunctions(parse('h1-base.mjs', H1_BASE));
   for (const variant of H1_VARIANTS) {
     const sourceFile = parse('h1-variant.mjs', variant.source);
-    const fns = collectFunctions(sourceFile, { exportedOnly: false }).map((fn) => ({
+    const fns = collectFunctions(sourceFile).map((fn) => ({
       ...fn,
       file: 'h1-variant.mjs',
     }));
     const copies = detectCopies(fns, baseExports);
     const ok = variant.expectCopy
       ? copies.length === 1 &&
-        fns.length === 1 &&
-        copies[0].name === fns[0].name &&
+        fns.length === variant.expectFns &&
+        copies[0].name === variant.expectName &&
         copies[0].exportName === 'f'
-      : copies.length === 0;
-    report(variant.label, ok, JSON.stringify({ copies: copies.map((c) => `${c.name} ≡ ${c.exportName}`) }));
+      : copies.length === 0 && fns.length === variant.expectFns;
+    report(
+      variant.label,
+      ok,
+      JSON.stringify({ fns: fns.length, copies: copies.map((c) => `${c.name} ≡ ${c.exportName}`) }),
+    );
   }
 
   const serverFns = [];
@@ -255,7 +295,7 @@ async function main() {
   for (const name of serverFiles) {
     const file = path.join(SERVER_DIR, name);
     const sourceFile = parse(file, fs.readFileSync(file, 'utf8'));
-    for (const fn of collectFunctions(sourceFile, { exportedOnly: false })) serverFns.push({ ...fn, file });
+    for (const fn of collectFunctions(sourceFile)) serverFns.push({ ...fn, file });
   }
   const sdkExports = collectExportedFunctions(
     parse(SDK_BRIDGE_FILE, fs.readFileSync(SDK_BRIDGE_FILE, 'utf8')),

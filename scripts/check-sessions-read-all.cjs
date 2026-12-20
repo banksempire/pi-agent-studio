@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { chromium } = createRequire(path.join(__dirname, '..', 'package.json'))('playwright');
+const { isInducedResourceLine } = require('./lib/induced-resource-line.cjs');
 const {
   assertMemoryHeadroom,
   installStackCleanup,
@@ -158,21 +159,11 @@ function appendTurn(file, name) {
 const sessionsBody = '[data-sub-body="sessions"]';
 const readAllButton = '.sf-subsection-util[title="Mark all unread sessions as read"]';
 
-function isInducedReadAllResourceLine(m) {
-  const text = m.text();
-  if (
-    !text.startsWith('Failed to load resource: the server responded with a status of 500') &&
-    !text.startsWith('Failed to load resource: the server responded with a status of 502')
-  )
-    return false;
-  return (m.location()?.url ?? '').includes('/api/events/read');
-}
-
 function collectPageErrors(page, errors) {
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => {
     if (m.type() !== 'error') return;
-    if (isInducedReadAllResourceLine(m)) return;
+    if (isInducedResourceLine(m, '/api/events/read', [500, 502])) return;
     errors.push(`console: ${m.text()}`);
   });
 }

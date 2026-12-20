@@ -204,6 +204,10 @@ function installStackCleanup({ procs, stamp, browserRef, label = 'suite' }) {
   return cleanup;
 }
 
+function waitForFunction(page, fn, arg, opts = {}) {
+  return page.waitForFunction(fn, arg, { ...opts, polling: 100 });
+}
+
 module.exports = {
   assertMemoryHeadroom,
   cgroupMemory,
@@ -211,6 +215,7 @@ module.exports = {
   spawnStackProc,
   suiteStudioRoot,
   sweepStaleStackProcesses,
+  waitForFunction,
   writeSuiteSettings,
   xdgIsolationEnv,
 };

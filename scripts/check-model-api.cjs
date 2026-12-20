@@ -12,6 +12,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  waitForFunction,
   xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
@@ -373,7 +374,7 @@ const ALL_STUB_MODELS = [
     const miniDef = STUB_MODELS.find((m) => m.id === 'stub-mini');
     const expectedOffCopy = `${miniDef.provider}/${miniDef.name}`;
     await modelActionBtn('Copy Info').click();
-    await page.waitForFunction(() => (window.__clipWrites ?? []).length >= 1);
+    await waitForFunction(page, () => (window.__clipWrites ?? []).length >= 1);
     const offCopy = await page.evaluate(() => window.__clipWrites[0]);
     report(
       'Copy Info writes exactly provider/model with thinking off — no (None), no Thinking suffix',
@@ -385,15 +386,15 @@ const ALL_STUB_MODELS = [
       .then(() => true)
       .catch(() => false);
     report('Copy Info label flashes to Copied right after the click', offFlashed);
-    const offReverted = await page
-      .waitForFunction(
-        () =>
-          [...document.querySelectorAll('[data-sub-body="session-model"] .sf-dialog-btn')].some(
-            (b) => b.textContent?.trim() === 'Copy Info',
-          ),
-        null,
-        { timeout: 2500 },
-      )
+    const offReverted = await waitForFunction(
+      page,
+      () =>
+        [...document.querySelectorAll('[data-sub-body="session-model"] .sf-dialog-btn')].some(
+          (b) => b.textContent?.trim() === 'Copy Info',
+        ),
+      null,
+      { timeout: 2500 },
+    )
       .then(() => true)
       .catch(() => false);
     report('Copied label reverts to Copy Info within ~2s', offReverted);
@@ -407,7 +408,7 @@ const ALL_STUB_MODELS = [
       fileDisplay,
     );
     await fileRow.click();
-    await page.waitForFunction(() => (window.__clipWrites ?? []).length >= 2);
+    await waitForFunction(page, () => (window.__clipWrites ?? []).length >= 2);
     const fileCopy = await page.evaluate(() => window.__clipWrites[window.__clipWrites.length - 1]);
     report(
       'clicking the session File row copies the full path, never the truncated display',
@@ -1071,8 +1072,7 @@ const ALL_STUB_MODELS = [
       `title=${(managerTitle ?? '').trim()} error=${degradedError.trim().slice(0, 80)}`,
     );
     const dialogGone = () =>
-      page
-        .waitForFunction(() => !document.querySelector('.sf-dialog'), null, { timeout: 10000 })
+      waitForFunction(page, () => !document.querySelector('.sf-dialog'), null, { timeout: 10000 })
         .then(() => true)
         .catch(() => false);
     await page.locator('.sf-dialog-foot button', { hasText: 'Close' }).click();
@@ -1374,7 +1374,7 @@ const ALL_STUB_MODELS = [
     const expectedCopy = `${proDef.provider}/${proDef.name} Thinking: ${state.currentLevel}`;
     const writesBefore = await page.evaluate(() => (window.__clipWrites ?? []).length);
     await modelActionBtn('Copy Info').click();
-    await page.waitForFunction((n) => (window.__clipWrites ?? []).length > n, writesBefore);
+    await waitForFunction(page, (n) => (window.__clipWrites ?? []).length > n, writesBefore);
     const clipText = await page.evaluate(() => window.__clipWrites[window.__clipWrites.length - 1]);
     report('Copy Info writes exactly provider/model Thinking: level', clipText === expectedCopy, clipText);
     const flashed = await modelActionBtn('Copied')
@@ -1382,15 +1382,15 @@ const ALL_STUB_MODELS = [
       .then(() => true)
       .catch(() => false);
     report('Copy Info flashes Copied again on the second copy', flashed);
-    const reverted = await page
-      .waitForFunction(
-        () =>
-          [...document.querySelectorAll('[data-sub-body="session-model"] .sf-dialog-btn')].some(
-            (b) => b.textContent?.trim() === 'Copy Info',
-          ),
-        null,
-        { timeout: 2500 },
-      )
+    const reverted = await waitForFunction(
+      page,
+      () =>
+        [...document.querySelectorAll('[data-sub-body="session-model"] .sf-dialog-btn')].some(
+          (b) => b.textContent?.trim() === 'Copy Info',
+        ),
+      null,
+      { timeout: 2500 },
+    )
       .then(() => true)
       .catch(() => false);
     report('second Copied flash also reverts within ~2s', reverted);

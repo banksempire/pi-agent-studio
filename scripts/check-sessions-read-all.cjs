@@ -275,11 +275,29 @@ function collectPageErrors(page, errors) {
         readPosts.push(req.postData() ?? '');
       }
     });
+    await page.evaluate((sel) => {
+      const body = document.querySelector(sel);
+      window.__readAllMin = body ? body.querySelectorAll('.sf-pl-item').length : 0;
+      const obs = new MutationObserver(() => {
+        const n = document.querySelectorAll(`${sel} .sf-pl-item`).length;
+        if (n < window.__readAllMin) window.__readAllMin = n;
+      });
+      window.__readAllObs = obs;
+      if (body) obs.observe(body, { childList: true, subtree: true, characterData: true });
+    }, sessionsBody);
     await button.click();
     await page.waitForFunction(
-      (sel) => document.querySelectorAll(`${sel} .sf-pl-item`).length === 0,
+      (sel) =>
+        ![...document.querySelectorAll(`${sel} .sf-pl-item`)].some((el) =>
+          el.textContent?.includes('ReadAll-B'),
+        ) &&
+        [...document.querySelectorAll(`${sel} .sf-pl-item`)].some(
+          (el) =>
+            el.textContent?.includes('ReadAll-A') &&
+            el.querySelector('.sf-pl-badge')?.textContent?.trim() === 'open',
+        ),
       sessionsBody,
-      { timeout: 5000 },
+      { timeout: 5000, polling: 100 },
     );
 
     const bulk = readPosts.find((body) => {
@@ -295,11 +313,21 @@ function collectPageErrors(page, errors) {
         return false;
       }
     });
-    const itemsLeft = await page.locator(`${sessionsBody} .sf-pl-item`).count();
+    const aBadge = await badgeOf(page, 'ReadAll-A');
+    const bLeft = await page.locator(`${sessionsBody} .sf-pl-item`, { hasText: 'ReadAll-B' }).count();
+    const minSeen = await page.evaluate(() => {
+      window.__readAllObs?.disconnect();
+      return window.__readAllMin;
+    });
     report(
-      'R3 one click marks every unread session read via a single bulk read request; read sessions leave the panel',
-      bulk !== undefined && itemsLeft === 0,
-      `bulk=${bulk !== undefined} items=${itemsLeft} posts=${readPosts.length}`,
+      'R3 one click marks every unread session read via a single bulk read request; the unviewed session leaves the panel and the session open in the chat tab shows open',
+      bulk !== undefined && bLeft === 0 && aBadge?.trim() === 'open',
+      `bulk=${bulk !== undefined} bLeft=${bLeft} aBadge=${aBadge?.trim()} posts=${readPosts.length}`,
+    );
+    report(
+      'R4 the open session never leaves the panel during read-all (no optimistic-clear flicker)',
+      minSeen >= 1,
+      `minItems=${minSeen}`,
     );
 
     await delay(400);

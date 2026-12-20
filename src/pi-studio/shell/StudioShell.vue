@@ -66,7 +66,7 @@ function onAction(e: FrameworkAction) {
       if (typeof e.payload === 'string') appendForumTagToFilter(e.payload);
       break;
     case 'session-read-all':
-      store.markAllRead();
+      void store.markAllRead();
       break;
     default:
       if (e.source === 'panel') handlePanelAction(e.action, e.payload);

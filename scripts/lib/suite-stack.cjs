@@ -16,10 +16,12 @@ function livePids() {
   return out;
 }
 
-function pidEnvContains(pid, marker) {
+const STAMP_ENV_KEY = 'SF_SUITE_STACK_STAMP';
+
+function pidEnvStampMatches(pid, marker) {
   try {
     const env = fs.readFileSync(`/proc/${pid}/environ`, 'utf8');
-    return env.includes(marker);
+    return env.split('\0').includes(`${STAMP_ENV_KEY}=${marker}`);
   } catch {
     return false;
   }
@@ -57,14 +59,7 @@ function sweepStaleStackProcesses(marker, { label = 'suite' } = {}) {
   let killed = 0;
   for (const pid of livePids()) {
     if (spared.has(pid)) continue;
-    let cmdline = '';
-    try {
-      cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-    } catch {
-      continue;
-    }
-    if (!cmdline) continue;
-    if (!pidEnvContains(pid, marker) && !cmdline.includes(marker)) continue;
+    if (!pidEnvStampMatches(pid, marker)) continue;
     try {
       process.kill(pid, 0);
       process.kill(pid, 9);
@@ -164,7 +159,7 @@ function spawnStackProc(spawn, stamp, cmd, args, opts = {}) {
   }
   return spawn(cmd, args, {
     ...opts,
-    env: { ...xdgIsolationEnv(suiteStudioRoot(stamp)), ...opts.env, SF_SUITE_STACK_STAMP: stamp },
+    env: { ...xdgIsolationEnv(suiteStudioRoot(stamp)), ...opts.env, [STAMP_ENV_KEY]: stamp },
   });
 }
 

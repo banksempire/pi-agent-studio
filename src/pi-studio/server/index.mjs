@@ -21,7 +21,16 @@ import {
 } from '../../pi-nest/src/models.mjs';
 import { AgentRegistry, WATCHDOG_INTERVAL_MS } from '../../pi-nest/src/registry.mjs';
 import { computeNextDue, Scheduler } from '../../pi-nest/src/scheduler.mjs';
-import { compatToolCallView, compatToolName, configureSessionPaths } from '../../pi-nest/src/sdk-bridge.mjs';
+import {
+  compatToolCallView,
+  compatToolName,
+  configureSessionPaths,
+  extractImages,
+  hashId,
+  plainText,
+  textOf,
+  usageTokensOf,
+} from '../../pi-nest/src/sdk-bridge.mjs';
 import { createSubagentManager, SUBAGENTS_DIRNAME } from '../../pi-nest/src/subagents.mjs';
 import { normalizeJobInput, payloadFromInput, validateJob } from './job-input.mjs';
 import { createMessageQueue, normalizeAttachments } from './message-queue.mjs';
@@ -113,59 +122,8 @@ function parseEntries(content) {
   return out;
 }
 
-function hashId(text) {
-  let h = 0;
-  for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0;
-  return (h >>> 0).toString(36);
-}
-
-function textOf(content) {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    const parts = [];
-    let images = 0;
-    for (const block of content) {
-      if (block.type === 'text') parts.push(block.text);
-      else if (block.type === 'image') images += 1;
-      else if (block.type === 'input_text') parts.push(block.text ?? '');
-    }
-    const base = parts.join('\n');
-    return images > 0 ? (base ? `${base}\n[📷 ${images} image]` : `[📷 ${images} image]`) : base;
-  }
-  return '';
-}
-
-function imagesOf(content) {
-  if (!Array.isArray(content)) return [];
-  const out = [];
-  for (const block of content) {
-    if (block?.type !== 'image') continue;
-    const data = block.data ?? block.source?.data;
-    const mimeType = block.mimeType ?? block.source?.mediaType;
-    if (typeof data === 'string' && data && typeof mimeType === 'string') out.push({ data, mimeType });
-  }
-  return out;
-}
-
-function plainTextOf(content) {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((block) =>
-        block.type === 'text' ? block.text : block.type === 'input_text' ? (block.text ?? '') : '',
-      )
-      .join('\n')
-      .trim();
-  }
-  return '';
-}
-
 const IMAGE_CHARS = 4800;
 const entryTokenMemo = new WeakMap();
-
-function usageTokensOf(usage) {
-  return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
-}
 
 function estimateEntryTokens(entry) {
   const cached = entryTokenMemo.get(entry);
@@ -376,7 +334,7 @@ function toDisplayMessage(message) {
   if (cached) return cached;
   const d = { role: message.role, text: '', ts: message.timestamp ?? Date.now() };
   if (message.role === 'system') {
-    d.text = plainTextOf(message.content);
+    d.text = plainText(message.content);
     if (!d.text) return null;
     displayMessageMemo.set(message, d);
     return d;
@@ -423,8 +381,8 @@ function toDisplayMessage(message) {
     d.toolCalls = toolCalls.length ? toolCalls : undefined;
     d.blocks = blocks.length ? blocks : undefined;
   } else if (message.role === 'user') {
-    d.text = plainTextOf(message.content);
-    const imgs = imagesOf(message.content);
+    d.text = plainText(message.content);
+    const imgs = extractImages(message.content);
     if (imgs.length) d.images = imgs;
   } else if (message.role === 'toolResult') {
     d.text = textOf(message.content);
@@ -533,8 +491,8 @@ function deriveSession(entries, st) {
     const msg = entry.message;
     if (!msg) continue;
     if (msg.role === 'user') {
-      if (!firstMessage) firstMessage = plainTextOf(msg.content);
-      lastText = plainTextOf(msg.content);
+      if (!firstMessage) firstMessage = plainText(msg.content);
+      lastText = plainText(msg.content);
     }
     if (msg.role === 'assistant') {
       if (msg.model) {
@@ -984,8 +942,8 @@ async function lastUserTurn(file) {
   for (let i = chain.length - 1; i >= 0; i--) {
     const entry = chain[i];
     if (entry.type !== 'message' || entry.message?.role !== 'user') continue;
-    const message = plainTextOf(entry.message.content).trim();
-    const images = imagesOf(entry.message.content);
+    const message = plainText(entry.message.content).trim();
+    const images = extractImages(entry.message.content);
     if (message || images.length) return { message, images };
   }
   return null;

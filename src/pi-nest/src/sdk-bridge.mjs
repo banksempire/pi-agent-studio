@@ -122,7 +122,7 @@ export function extractImages(content) {
   return out;
 }
 
-function plainText(content) {
+export function plainText(content) {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
     return content
@@ -247,6 +247,11 @@ export function messageId(message) {
     return `summary-${hashId(message.summary ?? '')}`;
   }
   return `msg-${message.timestamp ?? Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function usageTokensOf(usage) {
+  if (!usage) return 0;
+  return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
 }
 
 export function extractText(result) {

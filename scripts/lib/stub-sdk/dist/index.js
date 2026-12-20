@@ -58,6 +58,17 @@ export const STUB_RUNTIME_MODELS = [
   },
 ];
 
+export function stubTurnUsage() {
+  return {
+    input: 32000,
+    output: 2000,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 34000,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+}
+
 export function getAgentDir() {
   return stateDir;
 }
@@ -367,7 +378,13 @@ function ruleFor(prompt) {
 }
 
 function assistantMessage(content, stopReason = 'stop') {
-  return { role: 'assistant', content, stopReason, timestamp: Date.now() };
+  return {
+    role: 'assistant',
+    content,
+    stopReason,
+    timestamp: Date.now(),
+    usage: stubTurnUsage(),
+  };
 }
 
 function appendEntry(file, message) {
@@ -389,6 +406,8 @@ function isChildSession(sessionManager) {
 }
 
 async function runChildPrompt(session, file, message, options = {}) {
+  const controller = new AbortController();
+  session.abortController = controller;
   const ts = Date.now();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   appendEntry(file, { role: 'user', content: [{ type: 'text', text: message }] });
@@ -449,7 +468,7 @@ async function runChildPrompt(session, file, message, options = {}) {
     let text = '';
     let isError = false;
     try {
-      const res = await tool.execute(callId, args);
+      const res = await tool.execute(callId, args, controller.signal);
       const blocks = Array.isArray(res?.content) ? res.content : [];
       text = blocks.map((c) => c?.text ?? '').join('\n');
     } catch (e) {
@@ -627,6 +646,7 @@ export async function createAgentSession(options = {}) {
     async abort() {
       aborted = true;
       session.aborted = true;
+      session.abortController?.abort();
     },
     async setModel() {},
     setThinkingLevel(level) {

@@ -222,15 +222,10 @@ const tierFixture = () => ({
   );
   const coordinator = clean.roles.get('coordinator');
   report(
-    'the coordinator role is tier high, mode write, with every main-agent tool except ask',
+    'the coordinator role is tier high, mode write, with every main-agent tool (ask included)',
     coordinator?.tier === 'high' &&
       coordinator?.mode === 'write' &&
-      JSON.stringify([...(coordinator?.tools ?? [])].sort()) ===
-        JSON.stringify(
-          mainAgentToolNames()
-            .filter((n) => n !== 'ask')
-            .sort(),
-        ),
+      JSON.stringify([...(coordinator?.tools ?? [])].sort()) === JSON.stringify(mainAgentToolNames().sort()),
     JSON.stringify(coordinator ?? null),
   );
   const librarian = clean.roles.get('librarian');

@@ -164,39 +164,69 @@ function spawnStackProc(spawn, stamp, cmd, args, opts = {}) {
 }
 
 function installStackCleanup({ procs, stamp, browserRef, label = 'suite' }) {
-  let cleaned = false;
-  const cleanup = () => {
-    if (cleaned) return;
-    cleaned = true;
+  const isLive = (p) => !!p && p.exitCode === null && p.signalCode === null;
+  let browserClosed = false;
+  let armed = false;
+  let escalated = false;
+  const termed = new Set();
+  const closeBrowser = () => {
+    if (browserClosed) return;
+    browserClosed = true;
     try {
       browserRef?.current?.close?.();
     } catch {}
+  };
+  const termProcs = () => {
     for (const p of procs) {
-      if (!p || p.exitCode !== null) continue;
+      if (!isLive(p) || termed.has(p)) continue;
+      termed.add(p);
       try {
         p.kill('SIGTERM');
       } catch {}
     }
-    setTimeout(() => {
-      for (const p of procs) {
-        if (!p || p.exitCode !== null) continue;
-        try {
-          p.kill(9);
-        } catch {}
-      }
-      sweepStaleStackProcesses(stamp, { label });
-    }, 1500).unref();
+  };
+  const escalate = () => {
+    if (escalated) return 0;
+    escalated = true;
+    for (const p of procs) {
+      if (!isLive(p)) continue;
+      try {
+        p.kill(9);
+      } catch {}
+    }
+    return sweepStaleStackProcesses(stamp, { label });
+  };
+  const cleanup = () => {
+    closeBrowser();
+    termProcs();
+    if (armed || escalated) return;
+    armed = true;
+    setTimeout(escalate, 1500).unref();
+  };
+  const waitProcsDead = (graceMs) =>
+    new Promise((resolve) => {
+      const deadline = Date.now() + graceMs;
+      const poll = setInterval(() => {
+        if (procs.every((p) => !isLive(p)) || Date.now() > deadline) {
+          clearInterval(poll);
+          resolve();
+        }
+      }, 50);
+    });
+  const cleanupAndWait = async (graceMs = 1500) => {
+    closeBrowser();
+    termProcs();
+    await waitProcsDead(graceMs);
+    return escalate();
   };
   process.on('SIGTERM', () => {
-    cleanup();
-    process.exit(1);
+    cleanupAndWait().then(() => process.exit(1));
   });
   process.on('SIGINT', () => {
-    cleanup();
-    process.exit(1);
+    cleanupAndWait().then(() => process.exit(1));
   });
   process.on('exit', cleanup);
-  return cleanup;
+  return { cleanup, cleanupAndWait };
 }
 
 function waitForFunction(page, fn, arg, opts = {}) {

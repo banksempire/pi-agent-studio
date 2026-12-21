@@ -61,13 +61,6 @@ function makeReporter() {
   return { report, isFailed: () => failed };
 }
 
-function killProc(child) {
-  if (!child || child.exitCode !== null) return;
-  try {
-    child.kill('SIGTERM');
-  } catch {}
-}
-
 async function waitHttp(url, label, tries = 40) {
   for (let i = 0; i < tries; i++) {
     await delay(500);
@@ -110,7 +103,12 @@ function deepEqual(a, b) {
   sweepStaleStackProcesses(STACK_STAMP);
   const procs = [];
   const browserRef = { current: null };
-  installStackCleanup({ procs, stamp: STACK_STAMP, browserRef, label: 'check-model-tiers' });
+  const { cleanupAndWait } = installStackCleanup({
+    procs,
+    stamp: STACK_STAMP,
+    browserRef,
+    label: 'check-model-tiers',
+  });
   let browser;
   try {
     const backendPort = await freePort();
@@ -699,13 +697,7 @@ function deepEqual(a, b) {
     if (browserRef.current) {
       await Promise.race([browserRef.current.close().catch(() => {}), delay(3000)]);
     }
-    for (const p of procs) killProc(p);
-    await delay(1500);
-    for (const p of procs) {
-      try {
-        if (p.exitCode === null) p.kill('SIGKILL');
-      } catch {}
-    }
+    await cleanupAndWait();
     fs.rmSync(RUN_ROOT, { recursive: true, force: true });
   }
   process.exit(isFailed() || process.exitCode === 1 ? 1 : 0);

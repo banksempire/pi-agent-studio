@@ -227,7 +227,7 @@ async function main() {
   const { report, isFailed } = makeReporter();
   assertMemoryHeadroom({ label: 'daemon' });
   sweepStaleStackProcesses(STAMP, { label: 'daemon' });
-  const cleanupRef = installStackCleanup({ procs, stamp: STAMP, label: 'daemon' });
+  const { cleanup: cleanupRef } = installStackCleanup({ procs, stamp: STAMP, label: 'daemon' });
   const suiteSettings = await writeSuiteSettings(BASE);
   const backendPort = suiteSettings.backendPort;
   const webPort = suiteSettings.webPort;

@@ -21,7 +21,7 @@ const SESSIONS_ROOT = path.join(RUN_ROOT, 'sessions');
 const STUB_STATE_DIR = path.join(RUN_ROOT, 'stub-state');
 const BACKEND_LOG = '/tmp/composer-height-backend.log';
 const VITE_LOG = '/tmp/composer-height-vite.log';
-const STAMP = `composer-height-suite-${Date.now()}`;
+const STAMP = 'check-composer-height:stack';
 const TEST_CWD = '/tmp/composer-height-check';
 
 const MARK_A = 'CHT-A composer height probe';

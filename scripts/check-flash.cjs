@@ -127,10 +127,10 @@ function asstMsg(id, ts, opts) {
 (async () => {
   const { report, isFailed } = makeReporter();
   assertMemoryHeadroom({ label: 'check-flash' });
-  sweepStaleStackProcesses('check-flash:stack');
+  sweepStaleStackProcesses('check-flash:stack', { label: 'check-flash' });
   const procs = [];
   const browserRef = { current: null };
-  const cleanup = installStackCleanup({
+  const { cleanupAndWait } = installStackCleanup({
     procs,
     stamp: 'check-flash:stack',
     browserRef,
@@ -178,7 +178,7 @@ function asstMsg(id, ts, opts) {
     procs.push(
       spawnStackProc(
         spawn,
-        'check-flash:vite',
+        'check-flash:stack',
         'node',
         [
           'node_modules/.bin/vite',
@@ -391,7 +391,7 @@ function asstMsg(id, ts, opts) {
     report('suite completed', false, e.message);
   } finally {
     if (browser) await browser.close().catch(() => {});
-    cleanup();
+    await cleanupAndWait();
     fs.rmSync(RUN_ROOT, { recursive: true, force: true });
   }
   process.exit(isFailed() ? 1 : 0);

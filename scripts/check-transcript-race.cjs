@@ -21,7 +21,7 @@ const SESSIONS_ROOT = path.join(RUN_ROOT, 'sessions');
 const STUB_STATE_DIR = path.join(RUN_ROOT, 'stub-state');
 const BACKEND_LOG = '/tmp/transcript-race-backend.log';
 const VITE_LOG = '/tmp/transcript-race-vite.log';
-const STAMP = `transcript-race-suite-${Date.now()}`;
+const STAMP = 'check-transcript-race:stack';
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 

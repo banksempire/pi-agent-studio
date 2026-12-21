@@ -32,13 +32,6 @@ function makeReporter() {
   return { report, isFailed: () => failed };
 }
 
-function killProc(child) {
-  if (!child || child.exitCode !== null) return;
-  try {
-    process.kill(-child.pid, 'SIGTERM');
-  } catch {}
-}
-
 function freePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -117,7 +110,12 @@ function writeSessionFile(name) {
   sweepStaleStackProcesses('check-job-editor:stack');
   const procs = [];
   const browserRef = { current: null };
-  installStackCleanup({ procs, stamp: 'check-job-editor:stack', browserRef, label: 'check-job-editor' });
+  const { cleanupAndWait } = installStackCleanup({
+    procs,
+    stamp: 'check-job-editor:stack',
+    browserRef,
+    label: 'check-job-editor',
+  });
   let browser;
   try {
     const backendPort = await freePort();
@@ -1431,7 +1429,7 @@ function writeSessionFile(name) {
     report('suite crashed', false, e.message);
   } finally {
     if (browser) await browser.close().catch(() => {});
-    for (const p of procs) killProc(p);
+    await cleanupAndWait();
     fs.rmSync(RUN_ROOT, { recursive: true, force: true });
   }
   process.exit(isFailed() ? 1 : 0);

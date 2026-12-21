@@ -16,9 +16,9 @@ setInterval(() => {}, 1000);
 const SWEEPER_SRC = `const fs = require('node:fs');
 const { sweepStaleStackProcesses } = require(${JSON.stringify(LIB_PATH)});
 try {
-  const killed = sweepStaleStackProcesses(process.argv[1]);
   const stat = fs.readFileSync('/proc/self/stat', 'utf8');
   const fields = stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\\s+/);
+  const killed = sweepStaleStackProcesses(process.argv[1]);
   fs.writeFileSync(
     process.argv[2],
     JSON.stringify({ killed, ppid: Number(fields[1]), sid: Number(fields[3]) }),
@@ -56,6 +56,37 @@ const sweeper = cp.spawn(process.execPath, ['-e', ${JSON.stringify(SWEEPER_SRC)}
 const sibling = cp.spawn(process.execPath, ['-e', ${JSON.stringify(VICTIM_SRC)}, process.argv[1]], { stdio: 'ignore' });
 fs.writeFileSync(process.argv[3], JSON.stringify({ shell: process.pid, sibling: sibling.pid }));
 sweeper.on('exit', () => process.exit(0));
+`;
+
+const STUB_PROC_SRC = `const fs = require('node:fs');
+process.on('SIGTERM', () => {});
+fs.writeFileSync(process.argv[1], 'ready');
+console.log('ready');
+setInterval(() => {}, 1000);
+`;
+
+const SUITE_SRC = `const cp = require('node:child_process');
+const fs = require('node:fs');
+const { installStackCleanup } = require(${JSON.stringify(LIB_PATH)});
+const stub = cp.spawn(process.execPath, ['-e', ${JSON.stringify(STUB_PROC_SRC)}, process.argv[3]], {
+  stdio: 'ignore',
+  env: {},
+});
+const victim = cp.spawn(process.execPath, ['-e', ${JSON.stringify(VICTIM_SRC)}], {
+  detached: true,
+  stdio: 'ignore',
+  env: { SF_SUITE_STACK_STAMP: process.argv[1] },
+});
+const procs = [];
+procs.push(stub);
+installStackCleanup({ procs, stamp: process.argv[1], label: 's6' });
+fs.writeFileSync(process.argv[2], JSON.stringify({ suite: process.pid, stub: stub.pid, victim: victim.pid }));
+const waitStubReady = setInterval(() => {
+  if (!fs.existsSync(process.argv[3])) return;
+  clearInterval(waitStubReady);
+  console.log('suite-ready');
+}, 10);
+setInterval(() => {}, 1000);
 `;
 
 let failed = false;
@@ -342,6 +373,37 @@ async function scenarioDetachedVictimDies(marker) {
   return { ok, extra: `killed=${killed} victimExit=${fmtExit(end)}` };
 }
 
+async function scenarioSignalPathEscalates(marker, dir) {
+  const resultFile = path.join(dir, 's6-suite-info');
+  const stubReadyFile = path.join(dir, 's6-stub-ready');
+  const suite = spawnTracked(['-e', SUITE_SRC, marker, resultFile, stubReadyFile]);
+  const infoRaw = await waitFile(resultFile);
+  const info = parseResult(infoRaw);
+  if (info) {
+    if (Number.isFinite(info.stub)) trackPid(info.stub);
+    if (Number.isFinite(info.victim)) trackPid(info.victim);
+  }
+  if (!info || !Number.isFinite(info.suite) || !Number.isFinite(info.stub) || !Number.isFinite(info.victim)) {
+    return {
+      ok: false,
+      extra: `suite info missing — infoRaw=${JSON.stringify(infoRaw)} suiteErr=${JSON.stringify(suite.caps.err)}`,
+    };
+  }
+  if (!(await waitReady(suite, 'suite-ready'))) {
+    return { ok: false, extra: `suite not ready — err=${JSON.stringify(suite.caps.err)}` };
+  }
+  const suiteExit = waitExit(suite.child, 10000);
+  process.kill(info.suite, 'SIGTERM');
+  const end = await suiteExit;
+  const stubDead = !pidAlive(info.stub);
+  const victimDead = !pidAlive(info.victim);
+  const ok = end?.code === 1 && end?.signal === null && stubDead && victimDead;
+  return {
+    ok,
+    extra: `suiteExit=${fmtExit(end)} stubAliveAfterSuiteExit=${!stubDead} untrackedVictimAliveAfterSuiteExit=${!victimDead}`,
+  };
+}
+
 function timeoutOutcome(ms) {
   return new Promise((resolve) => {
     setTimeout(() => resolve({ ok: false, extra: `scenario timed out after ${ms}ms` }), ms);
@@ -355,7 +417,7 @@ async function main() {
   try {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-sweep-run-'));
     console.log(
-      'sweepStaleStackProcesses matches the SF_SUITE_STACK_STAMP environ entry only, spares its own ancestry and session leader',
+      'sweepStaleStackProcesses matches the SF_SUITE_STACK_STAMP environ entry only, spares its own ancestry and session leader; installStackCleanup escalates the SIGTERM teardown (SIGKILL + sweep) before exiting',
     );
     const scenarios = [
       [
@@ -374,6 +436,10 @@ async function main() {
       [
         'S5 — a stamped stale process from another session dies',
         () => scenarioDetachedVictimDies(markerFor(5)),
+      ],
+      [
+        'S6 — the SIGTERM teardown path escalates before exiting: tracked procs SIGKILLed and untracked stamped procs swept',
+        () => scenarioSignalPathEscalates(markerFor(6), dir),
       ],
     ];
     for (const [name, run] of scenarios) {

@@ -140,13 +140,6 @@ function makeReporter() {
   };
 }
 
-function killProc(child) {
-  if (!child || child.exitCode !== null) return;
-  try {
-    child.kill('SIGTERM');
-  } catch {}
-}
-
 async function openWsPanel(page) {
   for (let i = 0; i < 4; i++) {
     const el = await page.$(PANEL);
@@ -195,7 +188,12 @@ const tileTabsOf = (node, acc) => {
   sweepStaleStackProcesses(STACK_STAMP);
   const procs = [];
   const browserRef = { current: null };
-  installStackCleanup({ procs, stamp: STACK_STAMP, browserRef, label: 'check-workspaces' });
+  const { cleanupAndWait } = installStackCleanup({
+    procs,
+    stamp: STACK_STAMP,
+    browserRef,
+    label: 'check-workspaces',
+  });
 
   let browser;
   let backend;
@@ -466,8 +464,11 @@ const tileTabsOf = (node, acc) => {
     await pageB.close();
 
     expectBackendOutage = true;
-    killProc(backend);
-    procs.length = 0;
+    if (backend && backend.exitCode === null && backend.signalCode === null) {
+      try {
+        backend.kill('SIGTERM');
+      } catch {}
+    }
     if (!(await waitDown(`${backendUrl}/api/health`))) throw new Error('backend did not stop');
     backend = spawnBackend();
     procs.push(backend);
@@ -507,7 +508,7 @@ const tileTabsOf = (node, acc) => {
     process.exitCode = 1;
   } finally {
     if (browser) await browser.close().catch(() => {});
-    for (const p of procs) killProc(p);
+    await cleanupAndWait();
     fs.rmSync(RUN_ROOT, { recursive: true, force: true });
   }
   process.exit(isFailed() || process.exitCode === 1 ? 1 : 0);

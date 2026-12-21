@@ -11,6 +11,7 @@ const {
   installStackCleanup,
   spawnStackProc,
   sweepStaleStackProcesses,
+  waitForFunction,
   xdgIsolationEnv,
 } = require('./lib/suite-stack.cjs');
 
@@ -45,13 +46,6 @@ function makeReporter() {
     if (!ok) failed = true;
   };
   return { report, isFailed: () => failed };
-}
-
-function killProc(child) {
-  if (!child || child.exitCode !== null) return;
-  try {
-    child.kill('SIGTERM');
-  } catch {}
 }
 
 async function waitHttp(url, label, tries = 40) {
@@ -158,7 +152,10 @@ function appendTurn(file, name) {
 const sessionsBody = '[data-sub-body="sessions"]';
 const readAllButton = '.sf-subsection-util[title="Mark all unread sessions as read"]';
 
+let inducedReadAllArmed = false;
+
 function isInducedReadAllResourceLine(m) {
+  if (!inducedReadAllArmed) return false;
   if (!m.text().startsWith('Failed to load resource: the server responded with a status of 500'))
     return false;
   return (m.location()?.url ?? '').includes('/api/events/read');
@@ -179,7 +176,12 @@ function collectPageErrors(page, errors) {
   sweepStaleStackProcesses(STACK_STAMP);
   const procs = [];
   const browserRef = { current: null };
-  installStackCleanup({ procs, stamp: STACK_STAMP, browserRef, label: 'check-sessions-read-all' });
+  const { cleanupAndWait } = installStackCleanup({
+    procs,
+    stamp: STACK_STAMP,
+    browserRef,
+    label: 'check-sessions-read-all',
+  });
 
   let browser;
   try {
@@ -294,7 +296,8 @@ function collectPageErrors(page, errors) {
       if (body) obs.observe(body, { childList: true, subtree: true, characterData: true });
     }, sessionsBody);
     await button.click();
-    await page.waitForFunction(
+    await waitForFunction(
+      page,
       (sel) =>
         ![...document.querySelectorAll(`${sel} .sf-pl-item`)].some((el) =>
           el.textContent?.includes('ReadAll-B'),
@@ -305,7 +308,7 @@ function collectPageErrors(page, errors) {
             el.querySelector('.sf-pl-badge')?.textContent?.trim() === 'open',
         ),
       sessionsBody,
-      { timeout: 5000, polling: 100 },
+      { timeout: 5000 },
     );
 
     const bulk = readPosts.find((body) => {
@@ -340,6 +343,7 @@ function collectPageErrors(page, errors) {
 
     let readAllHits = 0;
     let readAllPost = '';
+    inducedReadAllArmed = true;
     await page.route('**/api/events/read', (route) => {
       readAllHits += 1;
       readAllPost = route.request().postData() ?? '';
@@ -377,13 +381,14 @@ function collectPageErrors(page, errors) {
     await page.unroute('**/api/events/read');
 
     await delay(400);
+    inducedReadAllArmed = false;
     report('no console/page errors', errors.length === 0, errors.join('; '));
   } catch (e) {
     console.error(e);
     process.exitCode = 1;
   } finally {
     if (browser) await browser.close().catch(() => {});
-    for (const p of procs) killProc(p);
+    await cleanupAndWait();
     fs.rmSync(RUN_ROOT, { recursive: true, force: true });
   }
   process.exit(isFailed() || process.exitCode === 1 ? 1 : 0);

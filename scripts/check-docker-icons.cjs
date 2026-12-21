@@ -33,13 +33,6 @@ function makeReporter() {
   return { report, isFailed: () => failed };
 }
 
-function killProc(child) {
-  if (!child || child.exitCode !== null) return;
-  try {
-    process.kill(-child.pid, 'SIGTERM');
-  } catch {}
-}
-
 function freePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -80,7 +73,12 @@ function waitHttp(url, label, tries = 40) {
   sweepStaleStackProcesses('check-docker-icons:stack');
   const procs = [];
   const browserRef = { current: null };
-  installStackCleanup({ procs, stamp: 'check-docker-icons:stack', browserRef, label: 'check-docker-icons' });
+  const { cleanupAndWait } = installStackCleanup({
+    procs,
+    stamp: 'check-docker-icons:stack',
+    browserRef,
+    label: 'check-docker-icons',
+  });
   let browser;
   try {
     const backendPort = await freePort();
@@ -218,7 +216,7 @@ function waitHttp(url, label, tries = 40) {
         return orig(chunk, enc, cb);
       };
       try {
-        const child = spawnStackProc(spawn, 'check-docker-icons:banner-probe', 'node', ['-e', ''], {
+        const child = spawnStackProc(spawn, 'check-docker-icons:stack', 'node', ['-e', ''], {
           cwd: PRODUCT_ROOT,
           env: { ...process.env },
           stdio: 'ignore',
@@ -246,7 +244,7 @@ function waitHttp(url, label, tries = 40) {
     report('suite crashed', false, e.message);
   } finally {
     if (browser) await browser.close().catch(() => {});
-    for (const p of procs) killProc(p);
+    await cleanupAndWait();
     fs.rmSync(RUN_ROOT, { recursive: true, force: true });
   }
   process.exit(isFailed() ? 1 : 0);

@@ -124,6 +124,65 @@ async function main() {
   }
   report('unknown repo rejected with the option list', threw);
 
+  console.log('env-manager: repo argument schema');
+  const { validateToolArguments } = await import('@earendil-works/pi-ai/utils/validation');
+  const envTool = m.buildEnvTool();
+  report(
+    'the repo parameter is an array of names, never a string-or-array union — the union makes the model serialize a list as JSON text',
+    envTool.parameters.properties.repo.type === 'array' &&
+      envTool.parameters.properties.repo.items.type === 'string' &&
+      envTool.parameters.properties.repo.anyOf === undefined,
+    JSON.stringify(envTool.parameters.properties.repo),
+  );
+  const listCall = validateToolArguments(envTool, {
+    type: 'toolCall',
+    id: 'c',
+    name: 'env',
+    arguments: { command: 'add', name: 'unit-x', repo: ['pi-agent-studio', 'a'] },
+  });
+  report(
+    'a repo list passes the real validator as a real array and plans exactly those repositories',
+    JSON.stringify(listCall.repo) === JSON.stringify(['pi-agent-studio', 'a']) &&
+      JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: listCall.repo }).repos.map((w) => w.repo)) ===
+        JSON.stringify(['pi-agent-studio', 'a']),
+    JSON.stringify(listCall.repo),
+  );
+  const singleCall = validateToolArguments(envTool, {
+    type: 'toolCall',
+    id: 'c',
+    name: 'env',
+    arguments: { command: 'add', name: 'unit-x', repo: 'pair' },
+  });
+  report(
+    'a single repo name arrives validated as a one-item array (the harness coercion) and expands through the alias',
+    JSON.stringify(singleCall.repo) === JSON.stringify(['pair']) &&
+      JSON.stringify(m.planEnvAdd({ name: 'unit-x', repo: singleCall.repo }).repos.map((w) => w.repo)) ===
+        JSON.stringify(['pi-agent-studio', 'StudioFramework']),
+    JSON.stringify(singleCall.repo),
+  );
+  for (const form of ['["pair", "wep"]', ['["pair", "wep"]']]) {
+    let jsonTextError = '';
+    try {
+      m.planEnvAdd({ name: 'unit-x', repo: form });
+    } catch (e) {
+      jsonTextError = e.message;
+    }
+    report(
+      "a repo list arriving as its JSON text fails loud naming the encoding, never 'unknown repo'",
+      jsonTextError.includes('JSON text') &&
+        jsonTextError.includes('["pair", "wep"]') &&
+        !jsonTextError.startsWith('unknown repo'),
+      jsonTextError.split('\n')[0],
+    );
+  }
+  threw = false;
+  try {
+    m.planEnvAdd({ name: 'unit-x', repo: ['pair', 'nope'] });
+  } catch (e) {
+    threw = e.message.includes("unknown repo 'nope'");
+  }
+  report('plain unknown names among valid ones are still rejected as unknown repo', threw);
+
   console.log('env-manager: port plan shapes');
   report(
     'pair plan publishes the pas range 17002-17009',

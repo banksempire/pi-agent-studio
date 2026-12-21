@@ -289,7 +289,7 @@ function writeSessionFile(name) {
     const schedulerInfo = {
       running: 1,
       waiting: 2,
-      limits: { globalMax: 2, providerMax: 2, modelMax: 1 },
+      limits: { globalMax: 10, providerMax: 4, modelMax: 4 },
     };
     const jobConfigPatches = [];
     await page.route('**/api/scheduler/config', async (route) => {
@@ -417,9 +417,7 @@ function writeSessionFile(name) {
     const schedNote = await page.locator('.jobs-note').textContent();
     report(
       'the tab surfaces the scheduler concurrency line',
-      schedNote.includes('1 running') &&
-        schedNote.includes('2 waiting for a slot') &&
-        schedNote.includes('1 per model'),
+      schedNote.trim() === '1 running · 2 waiting · limits 10 global / 4 per provider / 4 per model',
       String(schedNote),
     );
 
@@ -1040,10 +1038,13 @@ function writeSessionFile(name) {
       capVals.steppers === 3 &&
         capVals.btns === 6 &&
         capVals.saveButtons === 0 &&
-        capVals.subTitle.includes('Concurrent Job') &&
+        capVals.subTitle.includes('Concurrent LLM requests') &&
         capVals.text.includes('Global') &&
         capVals.text.includes('Per Provider') &&
-        capVals.text.includes('Per Model'),
+        capVals.text.includes('Per Model') &&
+        capVals.text.includes('Global concurrent LLM requests') &&
+        capVals.text.includes('Concurrent LLM requests per provider') &&
+        capVals.text.includes('Concurrent LLM requests per model'),
       JSON.stringify(capVals).slice(0, 200),
     );
     await page.locator('.sf-stepper-input-btn').first().click();
@@ -1055,18 +1056,18 @@ function writeSessionFile(name) {
     );
     report(
       'the spinner buttons step the cap value within bounds',
-      JSON.stringify(stepped) === JSON.stringify(['3', '2', '1']),
+      JSON.stringify(stepped) === JSON.stringify(['11', '4', '4']),
       JSON.stringify(stepped),
     );
     report(
       'cap changes save in real time without a save button',
       jobConfigPatches.length === 1 &&
-        jobConfigPatches[0].globalMax === 3 &&
-        jobConfigPatches[0].providerMax === 2 &&
-        jobConfigPatches[0].modelMax === 1,
+        jobConfigPatches[0].globalMax === 11 &&
+        jobConfigPatches[0].providerMax === 4 &&
+        jobConfigPatches[0].modelMax === 4,
       JSON.stringify(jobConfigPatches),
     );
-    await page.locator('[data-sub-body="scheduler-prefs"] input[type="number"]').first().fill('4');
+    await page.locator('[data-sub-body="scheduler-prefs"] input[type="number"]').first().fill('32');
     await page.locator('[data-sub-body="scheduler-prefs"] input[type="number"]').first().press('Enter');
     await delay(1200);
     const capAfter = await page.evaluate(() =>
@@ -1076,15 +1077,15 @@ function writeSessionFile(name) {
     );
     report(
       'the caps re-sync from the refreshed scheduler state after save',
-      JSON.stringify(capAfter) === JSON.stringify(['4', '2', '1']),
+      JSON.stringify(capAfter) === JSON.stringify(['32', '4', '4']),
       JSON.stringify(capAfter),
     );
     report(
       'further edits patch again with the debounced autosave',
       jobConfigPatches.length === 2 &&
-        jobConfigPatches[1].globalMax === 4 &&
-        jobConfigPatches[1].providerMax === 2 &&
-        jobConfigPatches[1].modelMax === 1,
+        jobConfigPatches[1].globalMax === 32 &&
+        jobConfigPatches[1].providerMax === 4 &&
+        jobConfigPatches[1].modelMax === 4,
       JSON.stringify(jobConfigPatches),
     );
     await page.locator('.sf-panel-tab', { hasText: 'Detail' }).click();

@@ -1,10 +1,8 @@
 import { countCronMatches, nextCronTime } from './cron.mjs';
-import { normLimit, SlotGovernor } from './governor.mjs';
 import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 
 export const SCHEDULER_TICK_MS = 30_000;
 const TIMER_MAX_MS = 2 ** 31 - 1;
-export const DEFAULT_SCHED_LIMITS = { globalMax: 2, providerMax: 2, modelMax: 1 };
 const ALWAYS_OPEN_PEAK = { isPeakAt: () => false, nextOpenAt: (_p, _m, fromMs) => fromMs };
 const DEFER_FALLBACK_MS = 24 * 3600_000;
 const DEFER_MIN_MS = 60_000;
@@ -56,31 +54,17 @@ export class Scheduler {
   #onEvent;
   #tickMs;
   #peak;
-  #governor;
+  #liveRuns = 0;
   #interval = null;
   #timer = null;
   #ticking = false;
 
-  constructor({
-    journal,
-    registry,
-    onEvent = null,
-    tickMs = SCHEDULER_TICK_MS,
-    peak = null,
-    limits = {},
-  } = {}) {
+  constructor({ journal, registry, onEvent = null, tickMs = SCHEDULER_TICK_MS, peak = null } = {}) {
     this.#journal = journal;
     this.#registry = registry;
     this.#onEvent = onEvent;
     this.#tickMs = tickMs;
     this.#peak = peak ?? ALWAYS_OPEN_PEAK;
-    const globalMax = normLimit(limits.globalMax, DEFAULT_SCHED_LIMITS.globalMax);
-    this.#governor = new SlotGovernor({
-      globalMax,
-      providerMax: normLimit(limits.providerMax, DEFAULT_SCHED_LIMITS.providerMax),
-      modelMax: normLimit(limits.modelMax, DEFAULT_SCHED_LIMITS.modelMax),
-      perCallerMax: limits.perCallerMax,
-    });
   }
 
   start() {
@@ -116,8 +100,7 @@ export class Scheduler {
     }
     if (earliest === null) return;
     const rawDelay = earliest - Date.now();
-    const delayMs =
-      rawDelay < 0 && this.#governor.size > 0 ? this.#tickMs : Math.max(0, Math.min(rawDelay, TIMER_MAX_MS));
+    const delayMs = Math.max(0, Math.min(rawDelay, TIMER_MAX_MS));
     this.#timer = setTimeout(() => {
       this.#timer = null;
       this.tick().catch((e) => console.error('[scheduler] timer tick failed:', e?.message ?? e));
@@ -147,9 +130,7 @@ export class Scheduler {
           this.#deferPastPeak(job, now);
           continue;
         }
-        const slot = this.#acquire(job);
-        if (!slot) continue;
-        this.#launch(job, now, slot);
+        this.#launch(job, now);
       }
     } finally {
       this.#ticking = false;
@@ -181,11 +162,10 @@ export class Scheduler {
     );
   }
 
-  #launch(job, now, slot) {
+  #launch(job, now) {
     this.fire(job, now)
       .catch((e) => console.error(`[scheduler] fire '${job.name}' failed:`, e?.message ?? e))
       .finally(() => {
-        this.#release(slot);
         this.tick().catch((e) => console.error('[scheduler] retry tick failed:', e?.message ?? e));
       });
   }
@@ -220,19 +200,24 @@ export class Scheduler {
   }
 
   async #deliverAndFinish(job, runId) {
-    let result;
+    this.#liveRuns += 1;
     try {
-      result = await this.#deliver(job, runId);
-    } catch (e) {
-      const msg = String(e?.message ?? e);
-      if (runId !== null) this.#journal.finishRun(runId, 'error', msg);
-      this.#emit('failed', job, runId, msg);
-      console.error(`[scheduler] job '${job.name}' failed: ${msg}`);
-      return { ok: false, runId, error: msg };
+      let result;
+      try {
+        result = await this.#deliver(job, runId);
+      } catch (e) {
+        const msg = String(e?.message ?? e);
+        if (runId !== null) this.#journal.finishRun(runId, 'error', msg);
+        this.#emit('failed', job, runId, msg);
+        console.error(`[scheduler] job '${job.name}' failed: ${msg}`);
+        return { ok: false, runId, error: msg };
+      }
+      if (runId !== null) this.#journal.finishRun(runId, 'ok', '');
+      this.#emit('finished', job, runId, '', result?.sessionFile);
+      return { ok: true, runId, sessionFile: result?.sessionFile };
+    } finally {
+      this.#liveRuns -= 1;
     }
-    if (runId !== null) this.#journal.finishRun(runId, 'ok', '');
-    this.#emit('finished', job, runId, '', result?.sessionFile);
-    return { ok: true, runId, sessionFile: result?.sessionFile };
   }
 
   async #deliver(job, runId) {
@@ -271,12 +256,7 @@ export class Scheduler {
   async runNow(jobId) {
     const job = this.#journal.getJob(jobId);
     if (!job) return { ok: false, error: 'job not found' };
-    const slot = await this.#waitForSlot(job);
-    try {
-      return await this.fire(job, Date.now(), { manual: true });
-    } finally {
-      this.#governor.release(slot);
-    }
+    return this.fire(job, Date.now(), { manual: true });
   }
 
   runNowDetached(jobId) {
@@ -290,50 +270,18 @@ export class Scheduler {
   }
 
   #runDetached(job, runId) {
-    this.#waitForSlot(job)
-      .then((slot) =>
-        this.#deliverAndFinish(this.#journal.getJob(job.id) ?? job, runId).finally(() => {
-          this.#governor.release(slot);
-        }),
-      )
-      .catch((e) => {
-        const msg = String(e?.message ?? e);
-        if (runId !== null) this.#journal.finishRun(runId, 'error', msg);
-        console.error(`[scheduler] manual fire '${job.name}' failed: ${msg}`);
-      });
-  }
-
-  #acquire(job) {
-    return this.#governor.tryAcquire(jobModelKey(job));
-  }
-
-  #release(slot) {
-    this.#governor.release(slot);
-  }
-
-  async #waitForSlot(job) {
-    return this.#governor.waitForSlot(jobModelKey(job));
+    this.#deliverAndFinish(this.#journal.getJob(job.id) ?? job, runId).catch((e) => {
+      const msg = String(e?.message ?? e);
+      if (runId !== null) this.#journal.finishRun(runId, 'error', msg);
+      console.error(`[scheduler] manual fire '${job.name}' failed: ${msg}`);
+    });
   }
 
   async idle() {
     for (;;) {
-      if (this.#governor.size === 0 && !this.#ticking) return;
-      const changed = new Promise((resolve) => this.#governor.onChange(resolve));
-      const nudge = new Promise((resolve) => setTimeout(resolve, 25));
-      await Promise.race([changed, nudge]);
+      if (this.#liveRuns === 0 && !this.#ticking) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
     }
-  }
-
-  stats() {
-    return {
-      running: this.#governor.size,
-      waiting: this.#journal.dueJobs(Date.now()).length,
-      limits: this.#governor.limits,
-    };
-  }
-
-  setLimits(next = {}) {
-    this.#governor.setLimits(next ?? {});
   }
 
   #emit(action, job, runId, error = '', sessionFile = '') {

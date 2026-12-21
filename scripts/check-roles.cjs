@@ -563,7 +563,6 @@ const tierFixture = () => ({
   const askManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === 'p1' ? { sessionManager: { getCwd: () => PROJ } } : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     resolveTierConfig: tierFixture,
   });
   const askTool = askManager.toolsFor('p1').find((t) => t.name === 'ask');
@@ -788,7 +787,6 @@ const tierFixture = () => ({
   const sessionAskManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === 'p2' ? sessionParent : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     resolveTierConfig: tierFixture,
   });
   const sessionAskTool = sessionAskManager.toolsFor('p2').find((t) => t.name === 'ask');

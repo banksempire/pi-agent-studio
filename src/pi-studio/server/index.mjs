@@ -8,7 +8,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
 import { setEnvWorkspaceRoot } from '../../pi-nest/src/env-manager.mjs';
 import { createForumStore, ForumError, resolveForumDir } from '../../pi-nest/src/forum-store.mjs';
-import { SlotGovernor } from '../../pi-nest/src/governor.mjs';
 import { openJournal } from '../../pi-nest/src/journal.mjs';
 import { ensureLayout, layoutPaths } from '../../pi-nest/src/layout.mjs';
 import { createLocalClient } from '../../pi-nest/src/local-client.mjs';
@@ -20,12 +19,14 @@ import {
   SdkAuthUnavailableError,
 } from '../../pi-nest/src/models.mjs';
 import { AgentRegistry, WATCHDOG_INTERVAL_MS } from '../../pi-nest/src/registry.mjs';
+import { RequestPool } from '../../pi-nest/src/request-pool.mjs';
 import { computeNextDue, Scheduler } from '../../pi-nest/src/scheduler.mjs';
 import {
   configureSessionPaths,
   extractImages,
   hashId,
   plainText,
+  sdk,
   textOf,
   usageTokensOf,
 } from '../../pi-nest/src/sdk-bridge.mjs';
@@ -69,6 +70,7 @@ configureSessionPaths({ sessionsRoot: SESSIONS_ROOT, newChatCwd: NEW_CHAT_CWD })
 let registry = null;
 let journal = null;
 let subagents = null;
+let requestPool = null;
 let forumStore = null;
 let client;
 if (process.env.PI_STUDIO_CLIENT_MODULE) {
@@ -79,15 +81,20 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
     spillPath: SPILL_PATH,
     legacyStatesPath: STATES_PATH,
   });
-  registry = new AgentRegistry({ journal });
-  const schedulerLimits = journal.loadSchedulerConfig();
-  const governor = new SlotGovernor(schedulerLimits);
+  requestPool = new RequestPool(journal.loadSchedulerConfig());
+  const modelRuntime = sdk.ModelRuntime
+    ? await sdk.ModelRuntime.create({
+        authPath: path.join(layoutPaths().agentDir, 'auth.json'),
+        modelsPath: path.join(layoutPaths().agentDir, 'models.json'),
+      })
+    : null;
+  if (modelRuntime) requestPool.attach(modelRuntime);
+  registry = new AgentRegistry({ journal, requestPool });
   forumStore = createForumStore({ dir: resolveForumDir(), telemetryDb: DB_PATH });
   subagents = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => registry.liveSession(id),
-    limits: schedulerLimits,
-    governor,
+    requestPool,
     resolveTierConfig: () => modelTiers.get(),
     forumStore,
   });
@@ -1795,7 +1802,7 @@ const server = createServer(async (req, res) => {
 
     if (p === '/api/auth' && req.method === 'GET') {
       try {
-        const providers = await listAuthProviders();
+        const providers = await listAuthProviders(registry?.modelRuntime);
         sendJson(res, 200, { providers });
       } catch (e) {
         if (e instanceof SdkAuthUnavailableError) return sendJson(res, 503, { error: e.message });
@@ -1812,7 +1819,7 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'provider and apiKey required' });
       }
       try {
-        await addApiKey(provider, apiKey);
+        await addApiKey(provider, apiKey, registry?.modelRuntime);
         sendJson(res, 200, { ok: true, provider });
       } catch (e) {
         if (e instanceof SdkAuthUnavailableError) return sendJson(res, 503, { error: e.message });
@@ -1829,7 +1836,7 @@ const server = createServer(async (req, res) => {
       provider = provider.trim();
       if (!provider) return sendJson(res, 400, { error: 'provider required' });
       try {
-        await removeApiKey(provider);
+        await removeApiKey(provider, registry?.modelRuntime);
         sendJson(res, 200, { ok: true });
       } catch (e) {
         if (e instanceof SdkAuthUnavailableError) return sendJson(res, 503, { error: e.message });
@@ -2044,7 +2051,7 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 503, { error: 'scheduler unavailable (stub client mode)' });
       const body = await readBody(req);
       const patch = {};
-      for (const key of ['globalMax', 'providerMax', 'modelMax', 'perCallerMax']) {
+      for (const key of ['globalMax', 'providerMax', 'modelMax']) {
         const n = Number(body?.[key]);
         if (Number.isInteger(n) && n >= 1) patch[key] = n;
       }
@@ -2052,9 +2059,9 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'no valid limits (integers >= 1) in body' });
       if (!journal.saveSchedulerConfig(patch))
         return sendJson(res, 500, { error: 'failed to persist scheduler config' });
-      scheduler.setLimits(patch);
+      requestPool.setLimits(patch);
       subagents?.setLimits(patch);
-      sendJson(res, 200, { config: scheduler.stats().limits });
+      sendJson(res, 200, { config: requestPool.limits });
       return;
     }
 
@@ -2062,7 +2069,7 @@ const server = createServer(async (req, res) => {
       if (!journal) return sendJson(res, 503, { error: 'scheduler unavailable (stub client mode)' });
       sendJson(res, 200, {
         jobs: journal.listJobs().map((j) => ({ ...j, lastRun: journal.lastRun(j.id) })),
-        scheduler: scheduler ? scheduler.stats() : null,
+        scheduler: scheduler ? { ...journal.runCounts(), limits: requestPool.limits } : null,
       });
       return;
     }
@@ -2868,7 +2875,6 @@ if (journal && registry) {
       emit({ type: 'job_event', action, jobId: job?.id ?? '', runId: runId ?? null, error, sessionFile });
     },
     peak: peakGate,
-    limits: journal.loadSchedulerConfig(),
   });
   scheduler.start();
 }

@@ -92,13 +92,14 @@ export function allModelsOf(runtime, keyedProviders) {
   }
 }
 
-async function fetchCatalog(cwd) {
+async function fetchCatalog(cwd, modelRuntime) {
   const sm = sdk.SessionManager.inMemory(cwd);
   const resourceOpts = await buildSessionResourceOptions(cwd);
   const { session } = await sdk.createAgentSession({
     sessionManager: sm,
     agentDir: layoutPaths().agentDir,
     ...resourceOpts,
+    modelRuntime,
   });
   try {
     const models = await session.modelRuntime.getAvailable().catch(() => []);
@@ -127,7 +128,7 @@ function catalogEntryOf(data) {
   };
 }
 
-async function catalogFor(cwd) {
+async function catalogFor(cwd, modelRuntime) {
   const key = cwd ?? NEW_CHAT_CWD;
   const hit = catalogs.get(key);
   if (hit && Date.now() - hit.at <= CATALOG_TTL_MS) return hit;
@@ -135,7 +136,7 @@ async function catalogFor(cwd) {
   if (pending && pending.gen === catalogGeneration) return pending.p;
   const gen = catalogGeneration;
   const p = (async () => {
-    const data = await fetchCatalog(key);
+    const data = await fetchCatalog(key, modelRuntime);
     const entry = catalogEntryOf(data);
     if (gen === catalogGeneration) {
       catalogs.set(key, entry);
@@ -290,7 +291,7 @@ export async function applyImplicitNewChatDefault(registry, file) {
     if (explicitDefault()) return;
     const latest = latestChatModel();
     if (!latest) return;
-    const cat = await catalogFor(p.cwd);
+    const cat = await catalogFor(p.cwd, registry.modelRuntime);
     const hit = findModel(cat.models, `${latest.provider}/${latest.model}`);
     if (hit) registry.setPendingModel(file, hit, null);
   } catch {}
@@ -298,7 +299,7 @@ export async function applyImplicitNewChatDefault(registry, file) {
 
 export async function getModelsData(registry, file) {
   if (!file) {
-    const cat = await catalogFor(NEW_CHAT_CWD);
+    const cat = await catalogFor(NEW_CHAT_CWD, registry.modelRuntime);
     return {
       models: cat.serialized,
       allModels: cat.serializedAll ?? cat.serialized.map((m) => ({ ...m, hasAuth: true })),
@@ -309,7 +310,7 @@ export async function getModelsData(registry, file) {
   }
   const pending = registry.pendingInfo(file);
   if (pending) {
-    const cat = await catalogFor(pending.cwd);
+    const cat = await catalogFor(pending.cwd, registry.modelRuntime);
     return {
       models: cat.serialized,
       allModels: cat.serializedAll ?? cat.serialized.map((m) => ({ ...m, hasAuth: true })),
@@ -332,13 +333,14 @@ export async function getModelsData(registry, file) {
   };
 }
 
-export async function refreshCatalog() {
+export async function refreshCatalog(modelRuntime) {
   const sm = sdk.SessionManager.inMemory(NEW_CHAT_CWD);
   const resourceOpts = await buildSessionResourceOptions(NEW_CHAT_CWD);
   const { session } = await sdk.createAgentSession({
     sessionManager: sm,
     agentDir: layoutPaths().agentDir,
     ...resourceOpts,
+    modelRuntime,
   });
   try {
     const controller = new AbortController();
@@ -384,13 +386,14 @@ function requireRuntimeMethod(runtime, method) {
   }
 }
 
-async function withAuthRuntime(fn) {
+async function withAuthRuntime(fn, modelRuntime) {
   const sm = sdk.SessionManager.inMemory(NEW_CHAT_CWD);
   const resourceOpts = await buildSessionResourceOptions(NEW_CHAT_CWD);
   const { session } = await sdk.createAgentSession({
     sessionManager: sm,
     agentDir: layoutPaths().agentDir,
     ...resourceOpts,
+    modelRuntime,
   });
   try {
     return await fn(session.modelRuntime);
@@ -423,7 +426,7 @@ function loginInteraction(providerId, apiKey) {
   };
 }
 
-export async function listAuthProviders() {
+export async function listAuthProviders(modelRuntime) {
   return withAuthRuntime(async (runtime) => {
     requireRuntimeMethod(runtime, 'listCredentials');
     const keyed = new Set((await runtime.listCredentials()).map((entry) => entry.providerId));
@@ -431,10 +434,10 @@ export async function listAuthProviders() {
       typeof runtime.getProviders === 'function' ? runtime.getProviders().map((p) => String(p.id)) : [];
     const ids = new Set([...known, ...keyed]);
     return [...ids].sort((a, b) => a.localeCompare(b)).map((id) => ({ id, hasKey: keyed.has(id) }));
-  });
+  }, modelRuntime);
 }
 
-export async function addApiKey(provider, apiKey) {
+export async function addApiKey(provider, apiKey, modelRuntime) {
   const id = String(provider ?? '').trim();
   const key = String(apiKey ?? '').trim();
   if (!id) throw new Error('provider required');
@@ -443,20 +446,20 @@ export async function addApiKey(provider, apiKey) {
     requireRuntimeMethod(runtime, 'login');
     await runtime.login(id, 'api_key', loginInteraction(id, key));
     invalidateCatalogCache();
-  });
+  }, modelRuntime);
 }
 
-export async function removeApiKey(provider) {
+export async function removeApiKey(provider, modelRuntime) {
   const id = String(provider ?? '').trim();
   if (!id) throw new Error('provider required');
   return withAuthRuntime(async (runtime) => {
     requireRuntimeMethod(runtime, 'logout');
     await runtime.logout(id);
     invalidateCatalogCache();
-  });
+  }, modelRuntime);
 }
 
-export async function setDefaultModel({ model, thinkLevel }) {
+export async function setDefaultModel({ model, thinkLevel }, modelRuntime) {
   const level =
     thinkLevel === undefined || thinkLevel === null || thinkLevel === '' ? null : String(thinkLevel);
   if (level && !VALID_LEVELS.includes(level)) throw new Error(`Unknown thinking level "${level}"`);
@@ -484,7 +487,7 @@ export async function setDefaultModel({ model, thinkLevel }) {
     if (errs.length) throw new Error(errs.map((e) => e?.message ?? String(e)).join('; '));
   }
   catalogs.delete(NEW_CHAT_CWD);
-  const entry = await catalogFor(NEW_CHAT_CWD);
+  const entry = await catalogFor(NEW_CHAT_CWD, modelRuntime);
   return {
     errors: [],
     models: entry.serialized,
@@ -525,7 +528,7 @@ export async function setSessionModel(registry, { file, model, thinkLevel }) {
 
   const pending = registry.pendingInfo(file);
   if (pending) {
-    const cat = await catalogFor(pending.cwd);
+    const cat = await catalogFor(pending.cwd, registry.modelRuntime);
     if (model) {
       const hit = findModel(cat.models, model);
       if (!hit) throw new Error(`No model matches "${model}"`);

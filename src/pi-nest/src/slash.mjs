@@ -28,6 +28,7 @@ async function forkSession(registry, live, targetLeafId) {
     sessionManager: sdk.SessionManager.open(forkedPath),
     agentDir: layoutPaths().agentDir,
     ...resourceOpts,
+    modelRuntime: registry.modelRuntime,
   });
   registry.attach(forkedPath, session);
   return forkedPath;

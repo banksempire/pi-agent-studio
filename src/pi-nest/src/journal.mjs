@@ -293,6 +293,12 @@ export function openJournal(dbPath, { spillPath = null, legacyStatesPath = null 
       "UPDATE job_runs SET status = 'interrupted', error = ?, finished_at = ? WHERE status = 'queued'",
     ),
     runList: db.prepare('SELECT * FROM job_runs WHERE job_id = ? ORDER BY id DESC LIMIT ?'),
+    runCounts: db.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN started_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS running,
+        COALESCE(SUM(CASE WHEN started_at IS NULL THEN 1 ELSE 0 END), 0) AS waiting
+      FROM job_runs WHERE status = 'queued'
+    `),
     runsDeleteJob: db.prepare('DELETE FROM job_runs WHERE job_id = ?'),
     lastRunByJob: db.prepare(
       'SELECT * FROM job_runs WHERE id = (SELECT MAX(id) FROM job_runs WHERE job_id = ?)',
@@ -805,6 +811,15 @@ export function openJournal(dbPath, { spillPath = null, legacyStatesPath = null 
       } catch (e) {
         warn('listRuns', e);
         return [];
+      }
+    },
+    runCounts() {
+      try {
+        const r = stmt.runCounts.get();
+        return { running: Number(r.running) || 0, waiting: Number(r.waiting) || 0 };
+      } catch (e) {
+        warn('runCounts', e);
+        return { running: 0, waiting: 0 };
       }
     },
     lastRun(jobId) {

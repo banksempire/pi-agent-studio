@@ -110,7 +110,7 @@ export function createLocalClient(registry) {
 
     async refreshCatalog() {
       try {
-        const data = await refreshCatalog();
+        const data = await refreshCatalog(registry.modelRuntime);
         return { ok: true, ...data };
       } catch (e) {
         return { ok: false, error: String(e?.message ?? e) };
@@ -119,7 +119,7 @@ export function createLocalClient(registry) {
 
     async setDefault({ model = '', thinkLevel = null } = {}) {
       try {
-        const data = await setDefaultModel({ model, thinkLevel });
+        const data = await setDefaultModel({ model, thinkLevel }, registry.modelRuntime);
         return { ok: true, ...data };
       } catch (e) {
         return { ok: false, error: String(e?.message ?? e) };

@@ -13,7 +13,6 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { buildEnvTool, dockerCliAvailable } from './env-manager.mjs';
-import { SlotGovernor } from './governor.mjs';
 import { layoutPaths } from './layout.mjs';
 import { showPaged } from './paging.mjs';
 import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
@@ -32,6 +31,7 @@ import {
   splitForEachEntries,
   validateSpec,
 } from './workflow-engine.mjs';
+import { WriteLane } from './write-lane.mjs';
 
 export const SUBAGENTS_DIRNAME = '_subagents';
 export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read', 'sandbox'];
@@ -239,13 +239,12 @@ function capBoardResult(text, remedy) {
 export function createSubagentManager({
   sessionsRoot,
   getSession = () => null,
-  limits = {},
-  governor: sharedGovernor = null,
+  requestPool = null,
   resolveTierConfig = null,
   loadRoles: rolesLoaderOption = null,
   forumStore = null,
 } = {}) {
-  const governor = sharedGovernor ?? new SlotGovernor(limits);
+  const writeLanes = new WriteLane();
   const rolesLoader = rolesLoaderOption ?? loadRoles;
   const runs = new Map();
   const byParent = new Map();
@@ -403,7 +402,7 @@ export function createSubagentManager({
       sessionManager: sm,
       agentDir: layoutPaths().agentDir,
       resourceLoader: loader,
-      modelRuntime: modelRuntime ?? parent?.modelRuntime,
+      modelRuntime: requestPool?.runtimeFor('sub') ?? modelRuntime ?? parent?.modelRuntime,
       model: model ?? parent?.model ?? undefined,
       thinkingLevel: thinkingLevel ?? undefined,
       tools: [...(run.mode === 'write' ? CHILD_TOOLS_WRITE : CHILD_TOOLS), ...childGrants],
@@ -462,10 +461,10 @@ export function createSubagentManager({
     run.status = 'queued';
     feed.status(run.status);
     const writeLane = run.mode === 'write' ? resolveRunCwd(run, parentSession) : null;
-    const slot = await governor.waitForSlot(modelKeyOf(model), writeLane, run.parent);
+    const laneSlot = writeLane ? await writeLanes.waitForSlot(writeLane) : null;
     if (run.status === 'aborted') {
       run.error = run.error || 'parent aborted while queued';
-      governor.release(slot);
+      writeLanes.release(laneSlot);
       run.finishedAt = Date.now();
       release(run);
       feed.status(run.status);
@@ -512,7 +511,7 @@ export function createSubagentManager({
       run.status = 'failed';
       run.error = String(e?.message ?? e);
     } finally {
-      governor.release(slot);
+      writeLanes.release(laneSlot);
       run.finishedAt = Date.now();
       run.childSession = null;
       release(run);
@@ -1119,7 +1118,7 @@ export function createSubagentManager({
         'by JSON array or lines (up to 16 entries) and runs once per entry with {{item}}. Deterministic: the engine executes the plan, no runtime replanning.',
         "Child tools: read nodes get read/grep/find/ls + forum-read (and sandbox when Docker is available); write nodes add edit/write/bash; a role's `ask` grant adds ask.",
         "Workflow children cannot spawn children, have no forum-write (findings stay in their final message), and never commit, push, branch, or create worktrees; a role whose `tools:` lists `ask` grants the child `ask` - the only grant children honour - reaching the main session's companion set, never children of its own.",
-        'Governor: shared concurrency caps (FIFO admission, perCallerMax fairness while another caller is active); writePerCwd is pinned to 1 (same-cwd writes serialize; extras queue).',
+        'Pool: every LLM request of every session passes one backend-wide request pool (caps global 10 · provider 4 · model 4 by default; main-class requests — chat sessions and jobs — are served before sub-class requests — workflow children and companions — FIFO within each class, no preemption); a slot is held only while a model response streams, and Stop removes a queued request. writePerCwd is pinned to 1 (same-cwd writes serialize; extras queue).',
         'Write nodes must each get their own task-worktree cwd (manuals load from cwd upward); the main agent (or a companion holding workflow) owns version control and merges.',
         "Every node's final message comes back inline and in full in the result - the output node first, then every other node headed by node id and status,",
         'forEach items stacked #1…#n, failed and skipped nodes carrying their error inline; nothing is capped and no report file is written -',
@@ -1400,7 +1399,7 @@ export function createSubagentManager({
               sessionManager: sm,
               agentDir: layoutPaths().agentDir,
               resourceLoader: loader,
-              modelRuntime: parent?.modelRuntime,
+              modelRuntime: requestPool?.runtimeFor('sub') ?? parent?.modelRuntime,
               model: resolved.model,
               thinkingLevel: resolved.thinking?.level ?? undefined,
               tools,
@@ -2145,7 +2144,7 @@ export function createSubagentManager({
   }
 
   function setLimits(next) {
-    governor.setLimits(next ?? {});
+    requestPool?.setLimits(next ?? {});
   }
 
   return {

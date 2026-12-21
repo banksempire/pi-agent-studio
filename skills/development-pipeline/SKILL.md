@@ -64,7 +64,7 @@ Run by the coordinator companion, from the hand-off to the exit report.
 **Loop and exit**
 
 - Check → Act repeats, and each fix round is checked again: leave as soon as no blocker stands, two fix rounds at most. A blocker still standing after the second goes in the report.
-- Exit, once the acceptance criteria pass, the tests, checks and linter are green and the work is committed on the dev branch. Report to the consultant: the paths of the record, its formal documents and the plan, each acceptance criterion with its evidence, the review port (or the diff, for docs-only work), the environment's name for `env rm`, and anything deferred.
+- Exit, once the acceptance criteria pass, the tests, checks and linter are green and the work is committed on the dev branch. Report to the consultant: the paths of the record, its formal documents and the plan, each acceptance criterion with its evidence, the review port (or the diff, for docs-only work), the reviewer's findings, the environment's name for `env rm`, and anything deferred.
 
 ## The debug loop
 
@@ -72,7 +72,7 @@ Five phases for a bug whose root cause is unknown: Observe, Hypothesis, Test, Fi
 
 **Branch first - the coordinator**
 
-- `env add`: the branch is cut from main's HEAD, and reproduction, experiments and the fix all happen on it or on sub-branches of it - a throwaway worktree per experiment or bisect checkout and a task worktree for the fix, each provisioned per the repository manual's recipe. If main moves, the branch does not follow; the merge reconciles.
+- `env add`: the branch is cut from main's HEAD, and reproduction, experiments and the fix all happen on it or on sub-branches of it - a disposable worktree per experiment or bisect checkout and a task worktree for the fix, each provisioned per the repository manual's recipe. If main moves, the branch does not follow; the merge reconciles.
 
 **Observe - coordinator, `coder`, `explorer`**
 
@@ -83,13 +83,13 @@ Five phases for a bug whose root cause is unknown: Observe, Hypothesis, Test, Fi
 **Hypothesis - the coordinator**
 
 - Start from the most promising hypothesis - the one the evidence most strongly supports, not the one that is easiest to test. State it so it can fail: the observable outcome that would kill it.
-- Keep a ledger as `ledger.md` beside the plan, never committed - hypothesis × experiment × outcome, with the discarded ones and what killed them; one update per turn. It is how a fresh coordinator picks the loop up.
+- Keep a ledger as `ledger.md` in the dev worktree of the repository the work mainly touches - where a PDCA plan would sit - never committed - hypothesis × experiment × outcome, with the discarded ones and what killed them; one update per turn. It is how a fresh coordinator picks the loop up.
 - Read the actual code path at the failing revision, not memory of it. A killed hypothesis hands over to the next most promising one. Two experiments in a row surprise you → the mental model is wrong: step back and form a new one before a third.
 
 **Test - `coder`, one experiment per child**
 
 - Pick the experiment that settles the current hypothesis - by how much it promises, not by how easy it is, and one that can prove it wrong, never only confirm it. `git bisect` is the archetype: every run halves the space whichever way it goes. Along the boundaries first: recent changes, system layers, reduced inputs.
-- Each experiment runs in its own throwaway worktree - a bisect checks out commits and would dirty the branch - and reports the raw output plus whether the outcome keeps or kills the hypothesis. Its branch is never merged; delete it once the experiment is dead.
+- Each experiment runs in its own disposable worktree - a bisect checks out commits and would dirty the branch - and reports the raw output plus whether the outcome keeps or kills the hypothesis. Its branch is never merged; delete it once the experiment is dead.
 
 **Fix - `coder`**
 
@@ -98,7 +98,7 @@ Five phases for a bug whose root cause is unknown: Observe, Hypothesis, Test, Fi
 
 **Verify - `reviewer`, always**
 
-- A fresh `reviewer` that never saw the fix gets the symptom, the reproducer's content (not just its path), the ledger, the fix's commit range and the path of a disposable worktree the coordinator creates off the branch and removes afterwards. Spawn it as a write node: the mutation check reverts files. It reads the diff and runs the code itself and never works on the branch itself; it judges the fix against the cause and runs the machine gates and the debris sweep - the role carries the rubric.
+- A fresh `reviewer` that never saw the fix gets the symptom, the reproducer's content (not just its path), the ledger, the fix's commit range and the path of a disposable worktree the coordinator creates off the branch, provisioned per the repository manual's recipe, and removes afterwards. Spawn it as a write node: the mutation check reverts files. It reads the diff and runs the code itself and never works on the branch itself; it judges the fix against the cause and runs the machine gates and the debris sweep - the role carries the rubric.
 - Not a hotfix, not a suppressed test: the reviewer names the cause in one sentence, then checks that the fix acts where the cause lives rather than where the symptom surfaced, and that no test was rewritten, loosened or skipped to make the failure disappear. If the bug came back, the failure should be louder, not silent.
 - Mutation check: copy the fixed files aside, revert the fix, run the affected suite - the regression test must fail; restore and cmp-verify byte-identical before anything else. An unexpected pass → restore first, investigate second.
 - Every finding is a blocker, a minor or a nit.

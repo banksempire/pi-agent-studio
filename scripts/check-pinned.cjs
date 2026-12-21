@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { chromium } = createRequire(path.join(__dirname, '..', 'package.json'))('playwright');
+const { isInducedResourceLine } = require('./lib/induced-resource-line.cjs');
 const {
   assertMemoryHeadroom,
   installStackCleanup,
@@ -191,7 +192,9 @@ async function openRowMenu(page, scopeSel, label) {
 function collectPageErrors(page, errors) {
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+    if (m.type() !== 'error') return;
+    if (isInducedResourceLine(m, '/api/pins', [500])) return;
+    errors.push(`console: ${m.text()}`);
   });
 }
 
@@ -354,6 +357,53 @@ function collectPageErrors(page, errors) {
       'P6 Unpin moves the chat back into Chat History',
       (await pinnedItems(page).count()) === 0 && (await historyItems(page).count()) === 2,
       `pinned=${await pinnedItems(page).count()} history=${await historyItems(page).count()}`,
+    );
+
+    await page.locator(`${historyBody} .sf-pl-item`, { hasText: 'Pin-A' }).first().click({ force: true });
+    await page.waitForSelector('.chat-window', { timeout: 20000 });
+    await delay(500);
+    let pinProbeHits = 0;
+    await page.route('**/api/pins', (route) => {
+      pinProbeHits += 1;
+      route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'pin probe failure' }),
+      });
+    });
+    await openRowMenu(page, historyBody, 'Pin-A');
+    await (await menuRow(page, 'Pin')).click();
+    try {
+      const banner = page.locator('.chat-banner--error', { hasText: 'pin probe failure' });
+      await banner.waitFor({ timeout: 5000 });
+    } catch {}
+    const pinBannerText =
+      (await page
+        .locator('.chat-banner--error')
+        .first()
+        .textContent()
+        .catch(() => '')) ?? '';
+    await page.unroute('**/api/pins');
+    let pinRolledBack = false;
+    try {
+      await waitForFunction(
+        page,
+        (sel) =>
+          document.querySelectorAll(`${sel.pinned} .sf-pl-item`).length === 0 &&
+          document.querySelectorAll(`${sel.history} .sf-pl-item`).length === 2,
+        { pinned: pinnedBody, history: historyBody },
+        { timeout: 5000 },
+      );
+      pinRolledBack = true;
+    } catch {}
+    report(
+      'P6b a failed pin surfaces the server error in the active chat window banner and rolls back to unpinned',
+      pinProbeHits === 1 &&
+        pinRolledBack &&
+        pinBannerText.includes('pin probe failure') &&
+        (await pinnedItems(page).count()) === 0 &&
+        (await historyItems(page).count()) === 2,
+      `hits=${pinProbeHits} rolledBack=${pinRolledBack} banner="${pinBannerText.trim()}" pinned=${await pinnedItems(page).count()} history=${await historyItems(page).count()}`,
     );
 
     await openRowMenu(page, historyBody, 'Pin-A');

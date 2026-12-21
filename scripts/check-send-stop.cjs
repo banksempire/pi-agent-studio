@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { chromium } = createRequire(path.join(__dirname, '..', 'package.json'))('playwright');
+const { isInducedResourceLine } = require('./lib/induced-resource-line.cjs');
 const { writeStubClient } = require('./lib/stub-backend.cjs');
 const {
   assertMemoryHeadroom,
@@ -223,7 +224,9 @@ function writeSessionFile(name) {
       const page = await browser.newPage({ viewport: { width: vp.width, height: vp.height } });
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
       page.on('console', (m) => {
-        if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+        if (m.type() !== 'error') return;
+        if (isInducedResourceLine(m, '/api/abort', [500])) return;
+        errors.push(`console: ${m.text()}`);
       });
       await page.goto(`http://127.0.0.1:${vitePort}/`, { waitUntil: 'domcontentloaded' });
       let itemSel = '.sf-pl-item:has-text("send-stop-check")';
@@ -295,6 +298,33 @@ function writeSessionFile(name) {
         };
       })();
       report(`${tag} running + typed text → Send becomes Queue`, t4.ok, t4.why);
+
+      const t5b = await (async () => {
+        await page.locator('.chat-input').fill('');
+        for (let i = 0; i < 40; i++) {
+          if ((await stopBtn.count()) === 1) break;
+          await delay(250);
+        }
+        const back = (await stopBtn.count()) === 1;
+        if (!back) return { ok: false, why: 'stop did not come back after clearing input' };
+        await page.route('**/api/abort', (route) =>
+          route.fulfill({
+            status: 500,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'abort probe failure' }),
+          }),
+        );
+        await stopBtn.click({ force: true });
+        let bannerText = '';
+        try {
+          const banner = page.locator('.chat-banner--error', { hasText: 'abort probe failure' });
+          await banner.waitFor({ timeout: 5000 });
+          bannerText = (await banner.textContent()) ?? '';
+        } catch {}
+        await page.unroute('**/api/abort');
+        return { ok: bannerText.includes('abort probe failure'), why: `banner="${bannerText.trim()}"` };
+      })();
+      report(`${tag} a failed Stop surfaces the server error in the chat error banner`, t5b.ok, t5b.why);
 
       const t5 = await (async () => {
         await page.locator('.chat-input').fill('');

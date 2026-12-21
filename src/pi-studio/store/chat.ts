@@ -4,7 +4,7 @@ import type { WorkspaceTabDef } from '@sf/types/layout';
 import { readUiValue, removeUiValue, uiEpoch, writeUiValue } from '@sf/uiState';
 import { collectAllTabs, firstTile } from '@sf/workspace/tree';
 import { reactive, ref, watch } from 'vue';
-import { api } from '../api';
+import { api, ConnectivityError } from '../api';
 import { scheduleRefresh as scheduleForumRefresh } from '../forum';
 import type { ModelCatalogView, ModelInfo } from '../modelInfo';
 import { loadPeakHours, type PeakHourEntry } from '../peakHours';
@@ -338,10 +338,10 @@ function togglePinned(sessionId: string) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ file, pinned: nowPinned }),
-  }).catch(() => {
+  }).catch((e) => {
     if (nowPinned) state.pinnedIds.delete(sessionId);
     else state.pinnedIds.add(sessionId);
-    state.lastError = 'Could not sync pin — backend unreachable';
+    reportActionFailure(e, 'Could not sync pin');
   });
 }
 
@@ -1608,6 +1608,11 @@ export function noteVisit(sessionId: string) {
   }).catch(() => {});
 }
 
+function reportActionFailure(e: unknown, fallback: string) {
+  if (e instanceof ConnectivityError) state.lastError = `${fallback} — ${e.message}`;
+  else if (!(e instanceof TypeError)) state.lastError = String((e as Error)?.message ?? e);
+}
+
 export async function markAllRead() {
   const files: string[] = [];
   for (const s of state.sessions) {
@@ -1616,15 +1621,16 @@ export async function markAllRead() {
     files.push(s.file);
   }
   if (!esClientId || files.length === 0) return;
+  const fallback = 'Could not mark sessions read';
   try {
     const j = await api<{ ok: boolean; error?: string }>('/api/events/read', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ clientId: esClientId, files }),
     });
-    if (!j.ok) state.lastError = j.error || 'Could not mark sessions read';
+    if (!j.ok) state.lastError = j.error || fallback;
   } catch (e) {
-    if (!(e instanceof TypeError)) state.lastError = String((e as Error)?.message ?? e);
+    reportActionFailure(e, fallback);
   }
 }
 
@@ -2665,6 +2671,7 @@ export async function compactSession(sessionId: string) {
 export async function reloadContext(sessionId: string): Promise<boolean> {
   const s = findSession(sessionId);
   if (!s) return false;
+  const fallback = 'Context reload failed';
   try {
     const j = await api<any>('/api/slash', {
       method: 'POST',
@@ -2672,12 +2679,12 @@ export async function reloadContext(sessionId: string): Promise<boolean> {
       body: JSON.stringify({ file: s.file, command: 'reload' }),
     });
     if (!j.ok) {
-      state.lastError = j.error || 'Context reload failed';
+      state.lastError = j.error || fallback;
       return false;
     }
     return true;
   } catch (e) {
-    if (!(e instanceof TypeError)) state.lastError = String((e as Error)?.message ?? e);
+    reportActionFailure(e, fallback);
     return false;
   }
 }
@@ -2691,7 +2698,9 @@ export async function stopSession(sessionId: string) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ file: s.file }),
     });
-  } catch {}
+  } catch (e) {
+    reportActionFailure(e, 'Could not stop session');
+  }
 }
 
 export function appendLocalMessage(sessionId: string, msg: Partial<DisplayMessage> & { text: string }) {
@@ -2714,6 +2723,7 @@ export function closeChatView(sessionId: string) {
 export async function renameSession(sessionId: string, name: string): Promise<boolean> {
   const s = findSession(sessionId);
   if (!s || !name.trim()) return false;
+  const fallback = 'Rename failed';
   try {
     const j = await api<any>('/api/slash', {
       method: 'POST',
@@ -2721,13 +2731,13 @@ export async function renameSession(sessionId: string, name: string): Promise<bo
       body: JSON.stringify({ file: s.file, command: 'name', args: name.trim() }),
     });
     if (!j.ok) {
-      state.lastError = j.error || 'Rename failed';
+      state.lastError = j.error || fallback;
       return false;
     }
     await refreshList();
     return true;
   } catch (e) {
-    if (!(e instanceof TypeError)) state.lastError = String((e as Error)?.message ?? e);
+    reportActionFailure(e, fallback);
     return false;
   }
 }
@@ -2751,6 +2761,7 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
   if (!s) return false;
   closeChatView(sessionId);
   await postStreamSignal('/api/events/close', [s.file]);
+  const fallback = 'Delete failed';
   try {
     const j = await api<any>('/api/slash', {
       method: 'POST',
@@ -2758,7 +2769,7 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
       body: JSON.stringify({ file: s.file, command: 'delete' }),
     });
     if (!j.ok) {
-      state.lastError = j.error || 'Delete failed';
+      state.lastError = j.error || fallback;
       return false;
     }
     forgetSessionUi(s);
@@ -2766,7 +2777,7 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
     await refreshList();
     return true;
   } catch (e) {
-    if (!(e instanceof TypeError)) state.lastError = String((e as Error)?.message ?? e);
+    reportActionFailure(e, fallback);
     return false;
   }
 }

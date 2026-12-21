@@ -52,7 +52,7 @@ Run by the coordinator companion, from the hand-off to the exit report.
 **Check - reviewers**
 
 - Machine: the coordinator runs typecheck, linter and the relevant test/check suites, one suite per command.
-- Fresh eyes: a new `reviewer` that never saw the implementation, given the approved record, the plan with its acceptance criteria, and the worktree path and commit range to review - it knows only its prompt, so hand it everything. It reads the diff and runs the code itself rather than taking either second-hand; where no dev box exists, inline the diff. It trusts no claims and checks: the code against the request and engineering best practice; shortcuts and cut corners; anything broken that should not be; maintainability - simplification, decoupling, cleaner structure. The rubric lives in the `reviewer` role.
+- Fresh eyes: a new `reviewer` that never saw the implementation, spawned as a write node in a disposable worktree the coordinator cuts off the dev branch at the merged head, provisioned per the repository manual's recipe, and removes afterwards. It knows only its prompt, so hand it everything: the approved record, the plan with its acceptance criteria, the worktree path and the commit range to review. It takes the diff itself and runs the code itself. It trusts no claims and checks: the code against the request and engineering best practice; shortcuts and cut corners; anything broken that should not be; maintainability - simplification, decoupling, cleaner structure. The rubric lives in the `reviewer` role.
 - On the merged result, not task by task: sub-agents cannot see each other, so cross-task problems show only after merge. A shared library change gets one reviewer per consumer.
 - Every finding is a blocker, a minor or a nit.
 

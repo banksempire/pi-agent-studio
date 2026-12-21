@@ -159,7 +159,7 @@ async function main() {
   const { createSubagentManager, CHILD_TOOLS, CHILD_TOOLS_WRITE, REPAIR_PROMPT, mainAgentToolNames } =
     await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
   const { AgentRegistry } = await import(pathToFileURL(path.join(NEST, 'registry.mjs')).href);
-  const { SlotGovernor } = await import(pathToFileURL(path.join(NEST, 'governor.mjs')).href);
+  const { RequestPool } = await import(pathToFileURL(path.join(NEST, 'request-pool.mjs')).href);
   const { dockerCliAvailable } = await import(pathToFileURL(path.join(NEST, 'env-manager.mjs')).href);
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
   const stubPro = stub.STUB_RUNTIME_MODELS.find((m) => `${m.provider}/${m.id}` === 'stub/stub-pro');
@@ -248,7 +248,6 @@ async function main() {
   const manager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     resolveTierConfig: tierFixture,
   });
 
@@ -508,7 +507,6 @@ async function main() {
   const lateManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     resolveTierConfig: tierFixture,
   });
   const lateAsk = lateManager.toolsFor(parentId).find((t) => t.name === 'ask');
@@ -550,7 +548,6 @@ async function main() {
   const reopenManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     resolveTierConfig: movedTierFixture,
   });
   const reopenAsk = reopenManager.toolsFor(parentId).find((t) => t.name === 'ask');
@@ -689,12 +686,13 @@ async function main() {
     JSON.stringify(emptyPrompts.map((p) => p.message?.slice(0, 30))),
   );
 
-  console.log('busy, abort, governor release');
-  const sharedGov = new SlotGovernor({ globalMax: 1, providerMax: 1, modelMax: 1 });
+  console.log('busy, abort, pool stays empty');
+  const pool = new RequestPool({ globalMax: 1, providerMax: 1, modelMax: 1 });
+  pool.attach({});
   const slotManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
-    governor: sharedGov,
+    requestPool: pool,
     resolveTierConfig: tierFixture,
   });
   const slotAsk = slotManager.toolsFor(parentId).find((t) => t.name === 'ask');
@@ -712,7 +710,17 @@ async function main() {
     watcherRow?.kind === 'companion' && watcherRow?.status === 'running' && watcherRow?.label === 'watcher',
     JSON.stringify(watcherRow),
   );
-  report('an in-flight ask holds no governor slot', sharedGov.size === 0, String(sharedGov.size));
+  const watcherSessions = () => childSessions().filter((s) => s.file === compFileFor('watcher'));
+  report(
+    'an in-flight ask carries the sub-class runtime',
+    watcherSessions().length === 1 && watcherSessions()[0].modelRuntimeClass === 'sub',
+    JSON.stringify(watcherSessions().map((s) => s.modelRuntimeClass)),
+  );
+  report(
+    'an in-flight ask holds no per-run slot and no request slot',
+    pool.size === 0 && pool.stats().queued.sub === 0,
+    JSON.stringify([pool.size, pool.stats().queued.sub]),
+  );
   const busyErr = await errorOf(
     slotAsk.execute('a15', { companion: 'watcher', message: 'concurrent probe' }),
   );
@@ -739,7 +747,11 @@ async function main() {
     textOf(afterAbort) === 'scribe done',
     textOf(afterAbort),
   );
-  report('the governor is idle again', sharedGov.size === 0, String(sharedGov.size));
+  report(
+    'the pool is still empty after the ask settles',
+    pool.size === 0 && pool.stats().queued.sub === 0,
+    JSON.stringify([pool.size, pool.stats().queued.sub]),
+  );
   const idleRow = slotManager.list({}).find((r) => r.id === 'comp.watcher');
   report(
     'the companion lists as idle after the ask settles',
@@ -884,7 +896,6 @@ async function main() {
   const liveManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === liveParentFile ? liveSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     resolveTierConfig: tierFixture,
   });
   const liveAsk = liveManager.toolsFor(liveParentFile).find((t) => t.name === 'ask');
@@ -1484,7 +1495,6 @@ async function main() {
           : id === staleFile
             ? regLiveParent
             : null,
-    limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     resolveTierConfig: tierFixture,
   });
   const registry = new AgentRegistry({ journal: null });

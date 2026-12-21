@@ -562,6 +562,7 @@ export async function createAgentSession(options = {}) {
               ? `string:${options.model}`
               : null,
         modelRuntime: options.modelRuntime != null,
+        modelRuntimeClass: options.modelRuntime?.requestClass ?? null,
         tools: Array.isArray(options.tools) ? options.tools : null,
         customTools: Array.isArray(options.customTools)
           ? options.customTools.map((t) => ({

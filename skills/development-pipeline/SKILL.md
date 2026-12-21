@@ -70,57 +70,45 @@ Run by the coordinator companion, from the hand-off to the exit report.
 
 ## The debug loop
 
-Five phases for a bug whose root cause is unknown: Observe, Hypothesis, Test, Fix, Verify. The unit of progress is not a fix, it is one loop turn that eliminated uncertainty - the loop exits only when a single surviving hypothesis explains every observed fact and the fix falls out mechanically. Run by the coordinator companion from the hand-off (the symptom and the environment facts). Sub-agents do the token-heavy work - exploration, reproduction, experiments, the fix, final verification; hypotheses and decisions stay with the coordinator, a persistent companion that holds the ledger, and are never delegated to one-shot children.
+Five phases for a bug whose root cause is unknown: Observe, Hypothesis, Test, Fix, Verify. Run by the coordinator companion from the hand-off. The unit of progress is not a fix but one loop turn that eliminated uncertainty: the loop ends when a confirmed hypothesis explains every observed fact and the fix falls out of it mechanically.
 
-**Snapshot first.** `env add` before anything else: the branch is cut from main's HEAD, and reproduction, experiments and the fix all happen on it or on sub-branches of it - throwaway worktrees for experiments and bisect checkouts, a task worktree for the fix. If main moves during the loop, the branch does not follow; the merge reconciles. Runtime environment facts (service status, ports) come from the hand-off or from status CLIs, which are one-liners.
+**Branch first - the coordinator**
 
-### Observe
+- `env add`: the branch is cut from main's HEAD, and reproduction, experiments and the fix all happen on it or on sub-branches of it - a throwaway worktree per experiment or bisect checkout, a task worktree for the fix. If main moves, the branch does not follow; the merge reconciles.
 
-- **Capture & freeze state**: record the exact failure symptom - error message, stack trace, exit code, or wrong output - and the environment: commit SHA, dependency versions, OS/runtime, config flags, sample payload or seed. Facts, not interpretation; the hand-off carries most of it.
-- **Reproduce deterministically before editing code.** The reproduce child (role `coder`, handed the reproducer) builds and iterates a minimal reproducer in `/tmp` until it fails reliably; intermittent → log inputs, timing and state transitions until a minimal reproduction exists. Its report carries the script path, the raw failing output byte-exact, and the environment facts.
-- Not reproducible → the child reports exactly what it tried; the coordinator decides what only the owner can supply (some bugs reproduce only on the owner's environment) and returns to the consultant for precisely that.
-- Optional explore child (role `explorer`) maps the ground: entry points, data flow, config, and the system layers the symptom crosses - client/input, business logic, data/storage, external network/runtime - with file paths and line numbers.
-- Never theorize without a reproducer. Probes are disposable - `/tmp` scripts, log captures, temporary instrumentation - discovery only; the guard is the committed regression test.
+**Observe - coordinator, `coder`, `explorer`**
 
-### Hypothesis
+- Record the exact failure and the environment as facts, not interpretation; the hand-off carries most of it.
+- Reproduce before any edit: a `coder` builds a minimal reproducer in `/tmp` until it fails reliably; intermittent → log inputs, timing and state transitions until a minimal reproduction exists. Not reproducible → the coordinator returns to the consultant for exactly what only the owner can supply.
+- Never theorize without a reproducer. Probes are throwaway; the guard is the committed regression test. Where the territory is unfamiliar, an `explorer` maps it: entry points, data flow, config, the layers the symptom crosses.
 
-- The coordinator converts evidence into **two or more competing falsifiable hypotheses** ("stale cache entry returned before TTL expiry", "off-by-one slice index on empty input"), each predicting a different observable outcome - one hypothesis is a guess; two that predict differently is a test.
-- Keep a **hypothesis ledger** - hypothesis × discriminating experiment × outcome. Discarded hypotheses stay recorded with the evidence that killed them; the ledger lands in the exit report.
-- Never delegated: hypothesis formation needs the full evidence picture, which the coordinator - a persistent companion - holds; one-shot children see one prompt each.
-- Read the actual code path at the failing revision - the file, the branch actually taken - not memory of it.
-- Two experiments in a row surprise you → the mental model is wrong: rebuild hypotheses before a third experiment.
+**Hypothesis - the coordinator**
 
-### Test
+- Start from the most promising hypothesis - the one the evidence most strongly supports, not the one that is easiest to test. State it so it can fail: the observable outcome that would kill it.
+- Keep a ledger - hypothesis × experiment × outcome - with the discarded ones and what killed them; one update per turn.
+- Read the actual code path at the failing revision, not memory of it. A killed hypothesis hands over to the next most promising one. Two experiments in a row surprise you → the mental model is wrong: step back and form a new one before a third.
 
-- The coordinator picks the **cheapest experiment that discriminates** between hypotheses - an outcome that differs per hypothesis is decisive whichever way it goes; never one that merely confirms the favorite. `git bisect` is the archetype: every run halves the space regardless of outcome.
-- Bisect along the boundaries first: recent changes (`git bisect`, recent diffs when a working baseline exists), system layers (client/input, logic, data/storage, network/runtime), reduced inputs (smallest case that still triggers).
-- **One experiment per child run** (role `coder`, handed the one experiment): it executes exactly the probe specified and reports raw output byte-exact plus which hypotheses the outcome keeps or kills. Instrumentation at layer boundaries - targeted logs, assertions, breakpoints; narrow edits, never broad. Inspect actual values at the failure point, not assumed types, nullability, ordering, or concurrency timing. Check logs and metrics around the failure timestamp for correlated errors or resource exhaustion.
-- Experiments that need code changes - including `git bisect` runs, which check out commits and would dirty a shared checkout - run in **throwaway worktrees** on sub-branches of the snapshot branch, one per experiment, created and removed by the coordinator. The experiment branch is **never merged back** - delete the worktree and branch when the experiment is dead or the loop closes. Children never branch or commit - the coordinator owns version control.
-- One loop turn = one ledger update; loop rate beats plan quality.
-- Hypothesis false → back to Hypothesis: make new, update, or test the next. True → Fix.
-- Cap: about 5 discriminating experiments without a unique surviving hypothesis → stop and report the ledger as it stands.
+**Test - `coder`, one experiment per child**
 
-### Fix
+- Pick the experiment that settles the current hypothesis - by how much it promises, not by how easy it is, and one that can prove it wrong, never only confirm it. `git bisect` is the archetype: every run halves the space whichever way it goes. Along the boundaries first: recent changes, system layers, reduced inputs.
+- Each experiment runs in its own throwaway worktree - a bisect checks out commits and would dirty the branch - and reports the raw output plus whether the outcome keeps or kills the hypothesis. Its branch is never merged; delete it once the experiment is dead.
 
-- The fix lands in a **task worktree** on the snapshot branch, provisioned by the coordinator for the fix child (role `coder`, handed the fix), which runs red-green-refactor:
-  1. **Red** - write the failing regression test first, run it, watch it fail **for the right reason**: because the bug exists, not a typo or missing setup; confirm it covers the reproduction case. A test that cannot fail is testing nothing.
-  2. **Green** - the smallest clean fix that addresses the root cause rather than masking symptoms - no swallowed exceptions, no arbitrary sleeps, no special-casing the observed input. Disqualifiers: symptom patched where it surfaced instead of where the bad value originates; the failing input special-cased while the same failure mode still reaches other inputs; the signal suppressed along with the symptom.
-  3. **Refactor** - cleanup under the test's safety net, then loop.
-- The fixer runs the checks relevant to its change in its worktree and reports exact commands and results. Children never commit - the coordinator reads the actual diff in the task worktree (never just the child's summary), commits it on the task branch, merges the task branch into the snapshot branch, then removes the task worktree and task branch.
+**Fix - `coder`**
 
-### Verify - always
+- A fresh `coder` fixes red-green-refactor in a task worktree: the failing regression test first, then the smallest clean fix at the layer where the cause lives, then cleanup under the test's safety net. The role carries the steps.
+- The coordinator commits the fix on the task branch, merges it into the branch, then removes the task worktree and branch.
 
-- Never conditional, never skipped. The reviewer never saw the implementation; handed the fix, it gets the symptom, the reproducer (its content in the prompt - `/tmp` does not survive restarts), the hypothesis ledger, and the fix's file paths and diff.
-- It runs in its own fresh disposable worktree off the snapshot branch - the mutation check reverts and restores code, so isolating it in a disposable worktree ensures the branch can never be left reverted. The coordinator removes the worktree and branch after verification.
-- It trusts no claims. Four checks: **fix ↔ cause** (the hotfix sweep: name the cause in one sentence before judging the fix; "does this address why it broke, or only what we saw when it broke?", "if it comes back, is the failure louder or silent?" - a hotfix usually suppresses the signal along with the symptom); **test ↔ bug** (the mutation check: copy the fixed files aside, revert the fix, run the affected suite - the regression test must fail; restore from the pre-mutation copy and `cmp`-verify byte-identical immediately, before any further suite run or conclusion; unexpected PASS → restore first, investigate second); **machine gates** (affected suites, typecheck where relevant, the linter - one suite per command, never piped through `head`); **debris** (temporary debug statements, scratch files, unintended edits).
-- Findings classified blocker | minor | nit. Blockers → fresh fixer child on a new task worktree, merge, re-Verify. Cap 2 Fix → Verify cycles, then stop and report the findings as they stand.
+**Verify - `reviewer`, always**
 
-### Stop and escalate
+- A fresh `reviewer` that never saw the fix gets the symptom, the reproducer's content (not just its path), the ledger and the disposable worktree's path - it reads the diff and runs the code itself, and the mutation check reverts code, so it never works on the branch itself. It judges the fix against the cause and runs the machine gates and the debris sweep; the role carries the rubric.
+- Not a hotfix, not a suppressed test: the reviewer names the cause in one sentence, then checks that the fix acts where the cause lives rather than where the symptom surfaced, and that no test was rewritten, loosened or skipped to make the failure disappear. If the bug came back, the failure should be louder, not silent.
+- Mutation check: copy the fixed files aside, revert the fix, run the affected suite - the regression test must fail; restore and cmp-verify byte-identical before anything else. An unexpected pass → restore first, investigate second.
+- Every finding is a blocker, a minor or a nit.
 
-Return to the consultant, the loop stopped, when: about 5 discriminating experiments leave no unique surviving hypothesis (report the ledger as it stands); the fix contradicts a committed test (never change it - name the test, what it asserts, why the fix breaks it); the fix turns out to be a feature of its own (the ledger is the Plan's evidence base).
+**Loop and exit**
 
-### Clean up
-
-Delete every experiment and verify worktree with its branch - never merged, gone when the debug is done. The snapshot branch outlives the loop - the owner's merge order owns its merge and the consultant's `env rm`. Temp files and scratch dirs removed; stray processes stopped by PID, never by pattern.
-
-**Exit.** Regression test committed in a suite, affected suites and linter green, fix committed on the snapshot branch, experiment branches deleted → stop and report: root cause in one sentence, the ledger, the discriminating evidence, fix and test paths, mutation-check result, the reviewer's findings, the environment's name, anything deferred - a postmortem note when the bug was non-obvious (why it escaped testing, the guardrail that now covers it). Merges stay the owner's order.
+- Test → Hypothesis repeats until an experiment confirms the hypothesis; about five experiments without a confirmed one → stop and report the ledger as it stands.
+- Fix → Verify repeats the way Check → Act does: two fix rounds at most, then exit and report what still stands.
+- Also stop and return to the consultant when the fix contradicts a committed test (never change the test - name it) or turns out to be a feature of its own.
+- Experiment and verify worktrees are deleted with their branches, never merged; the branch outlives the loop.
+- Exit report to the consultant: the root cause in one sentence, the ledger, the discriminating evidence, fix and test paths, the mutation-check result, the reviewer's findings, the environment's name for `env rm`, anything deferred - and, when the bug was non-obvious, a postmortem note: why it escaped testing and the guardrail that now covers it.

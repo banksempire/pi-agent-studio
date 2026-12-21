@@ -143,12 +143,18 @@ export class AgentRegistry extends EventEmitter {
   #opening = new Map();
   #journal;
   #telemetry;
+  #requestPool;
   #subagents = null;
 
-  constructor({ journal = null } = {}) {
+  constructor({ journal = null, requestPool = null } = {}) {
     super();
     this.#journal = journal;
+    this.#requestPool = requestPool;
     this.#telemetry = createToolTelemetry(journal);
+  }
+
+  get modelRuntime() {
+    return this.#requestPool?.runtimeFor('main');
   }
 
   setSubagents(subagents) {
@@ -241,6 +247,7 @@ export class AgentRegistry extends EventEmitter {
         sessionManager,
         agentDir: layoutPaths().agentDir,
         ...resourceOpts,
+        modelRuntime: this.modelRuntime,
         customTools: this.#customTools(agentId, capability ?? null, cwd),
       });
       if (model) {
@@ -269,6 +276,7 @@ export class AgentRegistry extends EventEmitter {
       sessionManager,
       agentDir: layoutPaths().agentDir,
       ...resourceOpts,
+      modelRuntime: this.modelRuntime,
       customTools: this.#customTools(agentId, null, sessionManager.getCwd()),
     });
     return this.#register(agentId, session);

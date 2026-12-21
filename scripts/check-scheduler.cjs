@@ -14,7 +14,14 @@ const report = (name, ok, extra = '') => {
 };
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
-let nextCronTime, countCronMatches, cronError, cronMatches, openJournal, Scheduler, computeNextDue;
+let nextCronTime,
+  countCronMatches,
+  cronError,
+  cronMatches,
+  openJournal,
+  Scheduler,
+  computeNextDue,
+  RequestPool;
 let normalizeJobInput, validateJob, payloadFromInput;
 
 async function loadModules() {
@@ -23,6 +30,7 @@ async function loadModules() {
   ));
   ({ openJournal } = await import(pathToFileURL(path.join(NEST, 'journal.mjs')).href));
   ({ Scheduler, computeNextDue } = await import(pathToFileURL(path.join(NEST, 'scheduler.mjs')).href));
+  ({ RequestPool } = await import(pathToFileURL(path.join(NEST, 'request-pool.mjs')).href));
   ({ normalizeJobInput, validateJob, payloadFromInput } = await import(
     pathToFileURL(path.join(PRODUCT_ROOT, 'src', 'pi-studio', 'server', 'job-input.mjs')).href
   ));
@@ -705,30 +713,35 @@ async function nonPeakTests() {
 }
 
 async function concurrencyTests() {
-  console.log('concurrency governor');
+  console.log('request pool caps');
 
   {
     const jr = makeJournal('conc-global');
     const reg = gatedRegistry();
-    const s = new Scheduler({
-      journal: jr,
-      registry: reg,
-      limits: { globalMax: 2, providerMax: 9, modelMax: 9 },
-    });
+    const s = new Scheduler({ journal: jr, registry: reg });
     const jobs = ['p1/m1', 'p2/m2', 'p3/m3'].map((m, i) => jr.insertJob(nonpeakJob(m, { name: `g${i}` })));
     await s.tick();
-    report('global cap: only 2 of 3 due jobs start', reg.prompts.length === 2);
-    const stats = s.stats();
+    report('no run admission: all 3 due jobs start at once', reg.prompts.length === 3);
+    const counts = jr.runCounts();
     report(
-      'stats exposes running, waiting and limits',
-      stats.running === 2 && stats.waiting === 1 && stats.limits.globalMax === 2,
-      JSON.stringify(stats),
+      'stats come from run records: the three held prompts read running 3, waiting 0',
+      counts.running === 3 && counts.waiting === 0,
+      JSON.stringify(counts),
     );
-    reg.prompts[0].release();
-    const thirdStarted = await waitFor(() => reg.prompts.length === 3);
-    report('freed slot admits the held job', thirdStarted);
+    const pool = new RequestPool(jr.loadSchedulerConfig());
+    report(
+      'the limits the server reports are the pool defaults',
+      JSON.stringify(pool.limits) === JSON.stringify({ globalMax: 10, providerMax: 4, modelMax: 4 }),
+      JSON.stringify(pool.limits),
+    );
     for (const p of reg.prompts) p.release();
     await s.idle();
+    const settled = jr.runCounts();
+    report(
+      'stats drop to zero once the runs finish',
+      settled.running === 0 && settled.waiting === 0,
+      JSON.stringify(settled),
+    );
     report(
       'all runs finish ok exactly once',
       jobs.every((j) => jr.lastRun(j.id)?.status === 'ok') &&
@@ -740,40 +753,38 @@ async function concurrencyTests() {
   {
     const jr = makeJournal('conc-model');
     const reg = gatedRegistry();
-    const s = new Scheduler({
-      journal: jr,
-      registry: reg,
-      limits: { globalMax: 9, providerMax: 9, modelMax: 1 },
-    });
-    jr.insertJob(nonpeakJob('pa/ma', { name: 'm0' }));
-    jr.insertJob(nonpeakJob('pa/ma', { name: 'm1' }));
+    const s = new Scheduler({ journal: jr, registry: reg });
+    const jobs = [
+      jr.insertJob(nonpeakJob('pa/ma', { name: 'm0' })),
+      jr.insertJob(nonpeakJob('pa/ma', { name: 'm1' })),
+    ];
     await s.tick();
-    report('per-model cap serializes the same model', reg.prompts.length === 1);
-    reg.prompts[0].release();
-    const second = await waitFor(() => reg.prompts.length === 2);
-    report('per-model cap: second run starts after the first finishes', second);
+    report('same-model runs all start: no model admission', reg.prompts.length === 2);
     for (const p of reg.prompts) p.release();
     await s.idle();
+    report(
+      'same-model runs both finish ok',
+      jobs.length === 2 && jobs.every((j) => jr.lastRun(j.id)?.status === 'ok'),
+    );
     s.stop();
   }
 
   {
     const jr = makeJournal('conc-provider');
     const reg = gatedRegistry();
-    const s = new Scheduler({
-      journal: jr,
-      registry: reg,
-      limits: { globalMax: 9, providerMax: 1, modelMax: 9 },
-    });
-    jr.insertJob(nonpeakJob('pb/one', { name: 'pr0' }));
-    jr.insertJob(nonpeakJob('pb/two', { name: 'pr1' }));
+    const s = new Scheduler({ journal: jr, registry: reg });
+    const jobs = [
+      jr.insertJob(nonpeakJob('pb/one', { name: 'pr0' })),
+      jr.insertJob(nonpeakJob('pb/two', { name: 'pr1' })),
+    ];
     await s.tick();
-    report('per-provider cap serializes sibling models', reg.prompts.length === 1);
-    reg.prompts[0].release();
-    const second = await waitFor(() => reg.prompts.length === 2);
-    report('per-provider cap: sibling model runs after the first finishes', second);
+    report('sibling-model runs all start: no provider admission', reg.prompts.length === 2);
     for (const p of reg.prompts) p.release();
     await s.idle();
+    report(
+      'sibling-model runs both finish ok',
+      jobs.length === 2 && jobs.every((j) => jr.lastRun(j.id)?.status === 'ok'),
+    );
     s.stop();
   }
 
@@ -793,12 +804,8 @@ async function concurrencyTests() {
   {
     const jr = makeJournal('conc-run-now');
     const reg = gatedRegistry();
-    const s = new Scheduler({
-      journal: jr,
-      registry: reg,
-      limits: { globalMax: 1, providerMax: 9, modelMax: 9 },
-    });
-    jr.insertJob(nonpeakJob('pe/occupier', { name: 'occ' }));
+    const s = new Scheduler({ journal: jr, registry: reg });
+    const occupier = jr.insertJob(nonpeakJob('pe/occupier', { name: 'occ' }));
     const manual = jr.insertJob(
       nonpeakJob('pf/waiter', {
         name: 'wait',
@@ -807,78 +814,167 @@ async function concurrencyTests() {
       }),
     );
     await s.tick();
+    const firstHeld = await waitFor(() => reg.prompts.length === 1);
     const manualPromise = s.runNow(manual.id);
-    await delay(80);
-    report('manual run waits while the global slot is taken', reg.prompts.length === 1);
-    reg.prompts[0].release();
-    const second = await waitFor(() => reg.prompts.length === 2);
-    report('manual run fires once a slot frees', second);
+    const secondParked = await waitFor(() => reg.prompts.length === 2);
+    report('a manual run starts at once while another run is in flight', firstHeld && secondParked);
     for (const p of reg.prompts) p.release();
     const r = await manualPromise;
     report('manual run completes ok after its delivery', r.ok === true);
     await s.idle();
+    report(
+      'in-flight and manual runs both finish ok exactly once',
+      jr.lastRun(occupier.id)?.status === 'ok' &&
+        jr.lastRun(manual.id)?.status === 'ok' &&
+        jr.listRuns(occupier.id).length + jr.listRuns(manual.id).length === 2,
+    );
     s.stop();
   }
 
   {
-    const jr = makeJournal('conc-limits-fallback');
-    const reg = fakeRegistry();
-    const s = new Scheduler({
-      journal: jr,
-      registry: reg,
-      limits: { globalMax: 0, providerMax: -3, modelMax: 'x' },
-    });
-    jr.insertJob(onceJob());
-    await s.tick();
-    await s.idle();
-    report('invalid limit values fall back to safe defaults', reg.prompts.length === 1);
-    s.stop();
+    const pool = new RequestPool({ globalMax: 0, providerMax: -3, modelMax: 'x' });
+    report(
+      'constructor: invalid limit values fall back to safe defaults',
+      JSON.stringify(pool.limits) === JSON.stringify({ globalMax: 10, providerMax: 4, modelMax: 4 }),
+      JSON.stringify(pool.limits),
+    );
+    pool.setLimits({ globalMax: 6, providerMax: 2, modelMax: 3 });
+    pool.setLimits({ globalMax: 0, providerMax: -1, modelMax: 2.5 });
+    report(
+      'setLimits: zero, negative and non-integer values keep the current limits',
+      pool.limits.globalMax === 6 && pool.limits.providerMax === 2 && pool.limits.modelMax === 3,
+      JSON.stringify(pool.limits),
+    );
+    pool.setLimits({ globalMax: 8 });
+    report(
+      'setLimits: valid integers apply, absent keys keep the current limits',
+      pool.limits.globalMax === 8 && pool.limits.providerMax === 2 && pool.limits.modelMax === 3,
+      JSON.stringify(pool.limits),
+    );
+    pool.setLimits({ perCallerMax: 5 });
+    report(
+      'setLimits: perCallerMax in the patch is ignored and never appears in limits',
+      !('perCallerMax' in pool.limits) &&
+        pool.limits.globalMax === 8 &&
+        pool.limits.providerMax === 2 &&
+        pool.limits.modelMax === 3,
+      JSON.stringify(pool.limits),
+    );
   }
 
   {
     const jr = makeJournal('sched-config-persist');
     report(
-      'scheduler config round-trips through the journal',
-      JSON.stringify(jr.loadSchedulerConfig()) === JSON.stringify({}) &&
-        jr.saveSchedulerConfig({ globalMax: 5, providerMax: 3, modelMax: 2 }) === true &&
-        JSON.stringify(jr.loadSchedulerConfig()) ===
-          JSON.stringify({ globalMax: 5, providerMax: 3, modelMax: 2 }),
+      'empty journal loads an empty scheduler config',
+      JSON.stringify(jr.loadSchedulerConfig()) === JSON.stringify({}),
       JSON.stringify(jr.loadSchedulerConfig()),
     );
     report(
-      'scheduler config round-trips perCallerMax while absent keys stay absent',
-      jr.saveSchedulerConfig({ perCallerMax: 1 }) === true &&
-        JSON.stringify(jr.loadSchedulerConfig()) ===
-          JSON.stringify({ globalMax: 5, providerMax: 3, modelMax: 2, perCallerMax: 1 }),
+      'a stale perCallerMax row persists in the journal while absent keys stay absent',
+      jr.saveSchedulerConfig({ perCallerMax: 3 }) === true &&
+        JSON.stringify(jr.loadSchedulerConfig()) === JSON.stringify({ perCallerMax: 3 }),
       JSON.stringify(jr.loadSchedulerConfig()),
     );
-    const reg = fakeRegistry();
-    const s = new Scheduler({ journal: jr, registry: reg, limits: jr.loadSchedulerConfig() });
-    const st = s.stats().limits;
+    const stalePool = new RequestPool(jr.loadSchedulerConfig());
     report(
-      'boot builds the scheduler limits from the persisted config',
-      st.globalMax === 5 && st.providerMax === 3 && st.modelMax === 2 && st.perCallerMax === 1,
-      JSON.stringify(st),
+      'a stale perCallerMax row is ignored by the pool; absent keys keep the defaults',
+      !('perCallerMax' in stalePool.limits) &&
+        JSON.stringify(stalePool.limits) === JSON.stringify({ globalMax: 10, providerMax: 4, modelMax: 4 }),
+      JSON.stringify(stalePool.limits),
     );
-    s.setLimits({ globalMax: 7 });
-    const st2 = s.stats().limits;
-    s.setLimits({ globalMax: 0 });
-    const st3 = s.stats().limits;
+    report(
+      'scheduler config round-trips the three pool keys through the journal',
+      jr.saveSchedulerConfig({ globalMax: 5, providerMax: 3, modelMax: 2 }) === true &&
+        jr.loadSchedulerConfig().globalMax === 5 &&
+        jr.loadSchedulerConfig().providerMax === 3 &&
+        jr.loadSchedulerConfig().modelMax === 2,
+      JSON.stringify(jr.loadSchedulerConfig()),
+    );
+    jr.saveSchedulerConfig({ globalMax: 7, providerMax: 3, modelMax: 5 });
+    const pool = new RequestPool(jr.loadSchedulerConfig());
+    report(
+      'the pool boots from the persisted config',
+      JSON.stringify(pool.limits) === JSON.stringify({ globalMax: 7, providerMax: 3, modelMax: 5 }),
+      JSON.stringify(pool.limits),
+    );
+    pool.setLimits({ globalMax: 9 });
+    const patched = pool.limits;
+    pool.setLimits({ globalMax: 0 });
     report(
       'setLimits applies runtime patches and rejects invalid values',
-      st2.globalMax === 7 && st2.providerMax === 3 && st2.modelMax === 2 && st3.globalMax === 7,
-      JSON.stringify(st3),
+      patched.globalMax === 9 &&
+        patched.providerMax === 3 &&
+        patched.modelMax === 5 &&
+        pool.limits.globalMax === 9 &&
+        pool.limits.providerMax === 3 &&
+        pool.limits.modelMax === 5,
+      JSON.stringify(pool.limits),
     );
-    s.setLimits({ perCallerMax: 2 });
-    const st4 = s.stats().limits;
-    s.setLimits({ perCallerMax: 0 });
-    const st5 = s.stats().limits;
+  }
+}
+
+async function runCountTests() {
+  console.log('run counts');
+
+  {
+    const jr = makeJournal('counts-empty');
     report(
-      'setLimits patches perCallerMax and rejects invalid values',
-      st4.perCallerMax === 2 && st5.perCallerMax === 2 && st5.globalMax === 7,
-      JSON.stringify(st5),
+      'an empty journal reads zero running and zero waiting',
+      JSON.stringify(jr.runCounts()) === JSON.stringify({ running: 0, waiting: 0 }),
+      JSON.stringify(jr.runCounts()),
     );
-    s.stop();
+  }
+
+  {
+    const jr = makeJournal('counts-lifecycle');
+    const job = jr.insertJob(onceJob({ runAt: Date.now() + 3600_000, nextDue: Date.now() + 3600_000 }));
+    const runId = jr.insertRun(job.id);
+    report(
+      'an inserted run waits',
+      JSON.stringify(jr.runCounts()) === JSON.stringify({ running: 0, waiting: 1 }),
+      JSON.stringify(jr.runCounts()),
+    );
+    jr.markRunStarted(runId, {
+      startedAt: Date.now(),
+      sessionFile: path.join(TMP, 'counts-session.jsonl'),
+      queueItemId: null,
+    });
+    report(
+      'a started run is running and no longer waiting',
+      JSON.stringify(jr.runCounts()) === JSON.stringify({ running: 1, waiting: 0 }),
+      JSON.stringify(jr.runCounts()),
+    );
+    jr.finishRun(runId, 'ok', '');
+    report(
+      'a finished ok run counts in neither',
+      JSON.stringify(jr.runCounts()) === JSON.stringify({ running: 0, waiting: 0 }),
+      JSON.stringify(jr.runCounts()),
+    );
+    const skippedId = jr.insertRun(job.id);
+    jr.finishRun(skippedId, 'skipped', 'missed while backend was down');
+    const sweptId = jr.insertRun(job.id);
+    report(
+      'the sweep marks the queued run interrupted',
+      jr.sweepInterruptedRuns('test') === 1 &&
+        jr.listRuns(job.id).find((r) => r.id === sweptId)?.status === 'interrupted',
+    );
+    report(
+      'skipped and interrupted runs count in neither',
+      JSON.stringify(jr.runCounts()) === JSON.stringify({ running: 0, waiting: 0 }),
+      JSON.stringify(jr.runCounts()),
+    );
+    jr.insertRun(job.id);
+    const secondStarted = jr.insertRun(job.id);
+    jr.markRunStarted(secondStarted, {
+      startedAt: Date.now(),
+      sessionFile: path.join(TMP, 'counts-second.jsonl'),
+      queueItemId: null,
+    });
+    report(
+      'two inserted with one started read one running and one waiting',
+      JSON.stringify(jr.runCounts()) === JSON.stringify({ running: 1, waiting: 1 }),
+      JSON.stringify(jr.runCounts()),
+    );
   }
 }
 
@@ -994,6 +1090,61 @@ async function restartTests() {
     report('armed timer fires without waiting for full tick', reg.prompts.length === 1);
     s.stop();
   }
+
+  {
+    const jr = makeJournal('timer-floor');
+    const reg = gatedRegistry();
+    jr.insertJob(onceJob());
+    jr.updateJob = () => false;
+    const s = new Scheduler({ journal: jr, registry: reg, tickMs: 200 });
+    s.start();
+    const firstFired = await waitFor(() => reg.prompts.length >= 1);
+    await delay(80);
+    report(
+      'a job left past-due re-fires no earlier than the tick floor',
+      firstFired && reg.prompts.length === 1,
+      String(reg.prompts.length),
+    );
+    await waitFor(() => reg.prompts.length >= 2, 5000);
+    report(
+      'the past-due job fires again on the next tick',
+      reg.prompts.length >= 2,
+      String(reg.prompts.length),
+    );
+    s.stop();
+  }
+
+  {
+    const jr = makeJournal('enable-arm');
+    const reg = gatedRegistry();
+    const past = Date.now() - 60_000;
+    const job = jr.insertJob(onceJob({ enabled: false, runAt: past, nextDue: past }));
+    const s = new Scheduler({ journal: jr, registry: reg, tickMs: 20_000 });
+    s.start();
+    await delay(120);
+    report(
+      'boot tick leaves a disabled past once-job parked',
+      reg.prompts.length === 0,
+      String(reg.prompts.length),
+    );
+    const stored = jr.getJob(job.id);
+    const nextDue = computeNextDue(stored, Date.now());
+    const updated = jr.updateJob({ ...stored, enabled: true, nextDue });
+    report(
+      'the enable write persists with a now-due nextDue',
+      Boolean(updated) && jr.getJob(job.id)?.enabled === true,
+      JSON.stringify({ updated: Boolean(updated), nextDue }),
+    );
+    await delay(100);
+    s.reschedule();
+    const fired = await waitFor(() => reg.prompts.length >= 1, 1000);
+    report(
+      're-enabling a past once-job fires at once — reschedule arms without the tick floor',
+      fired,
+      `${String(reg.prompts.length)} prompt(s)`,
+    );
+    s.stop();
+  }
 }
 
 async function main() {
@@ -1003,6 +1154,7 @@ async function main() {
   await schedulerTests();
   await nonPeakTests();
   await concurrencyTests();
+  await runCountTests();
   await reuseTests();
   await restartTests();
 

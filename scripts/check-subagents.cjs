@@ -984,7 +984,6 @@ async function managerTests() {
   const manager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
   });
 
   const tools = manager.toolsFor(parentId);
@@ -1086,9 +1085,12 @@ async function managerTests() {
       wfDef.parameters.properties.spec.description.includes('pass role alone for model/tier by default'),
   );
   report(
-    'workflow surface owns full usage facts (mode choice, child tools, governor, needs for refs/forEach)',
+    'workflow surface owns full usage facts (mode choice, child tools, request pool, needs for refs/forEach)',
     wfDef.description.includes('mode defaults to "read"') &&
       wfDef.description.includes('Child tools:') &&
+      wfDef.description.includes('one backend-wide request pool') &&
+      wfDef.description.includes('main-class requests') &&
+      wfDef.description.includes('Stop removes a queued request') &&
       wfDef.description.includes('writePerCwd is pinned to 1') &&
       wfDef.description.includes('{{nodeId}} (must be listed in needs)') &&
       wfDef.description.includes('forEach (also listed in needs)') &&
@@ -1307,47 +1309,41 @@ async function managerTests() {
   };
 
   console.log('write lane (per-cwd serialization)');
-  const { SlotGovernor } = await import(pathToFileURL(path.join(NEST, 'governor.mjs')).href);
-  const gov = new SlotGovernor({ globalMax: 4, providerMax: 4, modelMax: 4, writePerCwd: 1 });
-  const govKey = { provider: 'stub', model: 'stub/pro' };
-  const govSlot1 = await gov.waitForSlot(govKey, '/wt-a');
-  report('governor blocks second writer in same lane', gov.tryAcquire(govKey, '/wt-a') === null);
-  report('governor allows writer in another lane', gov.tryAcquire(govKey, '/wt-b') !== null);
-  report('governor allows readers alongside writers', gov.tryAcquire(govKey, null) !== null);
-  gov.release(govSlot1);
-  report('governor frees lane on release', gov.tryAcquire(govKey, '/wt-a') !== null);
-  report('limits expose writePerCwd', gov.limits.writePerCwd === 1, JSON.stringify(gov.limits));
+  const { WriteLane } = await import(pathToFileURL(path.join(NEST, 'write-lane.mjs')).href);
+  const lane = new WriteLane();
+  const laneSlot1 = await lane.waitForSlot('/wt-a');
+  report('write lane blocks second writer in same lane', lane.tryAcquire('/wt-a') === null);
+  const laneSlot2 = lane.tryAcquire('/wt-b');
+  report('write lane allows writer in another lane', laneSlot2 !== null);
+  const laneReader = lane.tryAcquire(null);
+  report(
+    'write lane lets readers through alongside writers',
+    laneReader !== null && lane.size === 2,
+    JSON.stringify([laneReader !== null, lane.size]),
+  );
+  lane.release(laneSlot1);
+  const laneSlot3 = lane.tryAcquire('/wt-a');
+  report('write lane frees lane on release', laneSlot3 !== null);
+  report('write lane exposes writePerCwd', lane.limits.writePerCwd === 1, JSON.stringify(lane.limits));
+  lane.release(laneSlot2);
+  lane.release(laneSlot3);
+  lane.release(laneReader);
 
-  console.log('governor fifo pool (skip-when-blocked, per-caller share)');
-  report(
-    'perCallerMax defaults to half the global cap',
-    new SlotGovernor({ globalMax: 4 }).limits.perCallerMax === 2,
-  );
-  report(
-    'perCallerMax floors at 1 for tiny global caps',
-    new SlotGovernor({ globalMax: 1 }).limits.perCallerMax === 1,
-  );
-  report(
-    'perCallerMax override is kept',
-    new SlotGovernor({ globalMax: 4, perCallerMax: 3 }).limits.perCallerMax === 3,
-  );
-  report(
-    'invalid perCallerMax falls back to the derived default',
-    new SlotGovernor({ globalMax: 4, perCallerMax: 0 }).limits.perCallerMax === 2,
-  );
+  console.log('request pool fifo (skip-when-blocked, single caller fills the pool)');
+  const { RequestPool } = await import(pathToFileURL(path.join(NEST, 'request-pool.mjs')).href);
   {
-    const fifo = new SlotGovernor({ globalMax: 1, providerMax: 9, modelMax: 9 });
+    const fifo = new RequestPool({ globalMax: 1, providerMax: 9, modelMax: 9 });
     const fifoKey = { provider: 'fifo', model: 'fifo/one' };
-    const heldSlot = await fifo.waitForSlot(fifoKey);
+    const releaseHeld = await fifo.acquire(fifoKey, 'main');
     const admissionOrder = [];
-    let firstSlot = null;
-    let secondSlot = null;
-    const first = fifo.waitForSlot(fifoKey, null, 'caller-1').then((s) => {
-      firstSlot = s;
+    let firstRelease = null;
+    let secondRelease = null;
+    const first = fifo.acquire(fifoKey, 'main').then((release) => {
+      firstRelease = release;
       admissionOrder.push('first');
     });
-    const second = fifo.waitForSlot(fifoKey, null, 'caller-2').then((s) => {
-      secondSlot = s;
+    const second = fifo.acquire(fifoKey, 'main').then((release) => {
+      secondRelease = release;
       admissionOrder.push('second');
     });
     await delay(40);
@@ -1356,7 +1352,7 @@ async function managerTests() {
       admissionOrder.length === 0 && fifo.size === 1,
       JSON.stringify([admissionOrder, fifo.size]),
     );
-    fifo.release(heldSlot);
+    releaseHeld();
     await first;
     report(
       'fifo pool admits the first-arrival waiter first',
@@ -1368,129 +1364,102 @@ async function managerTests() {
       fifo.size === 1 && admissionOrder.length === 1,
       JSON.stringify([fifo.size, admissionOrder]),
     );
-    fifo.release(firstSlot);
+    firstRelease();
     await second;
     report(
       'fifo pool admits the second waiter after the first releases',
       admissionOrder.join(',') === 'first,second',
       JSON.stringify(admissionOrder),
     );
-    fifo.release(secondSlot);
+    secondRelease();
     report('fifo pool drains to empty', fifo.size === 0, String(fifo.size));
   }
   {
-    const skip = new SlotGovernor({ globalMax: 2, providerMax: 9, modelMax: 9, writePerCwd: 1 });
+    const skip = new RequestPool({ globalMax: 2, providerMax: 9, modelMax: 1 });
     const skipKey = { provider: 'skip', model: 'skip/one' };
-    const laneHolder = await skip.waitForSlot(skipKey, '/lane');
-    const poolHolder = await skip.waitForSlot(skipKey);
-    let writerSlot = null;
-    let readerSlot = null;
-    const writer = skip.waitForSlot(skipKey, '/lane').then((s) => {
-      writerSlot = s;
+    const skipOtherKey = { provider: 'skip', model: 'skip/two' };
+    const skipThirdKey = { provider: 'skip', model: 'skip/three' };
+    const releaseHeldOne = await skip.acquire(skipKey, 'main');
+    const releaseHeldTwo = await skip.acquire(skipOtherKey, 'main');
+    let blockedRelease = null;
+    let laterRelease = null;
+    const blocked = skip.acquire(skipKey, 'main').then((release) => {
+      blockedRelease = release;
     });
-    const reader = skip.waitForSlot(skipKey, null).then((s) => {
-      readerSlot = s;
+    const later = skip.acquire(skipThirdKey, 'main').then((release) => {
+      laterRelease = release;
     });
     await delay(40);
     report(
-      'skip-when-blocked: blocked writer and later reader both park on a full pool',
-      writerSlot === null && readerSlot === null && skip.size === 2,
-      JSON.stringify([writerSlot !== null, readerSlot !== null, skip.size]),
+      'skip-when-blocked: blocked waiter and later waiter both park on a full pool',
+      blockedRelease === null && laterRelease === null && skip.size === 2,
+      JSON.stringify([blockedRelease !== null, laterRelease !== null, skip.size]),
     );
-    skip.release(poolHolder);
-    await reader;
+    releaseHeldTwo();
+    await later;
     report(
-      'skip-when-blocked: lane-blocked head does not block the later reader',
-      readerSlot !== null && writerSlot === null && skip.size === 2,
-      JSON.stringify([writerSlot !== null, readerSlot !== null, skip.size]),
+      'skip-when-blocked: model-blocked head does not block the later waiter on another model',
+      laterRelease !== null && blockedRelease === null && skip.size === 2,
+      JSON.stringify([blockedRelease !== null, laterRelease !== null, skip.size]),
     );
-    skip.release(laneHolder);
-    await writer;
-    report('skip-when-blocked: writer admitted once its lane frees', writerSlot !== null && skip.size === 2);
-    skip.release(readerSlot);
-    skip.release(writerSlot);
+    releaseHeldOne();
+    await blocked;
+    report(
+      'skip-when-blocked: model-blocked waiter admitted once its model frees',
+      blockedRelease !== null && skip.size === 2,
+    );
+    laterRelease();
+    blockedRelease();
     report('skip-when-blocked drains to empty', skip.size === 0, String(skip.size));
   }
   {
-    const solo = new SlotGovernor({ globalMax: 4, providerMax: 9, modelMax: 9 });
+    const solo = new RequestPool({ globalMax: 4, providerMax: 9, modelMax: 9 });
     const soloKey = { provider: 'solo', model: 'solo/one' };
-    const soloSlots = [];
-    for (let i = 0; i < 4; i++) soloSlots.push(await solo.waitForSlot(soloKey, null, 'solo'));
+    const soloReleases = [];
+    for (let i = 0; i < 4; i++) soloReleases.push(await solo.acquire(soloKey, 'main'));
     report('single caller alone fills the whole pool uncapped', solo.size === 4, String(solo.size));
-    for (const s of soloSlots) solo.release(s);
+    for (const release of soloReleases) release();
   }
+  console.log('request pool runtime: children get the sub lane');
   {
-    const fair = new SlotGovernor({ globalMax: 4, providerMax: 9, modelMax: 9 });
-    const fairKey = { provider: 'fair', model: 'fair/one' };
-    const big1 = await fair.waitForSlot(fairKey, null, 'big');
-    const big2 = await fair.waitForSlot(fairKey, null, 'big');
-    report('big caller grows to 2 while alone', fair.size === 2, String(fair.size));
-    const smallSlots = [];
-    let smallCount = 0;
-    const small1 = fair.waitForSlot(fairKey, null, 'small').then((s) => {
-      smallSlots.push(s);
-      smallCount++;
+    const gatedParentId = parentId.replace('parent-1', 'parent-gated');
+    const gatedPool = new RequestPool({ globalMax: 4, providerMax: 9, modelMax: 9 });
+    gatedPool.attach({});
+    const gatedManager = createSubagentManager({
+      sessionsRoot: SESSIONS_ROOT,
+      getSession: (id) => (id === gatedParentId ? parentSession : null),
+      requestPool: gatedPool,
     });
-    const small2 = fair.waitForSlot(fairKey, null, 'small').then((s) => {
-      smallSlots.push(s);
-      smallCount++;
+    appendChildRule({ match: 'gated read', behavior: 'reply', reply: 'gated read done' });
+    appendChildRule({ match: 'gated write', behavior: 'reply', reply: 'gated write done' });
+    const gatedRead = await gatedManager.runWorkflow(gatedParentId, {
+      name: 'gatedread',
+      nodes: [{ id: 'a', prompt: 'gated read', model: 'stub/stub-pro', thinking: 'off' }],
     });
-    await small1;
-    await small2;
-    report(
-      'small caller admitted up to its share while the big caller is inflight',
-      smallCount === 2 && fair.size === 4,
-      JSON.stringify([smallCount, fair.size]),
-    );
-    let bigThirdSlot = null;
-    let smallThirdSlot = null;
-    const big3 = fair.waitForSlot(fairKey, null, 'big').then((s) => {
-      bigThirdSlot = s;
+    const gatedWrite = await gatedManager.runWorkflow(gatedParentId, {
+      name: 'gatedwrite',
+      nodes: [{ id: 'a', prompt: 'gated write', model: 'stub/stub-pro', thinking: 'off', mode: 'write' }],
     });
-    fair.waitForSlot(fairKey, null, 'small').then((s) => {
-      smallThirdSlot = s;
-    });
-    await delay(40);
-    report(
-      'big caller share-capped at 2 while the small caller is inflight',
-      bigThirdSlot === null && fair.size === 4,
-      JSON.stringify([bigThirdSlot !== null, fair.size]),
+    report('gated read child runs', gatedRead.ok, gatedRead.error);
+    report('gated write child runs', gatedWrite.ok, gatedWrite.error);
+    const gatedRows = childSessionRecords().filter(
+      (s) => typeof s.file === 'string' && s.file.includes('parent-gated'),
     );
-    fair.release(smallSlots[0]);
-    await delay(40);
     report(
-      'freed slot goes to the parked small waiter, not the share-blocked big head',
-      smallThirdSlot !== null && bigThirdSlot === null && fair.size === 4,
-      JSON.stringify([smallThirdSlot !== null, bigThirdSlot !== null, fair.size]),
+      'children ride the request pool: read and write child sessions both carry modelRuntimeClass sub and modelRuntime true',
+      gatedRows.length === 2 &&
+        gatedRows.every((s) => s.modelRuntimeClass === 'sub' && s.modelRuntime === true),
+      JSON.stringify(gatedRows.map((s) => [s.modelRuntimeClass, s.modelRuntime])),
     );
-    fair.release(smallSlots[1]);
-    await delay(40);
-    report(
-      'big caller stays capped while the small caller still holds a slot',
-      bigThirdSlot === null,
-      String(bigThirdSlot !== null),
-    );
-    fair.release(smallThirdSlot);
-    await big3;
-    report(
-      'big caller uncapped again once the small caller goes quiet',
-      bigThirdSlot !== null && fair.size === 3,
-      String(fair.size),
-    );
-    fair.release(big1);
-    fair.release(big2);
-    fair.release(bigThirdSlot);
-    report('fairness block drains to empty', fair.size === 0, String(fair.size));
+    gatedManager.gc({ session: gatedParentId });
   }
-
-  console.log('cross-caller fairness (two live callers share one pool)');
+  console.log("no per-caller cap: one caller's children fill the pool");
   {
     const fair1Id = parentId.replace('parent-1', 'parent-fair-1');
     const fair2Id = parentId.replace('parent-1', 'parent-fair-2');
     const fairManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === fair1Id || id === fair2Id ? parentSession : null),
-      limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     });
     appendChildRule({ match: 'fair slow one', behavior: 'slow', ms: 300, reply: 'fair one settled' });
     appendChildRule({ match: 'fair slow two', behavior: 'slow', ms: 300, reply: 'fair two settled' });
@@ -1514,7 +1483,7 @@ async function managerTests() {
       nodes: [
         { id: 'a', prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
         { id: 'b', prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
-        { id: 'c', needs: ['a'], prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
+        { id: 'c', prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
       ],
     });
     await delay(80);
@@ -1540,8 +1509,8 @@ async function managerTests() {
       JSON.stringify([fair1.ok, fair2.ok, fair1.error, fair2.error, rows1.length, rows2.length]),
     );
     report(
-      'perCallerMax holds each caller to 2 concurrent children while the other caller is live',
-      peakConcurrent(rows1) <= 2 && peakConcurrent(rows2) <= 2,
+      "no per-caller cap: one caller's three children all run at once",
+      peakConcurrent(rows1) === 3 && peakConcurrent(rows2) === 3,
       JSON.stringify([peakConcurrent(rows1), peakConcurrent(rows2)]),
     );
     const spanOf = (rows) => [
@@ -1888,7 +1857,6 @@ async function managerTests() {
     const gcProbeManager = createSubagentManager({
       sessionsRoot: gcProbeRoot,
       getSession: (id) => (id === gcProbeFile ? parentSession : null),
-      limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     });
     appendChildRule({ match: 'hang tight', behavior: 'hang' });
     const gcHangWf = gcProbeManager.runWorkflow(gcProbeFile, {
@@ -1978,28 +1946,42 @@ async function managerTests() {
 
   console.log('optimization hardening');
   const parent2Id = parentId.replace('parent-1', 'parent-2');
+  const parent3Id = parentId.replace('parent-1', 'parent-3');
   const queuedManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
-    getSession: (id) => (id === parentId || id === parent2Id ? parentSession : null),
-    limits: { globalMax: 1, providerMax: 1, modelMax: 1 },
+    getSession: (id) => (id === parentId || id === parent2Id || id === parent3Id ? parentSession : null),
   });
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
-  const twoSlow = queuedManager.runWorkflow(parent2Id, {
+  const twoWrites = queuedManager.runWorkflow(parent2Id, {
     name: 'queued',
     nodes: [
-      { id: 'slow', prompt: 'hang tight forever', model: 'stub/stub-pro', thinking: 'off' },
-      { id: 'quick', prompt: 'quick reply please', model: 'stub/stub-pro', thinking: 'off' },
+      {
+        id: 'slow',
+        prompt: 'hang tight forever',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+        mode: 'write',
+        cwd: TMP,
+      },
+      {
+        id: 'quick',
+        prompt: 'quick reply please',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+        mode: 'write',
+        cwd: TMP,
+      },
     ],
   });
   await delay(300);
   const queuedList = queuedManager.list({});
   report(
-    'second child queued behind governor cap',
+    'second same-cwd write child queues behind the write lane',
     queuedList.some((r) => r.label === 'queued:quick' && r.status === 'queued'),
     JSON.stringify(queuedList.map((r) => [r.label, r.status])),
   );
   queuedManager.abortForParent(parent2Id);
-  const queuedResult = await twoSlow;
+  const queuedResult = await twoWrites;
   const queuedDisk = readChildRuns('parent-2');
   report(
     'running child aborted',
@@ -2042,6 +2024,39 @@ async function managerTests() {
     promptsForParent2.length === 1,
     String(promptsForParent2.length),
   );
+
+  appendChildRule({ match: 'lane free probe', behavior: 'reply', reply: 'lane is free' });
+  const laneFreeWf = queuedManager.runWorkflow(parent3Id, {
+    name: 'lanefree',
+    nodes: [
+      {
+        id: 'probe',
+        prompt: 'lane free probe',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+        mode: 'write',
+        cwd: TMP,
+      },
+    ],
+  });
+  const laneFreeDeadline = Date.now() + 10000;
+  let laneFreeDisk = null;
+  while (Date.now() < laneFreeDeadline) {
+    laneFreeDisk = readChildRuns('parent-3').find(
+      (r) => r.prompt === 'lane free probe' && r.status === 'completed',
+    );
+    if (laneFreeDisk) break;
+    await delay(25);
+  }
+  const laneFreeResult = await Promise.race([laneFreeWf, delay(5000).then(() => null)]);
+  report(
+    'the write lane is free after the aborted queued child',
+    !!laneFreeDisk &&
+      laneFreeResult?.ok === true &&
+      laneFreeResult?.results?.some((r) => r.id === 'probe' && r.status === 'completed'),
+    JSON.stringify(readChildRuns('parent-3').map((r) => [r.label, r.status])),
+  );
+  fs.rmSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-3'), { recursive: true, force: true });
 
   appendChildRule({ match: 'unknown model probe', behavior: 'reply' });
   const unknownWf = await manager.runWorkflow(parentId, {
@@ -2234,7 +2249,6 @@ async function managerTests() {
   const tierManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
     resolveTierConfig: tierFixture,
   });
   appendChildRule({ match: 'tier probe', behavior: 'reply', reply: 'tiered' });
@@ -2346,7 +2360,6 @@ async function managerTests() {
   const roleManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
     resolveTierConfig: tierFixture,
     loadRoles: ({ cwd }) => {
       void cwd;
@@ -2537,7 +2550,6 @@ async function managerTests() {
   const diskManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
     resolveTierConfig: tierFixture,
   });
   const diskWf = await diskManager.runWorkflow(parentId, {
@@ -2744,7 +2756,6 @@ async function managerTests() {
     const abortManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === parentId ? parentSession : null),
-      limits: { globalMax: 1, providerMax: 1, modelMax: 1 },
     });
     appendChildRule({ match: 'abortfan list probe', behavior: 'reply', reply: 'af-one\naf-two\naf-three' });
     appendChildRule({ match: 'abortfan item probe', behavior: 'hang' });
@@ -2801,13 +2812,15 @@ async function managerTests() {
       String(r.label).startsWith('abortfan:fan#'),
     );
     report(
-      'the aborted fan child transcript ends with an aborted assistant message and no report or result file',
-      abortFanMetas.length === 1 &&
-        abortFanMetas[0]?.status === 'failed' &&
-        abortFanMetas[0]?.error === 'aborted' &&
-        !fs.existsSync(`${abortFanMetas[0].transcript.slice(0, -'.jsonl'.length)}.report.txt`) &&
-        !fs.existsSync(`${abortFanMetas[0].transcript.slice(0, -'.jsonl'.length)}.result.json`),
-      JSON.stringify([abortFanMetas.length, abortFanMetas[0]?.status, abortFanMetas[0]?.error]),
+      'every fan item spawns and each aborted child transcript ends with an aborted assistant message and no report or result file',
+      abortFanMetas.length === 3 &&
+        abortFanMetas.every((m) => m.status === 'failed' && m.error === 'aborted') &&
+        abortFanMetas.every(
+          (m) =>
+            !fs.existsSync(`${m.transcript.slice(0, -'.jsonl'.length)}.report.txt`) &&
+            !fs.existsSync(`${m.transcript.slice(0, -'.jsonl'.length)}.result.json`),
+        ),
+      JSON.stringify(abortFanMetas.map((m) => [m.label, m.status, m.error])),
     );
   }
   manager.gc({ session: parentId });
@@ -3079,7 +3092,6 @@ async function managerTests() {
   const flatManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === flatParentFile ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
   });
   appendChildRule({ match: 'flat storage probe', behavior: 'reply', reply: 'flat done' });
   const flatWf = await flatManager.runWorkflow(flatParentFile, {
@@ -3727,7 +3739,6 @@ async function managerTests() {
     reportManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === parentId ? parentSession : null),
-      limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
       resolveTierConfig: tierFixture,
       forumStore,
     });
@@ -3947,7 +3958,6 @@ async function managerTests() {
     parityManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === parentId ? parentSession : null),
-      limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
       resolveTierConfig: tierFixture,
     });
     const paritySpec = {

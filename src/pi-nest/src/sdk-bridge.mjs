@@ -82,6 +82,30 @@ if (!settingsManagerMod) {
   );
 }
 
+export let AssistantMessageEventStream = null;
+export let piAi = null;
+try {
+  function findPiAiEntry(baseDir) {
+    let dir = path.dirname(path.join(baseDir, 'dist', 'index.js'));
+    for (;;) {
+      const candidate = path.join(dir, 'node_modules', '@earendil-works', 'pi-ai', 'dist', 'index.js');
+      if (existsSync(candidate)) return candidate;
+      const parent = path.dirname(dir);
+      if (parent === dir) return null;
+      dir = parent;
+    }
+  }
+  const baseDir = realSdkDir ?? sdkDir;
+  const piAiEntry = findPiAiEntry(baseDir);
+  if (!piAiEntry) throw new Error(`@earendil-works/pi-ai not found from ${baseDir}`);
+  piAi = await import(pathToFileURL(piAiEntry).href);
+  AssistantMessageEventStream = piAi.AssistantMessageEventStream ?? null;
+} catch {
+  console.error(
+    '[pi-nest] @earendil-works/pi-ai not resolvable from the pi SDK — request gating is unavailable',
+  );
+}
+
 export { sdk, sdkDir, settingsManagerMod, settingsSdk, typebox };
 
 export function hashId(text) {

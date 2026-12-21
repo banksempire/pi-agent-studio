@@ -40,6 +40,7 @@
     "check:queue": "node scripts/check-queue-msg.cjs",
     "check:registry": "node scripts/check-registry-drain.cjs",
     "check:reload": "node scripts/check-reload.cjs",
+    "check:requestpool": "node scripts/check-request-pool.cjs",
     "check:restart": "node scripts/check-gateway-restart.cjs",
     "check:restart-selfkill": "node scripts/check-restart-selfkill.cjs",
     "check:roles": "node scripts/check-roles.cjs",

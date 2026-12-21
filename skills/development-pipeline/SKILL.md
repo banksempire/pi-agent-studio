@@ -11,7 +11,7 @@ One pipeline for everything too big for ad-hoc delegation. The consultant (the m
 
 Three ways in, judged by the consultant:
 
-- **Small work** - a wording or color tweak, a fix whose cause is known - is done directly: branch → change → checks → report, no sub-agents. The commit message is the record. A bug fix still gets a committed regression test, verified by mutation check - the debug loop's Verify, run alone in a scratch worktree.
+- **Small work** - a wording or color tweak, a fix whose cause is known - is done directly: branch → change → checks → report → verify → merge, no sub-agents. The commit message is the record. A bug fix still gets a committed regression test, verified by the mutation check the debug loop's Verify describes - run by you in a disposable worktree cut after the fix is committed, and removed after.
 - **A feature, or any direction change** - a convention, a design that constrains future work, multi-file or multi-repo work, a refactor, anything with a high blast radius even when small - runs the **PDCA loop**.
 - **A bug whose root cause is unknown** - a crash, wrong behavior or data corruption with no known cause, a flaky test, a performance or misbehavior diagnosis - runs the **debug loop**.
 
@@ -29,7 +29,7 @@ The skip axis is fix size, not diagnosis cost: a small fix with an unknown root 
 
 On the owner's merge order: in every repository the branch touches, merge dev → main; restart the services the merge affects; `env rm <name>` - the name comes from the exit report; close the records per the code base's convention.
 
-Resume point: before continuing in-flight work, read the record's discussion, the plan or ledger file in the dev worktree and the branch's state, and continue from there.
+Resume point: before continuing in-flight work, read the record's discussion, `plan.md` or `ledger.md` in the dev worktree and the branch's state, and continue from there.
 
 **A debug job.** No interview: the consultant hands off the symptom and the environment facts - the exact failure (error message, stack trace, exit code, wrong output), the commit SHA, dependency versions, runtime, config flags, a sample payload or seed where there is one, and which service or suite showed it - in one ask naming the debug loop and a branch name. The coordinator cuts the snapshot branch and runs the debug loop.
 
@@ -41,8 +41,8 @@ Run by the coordinator companion, from the hand-off to the exit report.
 
 - **Branch first.** `env add` for every repository the work touches, with no box for docs-only work: the branch is cut from main's HEAD and is the snapshot.
 - **Documents.** Complete what the code base's convention requires on top of the approved record - its formal proposal, its ticket - following that convention. Such a document restates the approved record; nothing in it may be untraceable to that record.
-- **Plan.** Map the real files first (`explorer` sub-agents), then write the plan as a temporary file in the dev worktree - never committed: task breakdown, files touched, testable acceptance criteria per task, the checks that gate the work, one task worktree per implementation task, provisioned by the coordinator per the repository manual's recipe. A criterion worth keeping belongs in the formal document, not in the plan. Sub-agents see only their prompt, so each task prompt points at the plan and inlines its own acceptance criteria.
-- **Review before coding.** A fresh `reviewer` that never saw the discussion gets the approved record, the documents and the plan - never the session transcript. It checks that they are faithful to what the owner approved, build all of it and nothing beyond, and are written so they are easy to read and hard to misinterpret. A blocker: fix and have the reviewer look again, two rounds at most - still blocked, back to the consultant. A finding that would change what was agreed stops the work and goes back to the consultant.
+- **Plan.** Map the real files first (`explorer` sub-agents), then write the plan as `plan.md` in the dev worktree of the repository the work mainly touches - never committed: task breakdown, files touched, testable acceptance criteria per task, the checks that gate the work, one task worktree per implementation task, provisioned by the coordinator per the repository manual's recipe. A criterion worth keeping belongs in the formal document where the convention keeps one, else in the record - never only in the plan. Sub-agents see only their prompt, so each task prompt points at the plan and inlines its own acceptance criteria.
+- **Review before coding.** A fresh `reviewer` that never saw the discussion gets the approved record, the documents and the plan - never the session transcript. It checks that they are faithful to what the owner approved, build all of it and nothing beyond, and are written so they are easy to read and hard to misinterpret. A blocker: fix and have the reviewer look again, two rounds at most - still blocked, back to the consultant. A slip in the record itself is corrected by a reply, never an edit. A finding that would change what was agreed stops the work and goes back to the consultant.
 
 **Do - coders**
 
@@ -51,20 +51,20 @@ Run by the coordinator companion, from the hand-off to the exit report.
 
 **Check - reviewers**
 
-- Machine: typecheck, linter and the relevant test/check suites, one suite per command.
+- Machine: the coordinator runs typecheck, linter and the relevant test/check suites, one suite per command.
 - Fresh eyes: a new `reviewer` that never saw the implementation, given the approved record, the plan with its acceptance criteria, and the worktree path and commit range to review - it knows only its prompt, so hand it everything. It reads the diff and runs the code itself rather than taking either second-hand; where no dev box exists, inline the diff. It trusts no claims and checks: the code against the request and engineering best practice; shortcuts and cut corners; anything broken that should not be; maintainability - simplification, decoupling, cleaner structure. The rubric lives in the `reviewer` role.
 - On the merged result, not task by task: sub-agents cannot see each other, so cross-task problems show only after merge. A shared library change gets one reviewer per consumer.
 - Every finding is a blocker, a minor or a nit.
 
 **Act - coders**
 
-- Fix the blockers and the minors the coordinator judges worth fixing; nits go in the report, not the code. A fresh `coder` does the fixing - a finished sub-agent cannot be resumed. Remove a shortcut, do not hide it; fix at the layer where the cause lives, not where it surfaced.
+- Fix the blockers and the minors the coordinator judges worth fixing; nits go in the report, not the code. A fresh `coder` does the fixing, in a fresh task worktree off the dev branch - a finished sub-agent cannot be resumed. Remove a shortcut, do not hide it; fix at the layer where the cause lives, not where it surfaced.
 - Stop and return to the consultant when a fix would change what was agreed, contradicts a committed test (never change the test - name it, what it asserts and why the fix breaks it), or shows the plan itself was wrong.
 
 **Loop and exit**
 
-- Check → Act repeats, and each fix round is checked again: leave as soon as no blocker stands, two fix rounds at most. A blocker still standing after the second goes in the exit report.
-- Exit report to the consultant: the paths of the record, its formal documents and the plan, each acceptance criterion with its evidence, the review port (or the diff, for docs-only work), the environment's name for `env rm`, and anything deferred.
+- Check → Act repeats, and each fix round is checked again: leave as soon as no blocker stands, two fix rounds at most. A blocker still standing after the second goes in the report.
+- Exit, once the acceptance criteria pass, the tests, checks and linter are green and the work is committed on the dev branch. Report to the consultant: the paths of the record, its formal documents and the plan, each acceptance criterion with its evidence, the review port (or the diff, for docs-only work), the environment's name for `env rm`, and anything deferred.
 
 ## The debug loop
 
@@ -72,7 +72,7 @@ Five phases for a bug whose root cause is unknown: Observe, Hypothesis, Test, Fi
 
 **Branch first - the coordinator**
 
-- `env add`: the branch is cut from main's HEAD, and reproduction, experiments and the fix all happen on it or on sub-branches of it - a throwaway worktree per experiment or bisect checkout, a task worktree for the fix. If main moves, the branch does not follow; the merge reconciles.
+- `env add`: the branch is cut from main's HEAD, and reproduction, experiments and the fix all happen on it or on sub-branches of it - a throwaway worktree per experiment or bisect checkout and a task worktree for the fix, each provisioned per the repository manual's recipe. If main moves, the branch does not follow; the merge reconciles.
 
 **Observe - coordinator, `coder`, `explorer`**
 
@@ -83,7 +83,7 @@ Five phases for a bug whose root cause is unknown: Observe, Hypothesis, Test, Fi
 **Hypothesis - the coordinator**
 
 - Start from the most promising hypothesis - the one the evidence most strongly supports, not the one that is easiest to test. State it so it can fail: the observable outcome that would kill it.
-- Keep a ledger as a file in the dev worktree, never committed - hypothesis × experiment × outcome, with the discarded ones and what killed them; one update per turn. It is how a fresh coordinator picks the loop up.
+- Keep a ledger as `ledger.md` beside the plan, never committed - hypothesis × experiment × outcome, with the discarded ones and what killed them; one update per turn. It is how a fresh coordinator picks the loop up.
 - Read the actual code path at the failing revision, not memory of it. A killed hypothesis hands over to the next most promising one. Two experiments in a row surprise you → the mental model is wrong: step back and form a new one before a third.
 
 **Test - `coder`, one experiment per child**
@@ -98,7 +98,7 @@ Five phases for a bug whose root cause is unknown: Observe, Hypothesis, Test, Fi
 
 **Verify - `reviewer`, always**
 
-- A fresh `reviewer` that never saw the fix gets the symptom, the reproducer's content (not just its path), the ledger and the path of a disposable worktree the coordinator creates off the branch and removes afterwards. Spawn it in write mode: the mutation check reverts files. It reads the diff and runs the code itself and never works on the branch itself; it judges the fix against the cause and runs the machine gates and the debris sweep - the role carries the rubric.
+- A fresh `reviewer` that never saw the fix gets the symptom, the reproducer's content (not just its path), the ledger, the fix's commit range and the path of a disposable worktree the coordinator creates off the branch and removes afterwards. Spawn it as a write node: the mutation check reverts files. It reads the diff and runs the code itself and never works on the branch itself; it judges the fix against the cause and runs the machine gates and the debris sweep - the role carries the rubric.
 - Not a hotfix, not a suppressed test: the reviewer names the cause in one sentence, then checks that the fix acts where the cause lives rather than where the symptom surfaced, and that no test was rewritten, loosened or skipped to make the failure disappear. If the bug came back, the failure should be louder, not silent.
 - Mutation check: copy the fixed files aside, revert the fix, run the affected suite - the regression test must fail; restore and cmp-verify byte-identical before anything else. An unexpected pass → restore first, investigate second.
 - Every finding is a blocker, a minor or a nit.
@@ -108,5 +108,5 @@ Five phases for a bug whose root cause is unknown: Observe, Hypothesis, Test, Fi
 - Test → Hypothesis repeats until an experiment confirms the hypothesis; about five experiments without a confirmed one → stop and report the ledger as it stands.
 - Fix → Verify repeats the way Check → Act does: leave as soon as no blocker stands, two fix rounds at most, then exit and report what still stands.
 - Also stop and return to the consultant when the fix contradicts a committed test (never change the test - name it, what it asserts and why the fix breaks it) or turns out to be a feature of its own.
-- Experiment and verify worktrees are deleted with their branches, never merged; the branch outlives the loop.
+- Disposable worktrees are deleted with their branches, never merged; the branch outlives the loop.
 - Exit, once the regression test is committed in a suite, the affected suites and linter are green, the fix is committed on the branch and the experiment branches are deleted. Report to the consultant: the root cause in one sentence, the ledger, the discriminating evidence, fix and test paths, the mutation-check result, the reviewer's findings, the environment's name for `env rm`, anything deferred - and, when the bug was non-obvious, a postmortem note: why it escaped testing and the guardrail that now covers it.

@@ -136,6 +136,19 @@ function resolveRepoSelection(repo, discovered) {
   if (wanted.length === 0) throw new Error('repo selection is empty');
   const selected = [];
   for (const entry of wanted) {
+    if (typeof entry === 'string' && entry.trim().startsWith('[')) {
+      let parsed;
+      try {
+        parsed = JSON.parse(entry);
+      } catch {
+        parsed = undefined;
+      }
+      if (Array.isArray(parsed)) {
+        throw new Error(
+          `repo list arrived as its JSON text '${entry}' — pass repo as an array of names, e.g. ["pair", "wep"]`,
+        );
+      }
+    }
     for (const dir of Object.hasOwn(REPO_ALIASES, entry) ? REPO_ALIASES[entry] : [entry]) {
       if (!discovered.includes(dir)) {
         throw new Error(`unknown repo '${entry}' (discovered repositories: ${discovered.join(', ')})`);
@@ -559,7 +572,7 @@ export function buildEnvTool() {
     description: [
       'Manage dev environments: one environment = a git branch + its worktrees under .branch/<name>/ + an optional sandbox container sf-dev-<name>.',
       'Repositories are discovered, not a fixed list: every direct, non-hidden subdirectory of the workspace root containing .git is one (sorted by name).',
-      'repo (add) selects them by directory name — a string or a list; pair is the alias for pi-agent-studio + StudioFramework and is the default; pas, sf and qs stay as aliases; an unknown name fails loud listing the discovered repositories.',
+      'repo (add) selects them by directory name — a list (a single name is accepted too); pair is the alias for pi-agent-studio + StudioFramework and is the default; pas, sf and qs stay as aliases; an unknown name fails loud listing the discovered repositories.',
       'Each repository may carry .pas/env-tool.json (all fields optional): {"sandbox": {"image": "<tag>", "memory": "<docker syntax>"}, "nodeModules": true, "ports": {"<app>": [lo, hi]}} — a missing file means no settings, malformed JSON fails loud naming the file.',
       'add creates the branch and the worktrees (a repository without commits gets an orphan worktree via git worktree add --orphan -b), copies node_modules into the worktrees whose settings declare nodeModules:true, then docker runs the sandbox with the workspace mount and STUDIO_BOX=devbox.',
       'The container image comes from the first repository setting that declares one and the memory from the first that declares one, else the tool default (8g) — the image and memory arguments override; no repository declares an image → no container; the sandbox argument overrides that default (false → no container, no mount resolution, no docker call; the result carries container: null and ports: []).',
@@ -578,14 +591,10 @@ export function buildEnvTool() {
       ]),
       name: typebox.Type.Optional(typebox.Type.String({ description: 'environment/branch name (add, rm)' })),
       repo: typebox.Type.Optional(
-        typebox.Type.Union([
-          typebox.Type.String({
-            description: 'repository directory name under the workspace root (pair, pas, sf, qs are aliases)',
-          }),
-          typebox.Type.Array(typebox.Type.String(), {
-            description: 'several repository directory names',
-          }),
-        ]),
+        typebox.Type.Array(typebox.Type.String(), {
+          description:
+            'repository directory names under the workspace root; a single name is accepted too (pair, pas, sf, qs are aliases)',
+        }),
       ),
       sandbox: typebox.Type.Optional(
         typebox.Type.Boolean({

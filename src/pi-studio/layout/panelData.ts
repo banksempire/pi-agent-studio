@@ -639,7 +639,7 @@ registerPanelData('job-runs', () => {
   return { rows, empty: 'no runs yet', note: undefined };
 });
 
-const schedulerForm = reactive({ globalMax: 2, providerMax: 2, modelMax: 1 });
+const schedulerForm = reactive({ globalMax: 10, providerMax: 4, modelMax: 4 });
 const schedulerError = ref('');
 const SCHEDULER_SAVE_DEBOUNCE_MS = 500;
 
@@ -701,9 +701,9 @@ function setSchedulerCap(key: 'globalMax' | 'providerMax' | 'modelMax', value: n
 }
 
 const SCHEDULER_ROWS: Array<{ id: keyof typeof schedulerForm; label: string; title: string }> = [
-  { id: 'globalMax', label: 'Global', title: 'Global concurrent job runs' },
-  { id: 'providerMax', label: 'Per Provider', title: 'Concurrent job runs per provider' },
-  { id: 'modelMax', label: 'Per Model', title: 'Concurrent job runs per model' },
+  { id: 'globalMax', label: 'Global', title: 'Global concurrent LLM requests' },
+  { id: 'providerMax', label: 'Per Provider', title: 'Concurrent LLM requests per provider' },
+  { id: 'modelMax', label: 'Per Model', title: 'Concurrent LLM requests per model' },
 ];
 
 registerPanelData('scheduler-caps', () => ({
@@ -714,7 +714,7 @@ registerPanelData('scheduler-caps', () => ({
         type: 'stepper',
         label: r.label,
         min: 1,
-        max: 10,
+        max: 32,
         step: 1,
         labelNote: r.title,
       }),

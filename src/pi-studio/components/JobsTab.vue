@@ -31,7 +31,7 @@ const schedLine = computed(() => {
   if (!s) return '';
   const bits: string[] = [];
   if (s.running > 0) bits.push(`${s.running} running`);
-  if (s.waiting > 0) bits.push(`${s.waiting} waiting for a slot`);
+  if (s.waiting > 0) bits.push(`${s.waiting} waiting`);
   if (bits.length === 0) return '';
   return `${bits.join(' · ')} · limits ${s.limits.globalMax} global / ${s.limits.providerMax} per provider / ${s.limits.modelMax} per model`;
 });

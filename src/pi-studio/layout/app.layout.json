@@ -320,7 +320,7 @@
           "h2": [
             {
               "id": "scheduler-prefs",
-              "title": "Concurrent Job",
+              "title": "Concurrent LLM requests",
               "height": "fixed",
               "components": [
                 {

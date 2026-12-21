@@ -312,6 +312,25 @@ async function unitFifoAndClasses({ RequestPool }) {
       JSON.stringify(pool.stats()),
     );
   }
+  {
+    const pool = new RequestPool();
+    let threw = null;
+    let returned = 'unset';
+    try {
+      returned = pool.acquire({ provider: 'kind', model: 'kind/one' }, 'other');
+    } catch (e) {
+      threw = e;
+    }
+    report(
+      'acquire throws synchronously on an unknown request class — the TypeError names the class before any promise exists',
+      threw instanceof TypeError &&
+        String(threw?.message).includes("'other'") &&
+        returned === 'unset' &&
+        pool.size === 0 &&
+        pool.stats().queued.main === 0,
+      String(threw ?? returned),
+    );
+  }
 }
 
 async function unitAbort({ RequestPool }) {

@@ -1,6 +1,6 @@
 import { AssistantMessageEventStream } from './sdk-bridge.mjs';
 
-export function normLimit(value, fallback) {
+function normLimit(value, fallback) {
   const n = Number(value);
   return Number.isInteger(n) && n >= 1 ? n : fallback;
 }
@@ -89,13 +89,16 @@ export class RequestPool {
   }
 
   acquire(key, kind, signal) {
+    if (kind !== 'main' && kind !== 'sub') {
+      throw new TypeError(`request pool: unknown request class '${kind}' — acquire takes 'main' or 'sub'`);
+    }
     if (signal?.aborted) return Promise.reject(abortError());
     const direct = this.#tryAdmit(key);
     if (direct) return Promise.resolve(() => this.release(direct));
     return new Promise((resolve, reject) => {
       const waiter = {
         key: normKey(key),
-        kind: kind === 'sub' ? 'sub' : 'main',
+        kind,
         resolve,
         reject,
         signal: signal ?? null,

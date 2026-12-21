@@ -1420,6 +1420,39 @@ async function managerTests() {
     report('single caller alone fills the whole pool uncapped', solo.size === 4, String(solo.size));
     for (const release of soloReleases) release();
   }
+  console.log('request pool runtime: children get the sub lane');
+  {
+    const gatedParentId = parentId.replace('parent-1', 'parent-gated');
+    const gatedPool = new RequestPool({ globalMax: 4, providerMax: 9, modelMax: 9 });
+    gatedPool.attach({});
+    const gatedManager = createSubagentManager({
+      sessionsRoot: SESSIONS_ROOT,
+      getSession: (id) => (id === gatedParentId ? parentSession : null),
+      requestPool: gatedPool,
+    });
+    appendChildRule({ match: 'gated read', behavior: 'reply', reply: 'gated read done' });
+    appendChildRule({ match: 'gated write', behavior: 'reply', reply: 'gated write done' });
+    const gatedRead = await gatedManager.runWorkflow(gatedParentId, {
+      name: 'gatedread',
+      nodes: [{ id: 'a', prompt: 'gated read', model: 'stub/stub-pro', thinking: 'off' }],
+    });
+    const gatedWrite = await gatedManager.runWorkflow(gatedParentId, {
+      name: 'gatedwrite',
+      nodes: [{ id: 'a', prompt: 'gated write', model: 'stub/stub-pro', thinking: 'off', mode: 'write' }],
+    });
+    report('gated read child runs', gatedRead.ok, gatedRead.error);
+    report('gated write child runs', gatedWrite.ok, gatedWrite.error);
+    const gatedRows = childSessionRecords().filter(
+      (s) => typeof s.file === 'string' && s.file.includes('parent-gated'),
+    );
+    report(
+      'children ride the request pool: read and write child sessions both carry modelRuntimeClass sub and modelRuntime true',
+      gatedRows.length === 2 &&
+        gatedRows.every((s) => s.modelRuntimeClass === 'sub' && s.modelRuntime === true),
+      JSON.stringify(gatedRows.map((s) => [s.modelRuntimeClass, s.modelRuntime])),
+    );
+    gatedManager.gc({ session: gatedParentId });
+  }
   console.log("no per-caller cap: one caller's children fill the pool");
   {
     const fair1Id = parentId.replace('parent-1', 'parent-fair-1');

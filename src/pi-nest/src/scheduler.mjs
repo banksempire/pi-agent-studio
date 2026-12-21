@@ -88,7 +88,7 @@ export class Scheduler {
     this.armTimer();
   }
 
-  armTimer() {
+  armTimer({ floor = false } = {}) {
     if (this.#timer) {
       clearTimeout(this.#timer);
       this.#timer = null;
@@ -100,7 +100,7 @@ export class Scheduler {
     }
     if (earliest === null) return;
     const rawDelay = earliest - Date.now();
-    const delayMs = rawDelay < 0 ? this.#tickMs : Math.max(0, Math.min(rawDelay, TIMER_MAX_MS));
+    const delayMs = rawDelay < 0 ? (floor ? this.#tickMs : 0) : Math.max(0, Math.min(rawDelay, TIMER_MAX_MS));
     this.#timer = setTimeout(() => {
       this.#timer = null;
       this.tick().catch((e) => console.error('[scheduler] timer tick failed:', e?.message ?? e));
@@ -135,7 +135,7 @@ export class Scheduler {
     } finally {
       this.#ticking = false;
     }
-    this.armTimer();
+    this.armTimer({ floor: true });
   }
 
   #isPeakNow(job, now) {

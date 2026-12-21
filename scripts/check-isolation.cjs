@@ -786,6 +786,42 @@ async function main() {
   }
   if (!booted) throw new Error(`stack A did not boot (see ${LOG_A})`);
 
+  const loudPort = await freePort();
+  const loudRoot = path.join(RUN_ROOT, 'loud-gate-root');
+  const loudLog = path.join(RUN_ROOT, 'loud-gate.log');
+  const loudFd = fs.openSync(loudLog, 'w');
+  const loudBoot = spawnStackProc(spawn, STACK_STAMP, 'node', [SERVER, '--port', String(loudPort)], {
+    cwd: PRODUCT_ROOT,
+    env: {
+      ...process.env,
+      ...xdgIsolationEnv(loudRoot),
+      PI_REAL_SDK_DIR: FAKE_SDK,
+      HOME: REAL_HOME,
+    },
+    stdio: ['ignore', loudFd, loudFd],
+  });
+  procs.push(loudBoot);
+  let loudExit = null;
+  for (let i = 0; i < 150; i++) {
+    await delay(100);
+    if (loudBoot.exitCode !== null) {
+      loudExit = loudBoot.exitCode;
+      break;
+    }
+  }
+  const gateLines = fs.existsSync(loudLog)
+    ? fs
+        .readFileSync(loudLog, 'utf8')
+        .split('\n')
+        .filter((l) => l.includes('exports no ModelRuntime'))
+    : [];
+  report(
+    'loud gate: a non-stub SDK without ModelRuntime refuses to boot — exit 1 with exactly one gate line (no silent ungated production boot)',
+    loudExit === 1 && gateLines.length === 1,
+    `exit=${String(loudExit)} lines=${JSON.stringify(gateLines)} log=${loudLog}`,
+  );
+  await stopStack(loudBoot);
+
   const fixtureBefore = fixtureSnapshot(FIXTURE_HOME);
   const portB = await freePort();
   const stackB = bootStack(portB, ROOT_B, FIXTURE_HOME, path.join(RUN_ROOT, 'stub-state-b'), LOG_B);

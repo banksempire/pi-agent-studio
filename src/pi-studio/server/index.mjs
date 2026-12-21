@@ -83,6 +83,10 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
   });
   requestPool = new RequestPool(journal.loadSchedulerConfig());
   let modelRuntime = null;
+  if (!sdk.ModelRuntime && !process.env.PI_SDK_DIR) {
+    console.error('[pi-nest] request pool: the pi SDK exports no ModelRuntime — requests cannot be gated');
+    process.exit(1);
+  }
   try {
     modelRuntime = sdk.ModelRuntime
       ? await sdk.ModelRuntime.create({

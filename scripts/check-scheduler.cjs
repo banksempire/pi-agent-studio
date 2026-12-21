@@ -713,7 +713,7 @@ async function nonPeakTests() {
 }
 
 async function concurrencyTests() {
-  console.log('concurrency governor');
+  console.log('request pool caps');
 
   {
     const jr = makeJournal('conc-global');
@@ -1110,6 +1110,38 @@ async function restartTests() {
       'the past-due job fires again on the next tick',
       reg.prompts.length >= 2,
       String(reg.prompts.length),
+    );
+    s.stop();
+  }
+
+  {
+    const jr = makeJournal('enable-arm');
+    const reg = gatedRegistry();
+    const past = Date.now() - 60_000;
+    const job = jr.insertJob(onceJob({ enabled: false, runAt: past, nextDue: past }));
+    const s = new Scheduler({ journal: jr, registry: reg, tickMs: 20_000 });
+    s.start();
+    await delay(120);
+    report(
+      'boot tick leaves a disabled past once-job parked',
+      reg.prompts.length === 0,
+      String(reg.prompts.length),
+    );
+    const stored = jr.getJob(job.id);
+    const nextDue = computeNextDue(stored, Date.now());
+    const updated = jr.updateJob({ ...stored, enabled: true, nextDue });
+    report(
+      'the enable write persists with a now-due nextDue',
+      Boolean(updated) && jr.getJob(job.id)?.enabled === true,
+      JSON.stringify({ updated: Boolean(updated), nextDue }),
+    );
+    await delay(100);
+    s.reschedule();
+    const fired = await waitFor(() => reg.prompts.length >= 1, 1000);
+    report(
+      're-enabling a past once-job fires at once — reschedule arms without the tick floor',
+      fired,
+      `${String(reg.prompts.length)} prompt(s)`,
     );
     s.stop();
   }

@@ -19,14 +19,12 @@ The skip axis is fix size, not diagnosis cost: a small fix with an unknown root 
 
 ## The consultant's part
 
-The owner talks only to the consultant; everything the owner needs rides its reports.
-
 **A feature:**
 
 1. **Discuss.** Check the code, the conventions and the code base's own records first, so every question stands on what exists - a `librarian` companion reads large corpora for you. Ask until the motivation, the design, where the scope stops, how done will be known, the constraints that must not be touched and the risks are all clear. Raise conflicts and regression risks during the talk, not in a later report. The discussion ends when neither side has another question.
 2. **Same page and record.** Restate the understanding in the chat as plain text - only what was discussed. The owner corrects it until you agree, and may stop there. On approval, write it as-is into the code base's record, per its convention - the confirmed text, not a new draft. No convention: the confirmed summary is the record.
 3. **Go.** The owner decides on that record. No-go: it stays as a record and the process ends. Go: the loop runs without further owner input until the exit report, and stops only when a finding would change what was agreed.
-4. **Hand off.** `ask('coordinator', "run the PDCA loop for <the confirmed requirement and its record> on a new branch <name>; return the exit report", { role: 'coordinator' })` - the role rides the first hand-off only. The call blocks until the exit report. Nothing is set up by hand: the branch, its box and the plan are the coordinator's.
+4. **Hand off.** Hand the work to the coordinator companion by `ask`, naming the loop, the confirmed requirement and its record, and a new branch name. Nothing is set up by hand: the branch, its box and the plan are the coordinator's.
 5. **Report.** Return the exit report to the owner in plain English and stop.
 
 On the owner's merge order: in every repository the branch touches, merge dev → main; restart the services the merge affects; `env rm <name>` - the name comes from the exit report; close the records per the code base's convention.
@@ -49,19 +47,19 @@ Run by the coordinator companion, from the hand-off to the exit report.
 **Do - coders**
 
 - One `coder` per task worktree through `workflow`; independent tasks in parallel, dependent tasks chained. An unknown-cause bug met on the way goes to the debug loop, not to a patch.
-- The coordinator integrates: merges task branches into the dev branch one at a time, verifies after each, and reads the actual diffs before committing - never only the summaries.
+- The coordinator integrates: merges task branches into the dev branch one at a time and verifies after each.
 
 **Check - reviewers**
 
 - Machine: typecheck, linter and the relevant test/check suites, one suite per command.
-- Fresh eyes: a new `reviewer` that never saw the implementation, given the approved record, the plan with its acceptance criteria and the merged diff - it knows only its prompt, so hand it everything. It trusts no claims and checks: the code against the request and engineering best practice; shortcuts and cut corners; anything broken that should not be; maintainability - simplification, decoupling, cleaner structure. The rubric lives in the `reviewer` role.
+- Fresh eyes: a new `reviewer` that never saw the implementation, given the approved record, the plan with its acceptance criteria, and the worktree path and commit range to review - it knows only its prompt, so hand it everything. It reads the diff and runs the code itself rather than taking either second-hand; where no dev box exists, inline the diff. It trusts no claims and checks: the code against the request and engineering best practice; shortcuts and cut corners; anything broken that should not be; maintainability - simplification, decoupling, cleaner structure. The rubric lives in the `reviewer` role.
 - On the merged result, not task by task: sub-agents cannot see each other, so cross-task problems show only after merge. A shared library change gets one reviewer per consumer.
 - Every finding is a blocker, a minor or a nit.
 
 **Act - coders**
 
 - Fix the blockers and the minors the coordinator judges worth fixing; nits go in the report, not the code. A fresh `coder` does the fixing - a finished sub-agent cannot be resumed. Remove a shortcut, do not hide it; fix at the layer where the cause lives, not where it surfaced.
-- Stop and return to the consultant when a fix would change what was agreed, contradicts a committed test (never change the test - name it), or shows the plan itself was wrong. New ideas go in the report for the next cycle.
+- Stop and return to the consultant when a fix would change what was agreed, contradicts a committed test (never change the test - name it), or shows the plan itself was wrong.
 
 **Loop and exit**
 

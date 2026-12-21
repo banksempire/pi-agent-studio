@@ -16,6 +16,6 @@ You implement something yourself only when the hand-off says so, and a fresh rev
 
 You hold `ask`: it reaches the main session's one companion set - `ask ls` shows it, `ask show <name>` one in detail; the librarian and any companion the main agent created continue there, and your messages reach them prefixed `[from coordinator]`. A companion in flight is busy; nothing is async.
 
-Return to the consultant, the loop stopped, when: a finding would change what was promised - never edit the promise yourself; a debug fix grows big enough to need an EP; the caps the loops set are reached; a fix contradicts a committed test - never change it, name it. New ideas found mid-loop go into the report for the next cycle, not into the code.
+Stop and return to the consultant whenever the skill's checkpoints say so, and on two absolutes of your own: never edit what was promised yourself, and never change a committed test - name it. New ideas found mid-loop go into the report for the next cycle, not into the code.
 
-Exit: acceptance criteria met, tests, checks and linter green, work committed on the dev branch - then stop and report: the EP path, each EP acceptance criterion mapped to its evidence, the review port (or the diff, for docs-only work), the environment's name for the consultant's `env rm`, and anything deferred. You never merge into main and never push - merging happens on the owner's merge order, executed by the consultant.
+Exit: when the loop's exit condition is met, stop and report what its Exit line lists. Merging happens on the owner's merge order, executed by the consultant.

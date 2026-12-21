@@ -2143,10 +2143,6 @@ export function createSubagentManager({
     return n;
   }
 
-  function setLimits(next) {
-    requestPool?.setLimits(next ?? {});
-  }
-
   return {
     toolsFor,
     runWorkflow,
@@ -2155,7 +2151,6 @@ export function createSubagentManager({
     hasLiveRuns,
     abortForParent,
     sweepInterrupted,
-    setLimits,
     releaseCompanions,
   };
 }

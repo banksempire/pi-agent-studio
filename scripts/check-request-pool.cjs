@@ -52,18 +52,6 @@ function messageOf(text, extra = {}) {
   };
 }
 
-async function loadPiAi(bridgeMod) {
-  const baseDir = bridgeMod.findRealSdkDir() ?? bridgeMod.sdkDir;
-  let dir = path.dirname(path.join(baseDir, 'dist', 'index.js'));
-  for (;;) {
-    const candidate = path.join(dir, 'node_modules', '@earendil-works', 'pi-ai', 'dist', 'index.js');
-    if (fs.existsSync(candidate)) return import(pathToFileURL(candidate).href);
-    const parent = path.dirname(dir);
-    if (parent === dir) throw new Error(`@earendil-works/pi-ai not found from ${baseDir}`);
-    dir = parent;
-  }
-}
-
 async function loadModules() {
   const poolMod = await import(pathToFileURL(path.join(NEST, 'request-pool.mjs')).href);
   const laneMod = await import(pathToFileURL(path.join(NEST, 'write-lane.mjs')).href);
@@ -76,7 +64,7 @@ async function loadModules() {
     AssistantMessageEventStream: bridgeMod.AssistantMessageEventStream,
     sdk: bridgeMod.sdk,
     sdkDir: bridgeMod.sdkDir,
-    piAi: await loadPiAi(bridgeMod),
+    piAi: bridgeMod.piAi,
   };
 }
 

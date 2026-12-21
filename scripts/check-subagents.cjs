@@ -1913,9 +1913,10 @@ async function managerTests() {
 
   console.log('optimization hardening');
   const parent2Id = parentId.replace('parent-1', 'parent-2');
+  const parent3Id = parentId.replace('parent-1', 'parent-3');
   const queuedManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
-    getSession: (id) => (id === parentId || id === parent2Id ? parentSession : null),
+    getSession: (id) => (id === parentId || id === parent2Id || id === parent3Id ? parentSession : null),
   });
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
   const twoWrites = queuedManager.runWorkflow(parent2Id, {
@@ -1990,6 +1991,39 @@ async function managerTests() {
     promptsForParent2.length === 1,
     String(promptsForParent2.length),
   );
+
+  appendChildRule({ match: 'lane free probe', behavior: 'reply', reply: 'lane is free' });
+  const laneFreeWf = queuedManager.runWorkflow(parent3Id, {
+    name: 'lanefree',
+    nodes: [
+      {
+        id: 'probe',
+        prompt: 'lane free probe',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+        mode: 'write',
+        cwd: TMP,
+      },
+    ],
+  });
+  const laneFreeDeadline = Date.now() + 10000;
+  let laneFreeDisk = null;
+  while (Date.now() < laneFreeDeadline) {
+    laneFreeDisk = readChildRuns('parent-3').find(
+      (r) => r.prompt === 'lane free probe' && r.status === 'completed',
+    );
+    if (laneFreeDisk) break;
+    await delay(25);
+  }
+  const laneFreeResult = await Promise.race([laneFreeWf, delay(5000).then(() => null)]);
+  report(
+    'the write lane is free after the aborted queued child',
+    !!laneFreeDisk &&
+      laneFreeResult?.ok === true &&
+      laneFreeResult?.results?.some((r) => r.id === 'probe' && r.status === 'completed'),
+    JSON.stringify(readChildRuns('parent-3').map((r) => [r.label, r.status])),
+  );
+  fs.rmSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-3'), { recursive: true, force: true });
 
   appendChildRule({ match: 'unknown model probe', behavior: 'reply' });
   const unknownWf = await manager.runWorkflow(parentId, {

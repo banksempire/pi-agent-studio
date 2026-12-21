@@ -913,6 +913,71 @@ async function concurrencyTests() {
   }
 }
 
+async function runCountTests() {
+  console.log('run counts');
+
+  {
+    const jr = makeJournal('counts-empty');
+    report(
+      'an empty journal reads zero running and zero waiting',
+      JSON.stringify(jr.runCounts()) === JSON.stringify({ running: 0, waiting: 0 }),
+      JSON.stringify(jr.runCounts()),
+    );
+  }
+
+  {
+    const jr = makeJournal('counts-lifecycle');
+    const job = jr.insertJob(onceJob({ runAt: Date.now() + 3600_000, nextDue: Date.now() + 3600_000 }));
+    const runId = jr.insertRun(job.id);
+    report(
+      'an inserted run waits',
+      JSON.stringify(jr.runCounts()) === JSON.stringify({ running: 0, waiting: 1 }),
+      JSON.stringify(jr.runCounts()),
+    );
+    jr.markRunStarted(runId, {
+      startedAt: Date.now(),
+      sessionFile: path.join(TMP, 'counts-session.jsonl'),
+      queueItemId: null,
+    });
+    report(
+      'a started run is running and no longer waiting',
+      JSON.stringify(jr.runCounts()) === JSON.stringify({ running: 1, waiting: 0 }),
+      JSON.stringify(jr.runCounts()),
+    );
+    jr.finishRun(runId, 'ok', '');
+    report(
+      'a finished ok run counts in neither',
+      JSON.stringify(jr.runCounts()) === JSON.stringify({ running: 0, waiting: 0 }),
+      JSON.stringify(jr.runCounts()),
+    );
+    const skippedId = jr.insertRun(job.id);
+    jr.finishRun(skippedId, 'skipped', 'missed while backend was down');
+    const sweptId = jr.insertRun(job.id);
+    report(
+      'the sweep marks the queued run interrupted',
+      jr.sweepInterruptedRuns('test') === 1 &&
+        jr.listRuns(job.id).find((r) => r.id === sweptId)?.status === 'interrupted',
+    );
+    report(
+      'skipped and interrupted runs count in neither',
+      JSON.stringify(jr.runCounts()) === JSON.stringify({ running: 0, waiting: 0 }),
+      JSON.stringify(jr.runCounts()),
+    );
+    jr.insertRun(job.id);
+    const secondStarted = jr.insertRun(job.id);
+    jr.markRunStarted(secondStarted, {
+      startedAt: Date.now(),
+      sessionFile: path.join(TMP, 'counts-second.jsonl'),
+      queueItemId: null,
+    });
+    report(
+      'two inserted with one started read one running and one waiting',
+      JSON.stringify(jr.runCounts()) === JSON.stringify({ running: 1, waiting: 1 }),
+      JSON.stringify(jr.runCounts()),
+    );
+  }
+}
+
 async function reuseTests() {
   console.log('reuse target');
 
@@ -1025,6 +1090,29 @@ async function restartTests() {
     report('armed timer fires without waiting for full tick', reg.prompts.length === 1);
     s.stop();
   }
+
+  {
+    const jr = makeJournal('timer-floor');
+    const reg = gatedRegistry();
+    jr.insertJob(onceJob());
+    jr.updateJob = () => false;
+    const s = new Scheduler({ journal: jr, registry: reg, tickMs: 200 });
+    s.start();
+    const firstFired = await waitFor(() => reg.prompts.length >= 1);
+    await delay(80);
+    report(
+      'a job left past-due re-fires no earlier than the tick floor',
+      firstFired && reg.prompts.length === 1,
+      String(reg.prompts.length),
+    );
+    await waitFor(() => reg.prompts.length >= 2, 5000);
+    report(
+      'the past-due job fires again on the next tick',
+      reg.prompts.length >= 2,
+      String(reg.prompts.length),
+    );
+    s.stop();
+  }
 }
 
 async function main() {
@@ -1034,6 +1122,7 @@ async function main() {
   await schedulerTests();
   await nonPeakTests();
   await concurrencyTests();
+  await runCountTests();
   await reuseTests();
   await restartTests();
 

@@ -83,6 +83,7 @@ if (!settingsManagerMod) {
 }
 
 export let AssistantMessageEventStream = null;
+export let piAi = null;
 try {
   function findPiAiEntry(baseDir) {
     let dir = path.dirname(path.join(baseDir, 'dist', 'index.js'));
@@ -97,7 +98,7 @@ try {
   const baseDir = realSdkDir ?? sdkDir;
   const piAiEntry = findPiAiEntry(baseDir);
   if (!piAiEntry) throw new Error(`@earendil-works/pi-ai not found from ${baseDir}`);
-  const piAi = await import(pathToFileURL(piAiEntry).href);
+  piAi = await import(pathToFileURL(piAiEntry).href);
   AssistantMessageEventStream = piAi.AssistantMessageEventStream ?? null;
 } catch {
   console.error(

@@ -82,12 +82,19 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
     legacyStatesPath: STATES_PATH,
   });
   requestPool = new RequestPool(journal.loadSchedulerConfig());
-  const modelRuntime = sdk.ModelRuntime
-    ? await sdk.ModelRuntime.create({
-        authPath: path.join(layoutPaths().agentDir, 'auth.json'),
-        modelsPath: path.join(layoutPaths().agentDir, 'models.json'),
-      })
-    : null;
+  let modelRuntime = null;
+  try {
+    modelRuntime = sdk.ModelRuntime
+      ? await sdk.ModelRuntime.create({
+          authPath: path.join(layoutPaths().agentDir, 'auth.json'),
+          modelsPath: path.join(layoutPaths().agentDir, 'models.json'),
+        })
+      : null;
+  } catch (e) {
+    const message = String(e?.message ?? e);
+    console.error(`[pi-nest] request pool: the shared model runtime failed to start — ${message}`);
+    process.exit(1);
+  }
   if (modelRuntime) requestPool.attach(modelRuntime);
   registry = new AgentRegistry({ journal, requestPool });
   forumStore = createForumStore({ dir: resolveForumDir(), telemetryDb: DB_PATH });
@@ -2060,7 +2067,6 @@ const server = createServer(async (req, res) => {
       if (!journal.saveSchedulerConfig(patch))
         return sendJson(res, 500, { error: 'failed to persist scheduler config' });
       requestPool.setLimits(patch);
-      subagents?.setLimits(patch);
       sendJson(res, 200, { config: requestPool.limits });
       return;
     }

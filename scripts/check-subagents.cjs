@@ -984,7 +984,6 @@ async function managerTests() {
   const manager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
   });
 
   const tools = manager.toolsFor(parentId);
@@ -1086,9 +1085,12 @@ async function managerTests() {
       wfDef.parameters.properties.spec.description.includes('pass role alone for model/tier by default'),
   );
   report(
-    'workflow surface owns full usage facts (mode choice, child tools, governor, needs for refs/forEach)',
+    'workflow surface owns full usage facts (mode choice, child tools, request pool, needs for refs/forEach)',
     wfDef.description.includes('mode defaults to "read"') &&
       wfDef.description.includes('Child tools:') &&
+      wfDef.description.includes('one backend-wide request pool') &&
+      wfDef.description.includes('main-class requests') &&
+      wfDef.description.includes('Stop removes a queued request') &&
       wfDef.description.includes('writePerCwd is pinned to 1') &&
       wfDef.description.includes('{{nodeId}} (must be listed in needs)') &&
       wfDef.description.includes('forEach (also listed in needs)') &&
@@ -1418,14 +1420,13 @@ async function managerTests() {
     report('single caller alone fills the whole pool uncapped', solo.size === 4, String(solo.size));
     for (const release of soloReleases) release();
   }
-  console.log('cross-caller fairness (two live callers share one pool)');
+  console.log("no per-caller cap: one caller's children fill the pool");
   {
     const fair1Id = parentId.replace('parent-1', 'parent-fair-1');
     const fair2Id = parentId.replace('parent-1', 'parent-fair-2');
     const fairManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === fair1Id || id === fair2Id ? parentSession : null),
-      limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     });
     appendChildRule({ match: 'fair slow one', behavior: 'slow', ms: 300, reply: 'fair one settled' });
     appendChildRule({ match: 'fair slow two', behavior: 'slow', ms: 300, reply: 'fair two settled' });
@@ -1449,7 +1450,7 @@ async function managerTests() {
       nodes: [
         { id: 'a', prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
         { id: 'b', prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
-        { id: 'c', needs: ['a'], prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
+        { id: 'c', prompt: 'fair slow one', model: 'stub/stub-pro', thinking: 'off' },
       ],
     });
     await delay(80);
@@ -1475,8 +1476,8 @@ async function managerTests() {
       JSON.stringify([fair1.ok, fair2.ok, fair1.error, fair2.error, rows1.length, rows2.length]),
     );
     report(
-      'perCallerMax holds each caller to 2 concurrent children while the other caller is live',
-      peakConcurrent(rows1) <= 2 && peakConcurrent(rows2) <= 2,
+      "no per-caller cap: one caller's three children all run at once",
+      peakConcurrent(rows1) === 3 && peakConcurrent(rows2) === 3,
       JSON.stringify([peakConcurrent(rows1), peakConcurrent(rows2)]),
     );
     const spanOf = (rows) => [
@@ -1823,7 +1824,6 @@ async function managerTests() {
     const gcProbeManager = createSubagentManager({
       sessionsRoot: gcProbeRoot,
       getSession: (id) => (id === gcProbeFile ? parentSession : null),
-      limits: { globalMax: 4, providerMax: 4, modelMax: 4 },
     });
     appendChildRule({ match: 'hang tight', behavior: 'hang' });
     const gcHangWf = gcProbeManager.runWorkflow(gcProbeFile, {
@@ -1916,25 +1916,38 @@ async function managerTests() {
   const queuedManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId || id === parent2Id ? parentSession : null),
-    limits: { globalMax: 1, providerMax: 1, modelMax: 1 },
   });
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
-  const twoSlow = queuedManager.runWorkflow(parent2Id, {
+  const twoWrites = queuedManager.runWorkflow(parent2Id, {
     name: 'queued',
     nodes: [
-      { id: 'slow', prompt: 'hang tight forever', model: 'stub/stub-pro', thinking: 'off' },
-      { id: 'quick', prompt: 'quick reply please', model: 'stub/stub-pro', thinking: 'off' },
+      {
+        id: 'slow',
+        prompt: 'hang tight forever',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+        mode: 'write',
+        cwd: TMP,
+      },
+      {
+        id: 'quick',
+        prompt: 'quick reply please',
+        model: 'stub/stub-pro',
+        thinking: 'off',
+        mode: 'write',
+        cwd: TMP,
+      },
     ],
   });
   await delay(300);
   const queuedList = queuedManager.list({});
   report(
-    'second child queued behind governor cap',
+    'second same-cwd write child queues behind the write lane',
     queuedList.some((r) => r.label === 'queued:quick' && r.status === 'queued'),
     JSON.stringify(queuedList.map((r) => [r.label, r.status])),
   );
   queuedManager.abortForParent(parent2Id);
-  const queuedResult = await twoSlow;
+  const queuedResult = await twoWrites;
   const queuedDisk = readChildRuns('parent-2');
   report(
     'running child aborted',
@@ -2169,7 +2182,6 @@ async function managerTests() {
   const tierManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
     resolveTierConfig: tierFixture,
   });
   appendChildRule({ match: 'tier probe', behavior: 'reply', reply: 'tiered' });
@@ -2281,7 +2293,6 @@ async function managerTests() {
   const roleManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
     resolveTierConfig: tierFixture,
     loadRoles: ({ cwd }) => {
       void cwd;
@@ -2472,7 +2483,6 @@ async function managerTests() {
   const diskManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
     resolveTierConfig: tierFixture,
   });
   const diskWf = await diskManager.runWorkflow(parentId, {
@@ -2679,7 +2689,6 @@ async function managerTests() {
     const abortManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === parentId ? parentSession : null),
-      limits: { globalMax: 1, providerMax: 1, modelMax: 1 },
     });
     appendChildRule({ match: 'abortfan list probe', behavior: 'reply', reply: 'af-one\naf-two\naf-three' });
     appendChildRule({ match: 'abortfan item probe', behavior: 'hang' });
@@ -2736,13 +2745,15 @@ async function managerTests() {
       String(r.label).startsWith('abortfan:fan#'),
     );
     report(
-      'the aborted fan child transcript ends with an aborted assistant message and no report or result file',
-      abortFanMetas.length === 1 &&
-        abortFanMetas[0]?.status === 'failed' &&
-        abortFanMetas[0]?.error === 'aborted' &&
-        !fs.existsSync(`${abortFanMetas[0].transcript.slice(0, -'.jsonl'.length)}.report.txt`) &&
-        !fs.existsSync(`${abortFanMetas[0].transcript.slice(0, -'.jsonl'.length)}.result.json`),
-      JSON.stringify([abortFanMetas.length, abortFanMetas[0]?.status, abortFanMetas[0]?.error]),
+      'every fan item spawns and each aborted child transcript ends with an aborted assistant message and no report or result file',
+      abortFanMetas.length === 3 &&
+        abortFanMetas.every((m) => m.status === 'failed' && m.error === 'aborted') &&
+        abortFanMetas.every(
+          (m) =>
+            !fs.existsSync(`${m.transcript.slice(0, -'.jsonl'.length)}.report.txt`) &&
+            !fs.existsSync(`${m.transcript.slice(0, -'.jsonl'.length)}.result.json`),
+        ),
+      JSON.stringify(abortFanMetas.map((m) => [m.label, m.status, m.error])),
     );
   }
   manager.gc({ session: parentId });
@@ -3014,7 +3025,6 @@ async function managerTests() {
   const flatManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === flatParentFile ? parentSession : null),
-    limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
   });
   appendChildRule({ match: 'flat storage probe', behavior: 'reply', reply: 'flat done' });
   const flatWf = await flatManager.runWorkflow(flatParentFile, {
@@ -3662,7 +3672,6 @@ async function managerTests() {
     reportManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === parentId ? parentSession : null),
-      limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
       resolveTierConfig: tierFixture,
       forumStore,
     });
@@ -3882,7 +3891,6 @@ async function managerTests() {
     parityManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === parentId ? parentSession : null),
-      limits: { globalMax: 4, providerMax: 4, modelMax: 2 },
       resolveTierConfig: tierFixture,
     });
     const paritySpec = {

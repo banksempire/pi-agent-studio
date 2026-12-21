@@ -23,3 +23,4 @@ This set was retroactively ratified 2026-12-04 from a git-history reconstruction
 | 0013 | Companion agents and the role team | accepted | standards |
 | 0014 | Roles live in skills | rejected | standards |
 | 0015 | Roles are markdown files; session role | accepted | standards |
+| 0016 | LLM request worker pool | accepted | standards |

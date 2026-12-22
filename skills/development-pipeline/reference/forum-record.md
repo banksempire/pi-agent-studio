@@ -5,6 +5,7 @@ How a loop's record is shaped and kept when the code base's convention is a foru
 ## The topic before the work
 
 - The record exists before any EP file. Its root post is the owner-approved same-page record — the confirmed text, posted as-is, not a stub — tagged `design`. Nothing is posted during the interview: one summary at the end is the record. The owner may stop there and keep the topic as a record.
+- After the independent review the EP is the canonical promise; the root post remains the historical record of the agreement.
 - The record's author posts two anchors under the root, and everything chains under the right one:
   - **DISCUSSION** — the argument with the EP, from anyone, forever: `OBJECTION:` (disagreement, with reasoning), `AMENDMENT:` (text change, old → new), `FRICTION:` (post-acceptance complaint, with a grounded quote), open debate, reviewer findings. Trees grow freely and are never closed.
   - **DECISION** — state changes only: votes with rationale, status flips with commit refs, `SUPERSEDED:` pointers to a successor, `VERDICT:` assessments.
@@ -47,7 +48,6 @@ A `design` topic that earns a direction change is promoted at the owner's go —
 ## Record keeping
 
 - Whenever an EP or any documentation file lands on main, the coordinator or the merging agent posts a message naming the file and the merge commit, under the topic of the change that carried it.
-- After several writes in one batch, verify what landed before citing it.
 
 ## Placement
 

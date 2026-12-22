@@ -785,7 +785,7 @@ async function toggleModelDefault() {
   try {
     const key = `${d.model.provider}/${d.model.id}`;
     const level = store.modelDefaultLevel ?? undefined;
-    const res = d.isDefault ? await setDefaultModel(null) : await setDefaultModel(key, level);
+    const res = await setDefaultModel(key, level);
     store.applyModelDefault(res);
   } catch (e) {
     if (!(e instanceof TypeError)) modelPrefError.value = String((e as Error)?.message ?? e);
@@ -809,10 +809,7 @@ async function setModelDefaultLevel(lvl: string) {
   }
 }
 
-const YES_NO = [
-  { value: 'yes', label: 'Yes' },
-  { value: 'no', label: 'No' },
-];
+const DEFAULT_PILL = [{ value: 'yes', label: 'Default' }];
 
 registerPanelData('model-preference-rows', () => {
   const detail = store.modelDetail;
@@ -824,10 +821,10 @@ registerPanelData('model-preference-rows', () => {
       key: 'default',
       type: 'pills',
       label: 'Default model',
-      options: [...YES_NO],
+      options: [...DEFAULT_PILL],
     },
   ];
-  const values: PopupValues = { default: detail.isDefault ? 'yes' : 'no' };
+  const values: PopupValues = { default: detail.isDefault ? 'yes' : '' };
   if (detail.isDefault) {
     const levels = detail.model.thinkingLevels ?? [];
     const activeLevel =
@@ -844,14 +841,21 @@ registerPanelData('model-preference-rows', () => {
       })),
     });
     values.think = activeLevel ?? '';
-    if (store.modelDefaultSource === 'latest-chat') {
-      fields.push({ key: 'src', type: 'info', text: 'via latest new chat' });
+    if (store.modelDefaultOrigin === 'auto') {
+      fields.push({ key: 'src', type: 'info', text: 'auto-selected' });
+    } else if (store.modelDefaultOrigin === 'migrated') {
+      fields.push({ key: 'src', type: 'info', text: 'migrated from the previous rule' });
     }
   }
   if (modelPrefError.value) {
     fields.push({ key: 'error', type: 'info', text: modelPrefError.value });
   }
   return { fields, values };
+});
+
+registerPanelData('default-warning', () => {
+  const text = store.modelDefaultWarning || undefined;
+  return text ? { text, tone: 'error' as const } : { text: undefined, tone: 'error' as const };
 });
 
 const peakActionError = ref('');

@@ -347,7 +347,8 @@ function togglePinned(sessionId: string) {
 
 const modelDetail = ref<{ model: ModelInfo; isDefault: boolean } | null>(null);
 const modelDefaultLevel = ref<string | null>(null);
-const modelDefaultSource = ref<'settings' | 'latest-chat' | 'fallback'>('fallback');
+const modelDefaultOrigin = ref<'user' | 'auto' | 'migrated' | 'none'>('none');
+const modelDefaultWarning = ref<string | null>(null);
 
 function requestModelDetail(model: ModelInfo, isDefault: boolean) {
   modelDetail.value = { model, isDefault };
@@ -372,7 +373,8 @@ async function refreshPeakHours() {
 
 function syncModelDefault(view: ModelCatalogView) {
   modelDefaultLevel.value = view.defaultThinkingLevel ?? null;
-  modelDefaultSource.value = view.defaultSource ?? 'fallback';
+  modelDefaultOrigin.value = view.defaultOrigin ?? 'none';
+  modelDefaultWarning.value = view.defaultWarning ?? null;
 }
 
 function applyModelDefault(view: ModelCatalogView) {
@@ -3093,8 +3095,11 @@ export const store = {
   get modelDefaultLevel() {
     return modelDefaultLevel.value;
   },
-  get modelDefaultSource() {
-    return modelDefaultSource.value;
+  get modelDefaultOrigin() {
+    return modelDefaultOrigin.value;
+  },
+  get modelDefaultWarning() {
+    return modelDefaultWarning.value;
   },
   get stateFilter() {
     return state.stateFilter;

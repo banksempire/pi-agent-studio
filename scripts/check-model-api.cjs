@@ -230,9 +230,9 @@ const ALL_STUB_MODELS = [
       currentName: 'Stub Mini',
       currentLevel: 'off',
       defaultId: 'stub-mini',
-      explicit: true,
       defLevel: null,
-      latestChatId: 'stub-pro',
+      defaultOrigin: 'user',
+      defaultWarning: null,
       posts: [],
       gets: [],
       flow: [],
@@ -276,7 +276,8 @@ const ALL_STUB_MODELS = [
           models: available,
           allModels: universe,
           default: STUB_MODELS.find((m) => m.id === state.defaultId) ?? null,
-          defaultSource: state.explicit ? 'settings' : 'latest-chat',
+          defaultOrigin: state.defaultOrigin,
+          defaultWarning: state.defaultWarning,
           defaultThinkingLevel: state.defLevel ?? null,
           current,
           currentThinkingLevel: file ? state.currentLevel : null,
@@ -464,7 +465,6 @@ const ALL_STUB_MODELS = [
       refreshCalls += 1;
       state.currentId = 'stub-mini';
       state.defaultId = 'stub-pro';
-      state.explicit = true;
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -472,7 +472,8 @@ const ALL_STUB_MODELS = [
           models: STUB_MODELS,
           allModels: ALL_STUB_MODELS,
           default: STUB_MODELS[0],
-          defaultSource: 'settings',
+          defaultOrigin: state.defaultOrigin,
+          defaultWarning: state.defaultWarning,
           defaultThinkingLevel: state.defLevel ?? null,
           current: null,
           currentThinkingLevel: null,
@@ -485,14 +486,8 @@ const ALL_STUB_MODELS = [
     await page.route('**/api/models/default', async (route) => {
       const body = route.request().postDataJSON();
       defaultPosts.push(body);
-      if (body.model === null) {
-        state.explicit = false;
-        state.defaultId = state.latestChatId;
-      } else {
-        state.explicit = true;
-        state.defaultId = String(body.model).split('/').pop();
-        if (body.thinkLevel) state.defLevel = body.thinkLevel;
-      }
+      state.defaultId = String(body.model).split('/').pop();
+      if (body.thinkLevel) state.defLevel = body.thinkLevel;
       const hit = STUB_MODELS.find((m) => m.id === state.defaultId) ?? null;
       await route.fulfill({
         status: 200,
@@ -501,7 +496,8 @@ const ALL_STUB_MODELS = [
           models: STUB_MODELS,
           allModels: ALL_STUB_MODELS,
           default: hit,
-          defaultSource: state.explicit ? 'settings' : 'latest-chat',
+          defaultOrigin: state.defaultOrigin,
+          defaultWarning: state.defaultWarning,
           defaultThinkingLevel: state.defLevel ?? null,
           current: null,
           currentThinkingLevel: null,
@@ -939,43 +935,50 @@ const ALL_STUB_MODELS = [
       `chatTitle=${chatTitle} chatDetail=${chatDetail} backTitle=${backTitle}`,
     );
 
+    const defPillField =
+      '[data-sub-body="model-preference"] .sf-form-field[data-field="default"] .sf-pill-item';
+    const defPill = page.locator(defPillField, { hasText: 'Default' });
+    const defPillCount = await defPill.count();
+    const pillLabel = ((await defPill.textContent()) ?? '').trim();
+    const proDefaultPressed = await defPill.getAttribute('aria-pressed');
     await page.locator('.model-catalog-row', { hasText: 'Stub Mini' }).first().click();
     await delay(400);
-    const defPill = page.locator(
-      '[data-sub-body="model-preference"] .sf-form-field[data-field="default"] .sf-pill-item',
-      { hasText: 'Yes' },
-    );
-    const miniSwitchBefore = await defPill.getAttribute('aria-pressed');
+    const miniPressedBefore = await defPill.getAttribute('aria-pressed');
     await defPill.click();
     await delay(600);
     const togglePost = defaultPosts[defaultPosts.length - 1];
     const badgeRow = await page.locator('.model-catalog-row:has(.model-catalog-badge)').first().textContent();
-    const miniSwitchAfter = await defPill.getAttribute('aria-pressed');
+    const miniPressedAfter = await defPill.getAttribute('aria-pressed');
     const miniPills = await page
       .locator('[data-sub-body="model-preference"] .sf-form-field[data-field="think"] .sf-pill-item')
       .count();
-    const srcNote = await page.locator('[data-sub-body="model-preference"] .sf-pf-note').count();
+    const miniInfo = await page.locator('[data-sub-body="model-preference"] .sf-form-info').count();
     report(
-      'default-model toggle in the detail panel POSTs provider/id and moves the badge',
-      miniSwitchBefore === 'false' &&
+      'the Default pill is a single option and is pressed on the default model; clicking it on another model POSTs provider/id and moves the badge',
+      defPillCount === 1 &&
+        pillLabel === 'Default' &&
+        proDefaultPressed === 'true' &&
+        miniPressedBefore === 'false' &&
         !!togglePost &&
         togglePost.model === 'stub/stub-mini' &&
         togglePost.thinkLevel === undefined &&
         !!badgeRow &&
         badgeRow.includes('Stub Mini') &&
-        miniSwitchAfter === 'true' &&
+        miniPressedAfter === 'true' &&
         miniPills === 1 &&
-        srcNote === 0,
-      `before=${miniSwitchBefore} post=${JSON.stringify(togglePost)} badge=${badgeRow ? (badgeRow.includes('Stub Mini') ? 'Mini' : 'other') : '?'} after=${miniSwitchAfter} pills=${miniPills}`,
+        miniInfo === 0,
+      `pills=${defPillCount} label=${pillLabel} pressedOnDefault=${proDefaultPressed} before=${miniPressedBefore} post=${JSON.stringify(togglePost)} badge=${badgeRow ? (badgeRow.includes('Stub Mini') ? 'Mini' : 'other') : '?'} after=${miniPressedAfter} thinkPills=${miniPills} info=${miniInfo}`,
+    );
+    const noPills = await page.locator(defPillField, { hasText: 'No' }).count();
+    report(
+      'no clear option exists (no No pill in the preference form)',
+      noPills === 0 && defPillCount === 1,
+      `pills=${defPillCount} noPills=${noPills}`,
     );
 
     await page.locator('.model-catalog-row', { hasText: 'Stub Pro' }).first().click();
     await delay(400);
-    await page
-      .locator('[data-sub-body="model-preference"] .sf-form-field[data-field="default"] .sf-pill-item', {
-        hasText: 'Yes',
-      })
-      .click();
+    await page.locator(defPillField, { hasText: 'Default' }).click();
     await delay(600);
     const proPills = await page
       .locator('[data-sub-body="model-preference"] .sf-form-field[data-field="think"] .sf-pill-item')
@@ -1025,32 +1028,45 @@ const ALL_STUB_MODELS = [
       `pills=${proPills} gap=${pillGap} itemW=${itemW} post=${JSON.stringify(levelPost)} active=${activeBefore}->${activeAfter}`,
     );
 
-    await page
-      .locator('[data-sub-body="model-preference"] .sf-form-field[data-field="default"] .sf-pill-item', {
-        hasText: 'No',
-      })
-      .click();
-    await delay(600);
-    const clearPost = defaultPosts[defaultPosts.length - 1];
-    const clearBadge = await page
-      .locator('.model-catalog-row:has(.model-catalog-badge)')
-      .first()
-      .textContent();
-    const clearSwitch = await page
-      .locator('[data-sub-body="model-preference"] .sf-form-field[data-field="default"] .sf-pill-item', {
-        hasText: 'Yes',
-      })
-      .getAttribute('aria-pressed');
-    const clearSrc = await page.locator('[data-sub-body="model-preference"] .sf-form-info').textContent();
+    const bannerLoc = page.locator('[data-sub-body="model-preference"] .sf-banner');
+    const infoLoc = page.locator('[data-sub-body="model-preference"] .sf-form-info');
+    const setDefaultViaPill = async (rowText) => {
+      await page.locator('.model-catalog-row', { hasText: rowText }).first().click();
+      await delay(300);
+      await page.locator(defPillField, { hasText: 'Default' }).click();
+      await delay(600);
+    };
+    const bannerBefore = await bannerLoc.count();
+    state.defaultWarning = 'the default model stub/ghost is not available — choose another default in Models';
+    await setDefaultViaPill('Stub Mini');
+    const bannerShown = (await bannerLoc.textContent().catch(() => '')) ?? '';
+    const bannerClass = (await bannerLoc.getAttribute('class').catch(() => '')) ?? '';
+    state.defaultWarning = null;
+    await setDefaultViaPill('Stub Pro');
+    const bannerAfter = await bannerLoc.count();
     report(
-      'unsetting the default POSTs null and falls back to the latest-chat model',
-      !!clearPost &&
-        clearPost.model === null &&
-        !!clearBadge &&
-        clearBadge.includes('Stub Pro') &&
-        clearSwitch === 'true' &&
-        (clearSrc ?? '').includes('via latest new chat'),
-      `post=${JSON.stringify(clearPost)} badge=${clearBadge ? (clearBadge.includes('Stub Pro') ? 'Pro' : 'other') : '?'} switch=${clearSwitch} src=${clearSrc}`,
+      'the preference popup shows the defaultWarning text as an error banner when set and nothing otherwise',
+      bannerBefore === 0 &&
+        bannerShown.includes('stub/ghost') &&
+        bannerClass.includes('sf-banner--error') &&
+        bannerAfter === 0,
+      `before=${bannerBefore} shown=${bannerShown.trim()} class=${bannerClass} after=${bannerAfter}`,
+    );
+
+    state.defaultOrigin = 'auto';
+    await setDefaultViaPill('Stub Mini');
+    const autoText = ((await infoLoc.textContent().catch(() => '')) ?? '').trim();
+    state.defaultOrigin = 'migrated';
+    await setDefaultViaPill('Stub Pro');
+    const migratedText = ((await infoLoc.textContent().catch(() => '')) ?? '').trim();
+    state.defaultOrigin = 'user';
+    await setDefaultViaPill('Stub Mini');
+    const infoAfter = await infoLoc.count();
+    await setDefaultViaPill('Stub Pro');
+    report(
+      'the preference popup names the default origin: auto-selected / migrated from the previous rule',
+      autoText === 'auto-selected' && migratedText === 'migrated from the previous rule' && infoAfter === 0,
+      `auto=${autoText} migrated=${migratedText} after=${infoAfter}`,
     );
 
     await page.route('**/api/auth', async (route) => {
@@ -1439,15 +1455,39 @@ const ALL_STUB_MODELS = [
       return { status: r.status, body: await r.json() };
     };
 
+    const NO_DEFAULT_MESSAGE = 'no usable default model — select one in Models';
+    const promptsLog = path.join(RUN_ROOT, 'sdk-stub-state', 'prompts.jsonl');
+    const releaseFile = path.join(RUN_ROOT, 'sdk-stub-state', 'release');
+    const promptEntries = (file) => {
+      try {
+        return fs
+          .readFileSync(promptsLog, 'utf8')
+          .split('\n')
+          .filter((l) => l.trim())
+          .map((l) => JSON.parse(l))
+          .filter((p) => (file ? p.file === file : true));
+      } catch {
+        return [];
+      }
+    };
+    const settingsOnDisk = () => JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+
     let r = await jfetch('/api/models');
     report(
-      'server default resolution: fallback when no settings and no chat history',
+      'boot migrates the old-rule default: stub/stub-pro, no level, origin migrated',
       r.status === 200 &&
         r.body.models?.length === 3 &&
         r.body.default?.id === 'stub-pro' &&
-        r.body.defaultSource === 'fallback' &&
-        r.body.defaultThinkingLevel === null,
-      JSON.stringify({ status: r.status, def: r.body.default?.id, src: r.body.defaultSource }),
+        r.body.defaultOrigin === 'migrated' &&
+        r.body.defaultThinkingLevel === null &&
+        r.body.defaultWarning === null,
+      JSON.stringify({
+        status: r.status,
+        def: r.body.default?.id,
+        origin: r.body.defaultOrigin,
+        lvl: r.body.defaultThinkingLevel,
+        warn: r.body.defaultWarning,
+      }),
     );
 
     fs.writeFileSync(
@@ -1456,15 +1496,45 @@ const ALL_STUB_MODELS = [
     );
     r = await jfetch('/api/models');
     report(
-      'server default resolution: explicit settings win',
+      'explicit settings win and read origin user when the settings file is hand-edited',
       r.body.default?.id === 'stub-mini' &&
-        r.body.defaultSource === 'settings' &&
-        r.body.defaultThinkingLevel === 'low',
+        r.body.defaultOrigin === 'user' &&
+        r.body.defaultThinkingLevel === 'low' &&
+        r.body.defaultWarning === null,
       JSON.stringify({
         def: r.body.default?.id,
-        src: r.body.defaultSource,
+        origin: r.body.defaultOrigin,
         lvl: r.body.defaultThinkingLevel,
       }),
+    );
+
+    const settingsBefore = fs.readFileSync(settingsFile, 'utf8');
+    r = await jfetch('/api/models/default', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: null }),
+    });
+    const afterNull = fs.readFileSync(settingsFile, 'utf8');
+    report(
+      'POST null is refused with the cannot-be-unset message and the settings file is byte-identical',
+      r.status === 400 &&
+        r.body.error === 'the default cannot be unset — choose another model' &&
+        afterNull === settingsBefore,
+      JSON.stringify({ status: r.status, error: r.body.error }),
+    );
+
+    r = await jfetch('/api/models/default', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'stub/ghost' }),
+    });
+    const afterGhost = fs.readFileSync(settingsFile, 'utf8');
+    report(
+      'POST of a model not in the catalog is refused naming it',
+      r.status === 400 &&
+        r.body.error === "'stub/ghost' is not in the catalog — choose a catalog model" &&
+        afterGhost === settingsBefore,
+      JSON.stringify({ status: r.status, error: r.body.error }),
     );
 
     r = await jfetch('/api/models/default', {
@@ -1472,54 +1542,32 @@ const ALL_STUB_MODELS = [
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: 'stub/stub-pro', thinkLevel: 'high' }),
     });
-    const afterSet = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+    const afterSet = settingsOnDisk();
     report(
-      'POST /api/models/default persists model and thinking level to settings',
+      'POST of a catalog model persists and the origin reads user',
       r.status === 200 &&
         afterSet.defaultProvider === 'stub' &&
         afterSet.defaultModel === 'stub-pro' &&
         afterSet.defaultThinkingLevel === 'high' &&
         r.body.default?.id === 'stub-pro' &&
+        r.body.defaultOrigin === 'user' &&
         r.body.defaultThinkingLevel === 'high',
-      JSON.stringify({ status: r.status, settings: afterSet }),
+      JSON.stringify({ status: r.status, settings: afterSet, origin: r.body.defaultOrigin }),
     );
 
-    const safeCwd = `--${RUN_ROOT.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}`;
-    const chatDir = path.join(sdkSessions, safeCwd);
-    fs.mkdirSync(chatDir, { recursive: true });
-    const ts = new Date().toISOString().replace(/[:.]/g, '-');
-    const chatFile = path.join(chatDir, `${ts}_00000000-0000-4000-8000-000000000001.jsonl`);
     fs.writeFileSync(
-      chatFile,
-      `${JSON.stringify({
-        type: 'message',
-        id: 'latest-a0',
-        parentId: null,
-        timestamp: new Date().toISOString(),
-        message: {
-          role: 'assistant',
-          content: [{ type: 'text', text: 'latest chat answer' }],
-          provider: 'stub',
-          model: 'stub-mini',
-          timestamp: Date.now(),
-          stopReason: 'stop',
-        },
-      })}\n`,
+      settingsFile,
+      `${JSON.stringify({ defaultProvider: 'stub', defaultModel: 'ghost' }, null, 2)}\n`,
     );
-    r = await jfetch('/api/models/default', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: null }),
-    });
-    const afterClear = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
     r = await jfetch('/api/models');
     report(
-      'clearing the default falls back to the latest-chat model',
-      r.body.default?.id === 'stub-mini' &&
-        r.body.defaultSource === 'latest-chat' &&
-        !('defaultModel' in afterClear) &&
-        !('defaultProvider' in afterClear),
-      JSON.stringify({ def: r.body.default?.id, src: r.body.defaultSource, settings: afterClear }),
+      'the warning names the unusable default',
+      r.status === 200 &&
+        r.body.default === null &&
+        r.body.defaultOrigin === 'user' &&
+        typeof r.body.defaultWarning === 'string' &&
+        r.body.defaultWarning.includes('stub/ghost'),
+      JSON.stringify({ def: r.body.default, origin: r.body.defaultOrigin, warn: r.body.defaultWarning }),
     );
 
     r = await jfetch('/api/new-chat', {
@@ -1527,12 +1575,85 @@ const ALL_STUB_MODELS = [
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ cwd: RUN_ROOT }),
     });
-    const newFile = r.body.file;
-    r = await jfetch(`/api/models?file=${encodeURIComponent(newFile)}`);
+    const gatedFile = r.body.file;
+    r = await jfetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file: gatedFile, message: 'hello gated' }),
+    });
     report(
-      'a new chat inherits the implicit latest-chat default',
-      r.body.current?.id === 'stub-mini' && r.body.defaultSource === 'latest-chat',
-      JSON.stringify({ current: r.body.current?.id, src: r.body.defaultSource }),
+      'a never-sent chat is refused with the default message while the default is unusable and nothing is prompted',
+      r.status === 400 &&
+        r.body.error === NO_DEFAULT_MESSAGE &&
+        promptEntries(gatedFile).length === 0 &&
+        !fs.existsSync(gatedFile),
+      JSON.stringify({ status: r.status, error: r.body.error, prompts: promptEntries(gatedFile).length }),
+    );
+
+    const jobRes = await jfetch('/api/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'gated-job',
+        scheduleType: 'once',
+        runAt: Date.now() + 3600000,
+        message: 'gated job probe',
+        targetMode: 'new',
+        cwd: RUN_ROOT,
+      }),
+    });
+    const jobId = jobRes.body?.job?.id;
+    const fired = await jfetch(`/api/jobs/${jobId}/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    let runStatus = null;
+    let runError = null;
+    for (let i = 0; i < 40 && runStatus !== 'error'; i++) {
+      await delay(250);
+      const runs = await jfetch(`/api/jobs/${jobId}/runs`);
+      const run = (runs.body?.runs ?? []).find((x) => x.id === fired.body?.runId);
+      if (run) {
+        runStatus = run.status;
+        runError = run.error;
+      }
+    }
+    report(
+      'a job without its own model fails its run with the default message',
+      jobRes.status === 201 &&
+        fired.status === 200 &&
+        runStatus === 'error' &&
+        runError === NO_DEFAULT_MESSAGE,
+      JSON.stringify({ created: jobRes.status, fired: fired.status, status: runStatus, error: runError }),
+    );
+
+    r = await jfetch('/api/models/default', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'stub/stub-pro' }),
+    });
+    fs.writeFileSync(releaseFile, '');
+    r = await jfetch('/api/new-chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cwd: RUN_ROOT }),
+    });
+    const okFile = r.body.file;
+    r = await jfetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file: okFile, message: 'hello repaired' }),
+    });
+    let repairedPrompt = false;
+    for (let i = 0; i < 40 && !repairedPrompt; i++) {
+      await delay(250);
+      repairedPrompt = promptEntries(okFile).length > 0;
+    }
+    report(
+      'once the default is repaired a new chat prompts again',
+      r.status === 200 && repairedPrompt && fs.existsSync(okFile),
+      JSON.stringify({ status: r.status, prompted: repairedPrompt, file: fs.existsSync(okFile) }),
     );
 
     report('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));

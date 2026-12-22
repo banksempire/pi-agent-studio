@@ -419,7 +419,7 @@ async function main() {
   buildFixtures();
   const canaryBefore = canarySnapshot();
   console.log(
-    'check:isolation — XDG home isolation, layout law, boot ordering, provider env-key scrub law + dist drift, resolution order, TUI contract, deep-import loudness, product skills, child-loader contract, gap-warning stub gate, inverse-direction fixture',
+    'check:isolation — XDG home isolation, layout law, boot ordering, provider env-key scrub law + dist drift, resolution order, TUI contract, no internal-path dependency, product skills, child-loader contract, gap-warning stub gate, inverse-direction fixture',
   );
   console.log(
     'canary scope: every file under real ~/.pi, ~/.pi-agent-studio and the four real XDG pi-agent-studio homes must stay byte-identical,',
@@ -562,16 +562,10 @@ async function main() {
     PI_REAL_SDK_DIR: FAKE_SDK,
   });
   const loudLines = (loud.stderr ?? '').split('\n').filter((l) => l.includes('SDK internal module missing'));
-  const expectedMissing = path.join(FAKE_SDK, 'dist', 'core', 'settings-manager.js');
   report(
-    'deep import: fake SDK dir with only dist/index.js → stderr carries exactly one SDK internal module missing line',
-    loudLines.length === 1,
+    'deep import: a fake SDK dir with only dist/index.js → stderr carries no SDK internal module missing line (no internal-path dependency remains)',
+    loudLines.length === 0,
     `lines=${loudLines.length}`,
-  );
-  report(
-    'deep import: the loud line names the missing absolute path under the fake SDK dir',
-    loudLines.length === 1 && loudLines[0].includes(expectedMissing),
-    loudLines[0] ?? '',
   );
 
   const quiet = runProbe('bridge-probe.mjs', { ...xdgIsolationEnv(path.join(RUN_ROOT, 'r-quiet')) });
@@ -832,31 +826,41 @@ async function main() {
     const models = await requestJson(portB, 'GET', '/api/models');
     const modelsRaw = JSON.stringify(models.json ?? {});
     report(
-      'inverse direction: with HOME at the fixture, the stack never reads the fixture profile settings (no settings-sourced default, no fixture marker level in the models view)',
+      'inverse direction: boot under the stub SDK migrates the old-rule default (stub/stub-pro, no level, origin migrated) and never reads the fixture profile settings (no fixture marker level in the models view)',
       models.status === 200 &&
-        models.json?.defaultSource !== 'settings' &&
+        models.json?.default?.provider === FIXTURE_MARKER_PROVIDER &&
+        models.json?.default?.id === 'stub-pro' &&
+        models.json?.defaultOrigin === 'migrated' &&
+        models.json?.defaultThinkingLevel === null &&
         models.json?.defaultThinkingLevel !== FIXTURE_MARKER_LEVEL &&
         !modelsRaw.includes(FIXTURE_MARKER_LEVEL),
-      `status=${models.status} source=${models.json?.defaultSource} level=${models.json?.defaultThinkingLevel}`,
+      `status=${models.status} def=${models.json?.default?.id} origin=${models.json?.defaultOrigin} level=${models.json?.defaultThinkingLevel}`,
     );
 
     const setDefault = await requestJson(portB, 'POST', '/api/models/default', {
       model: `${PROBE_PROVIDER}/${PROBE_MODEL}`,
     });
     report(
-      'inverse direction: POST /api/models/default succeeds against the stub stack',
-      setDefault.status === 200,
+      'inverse direction: POST of a model not in the catalog is refused naming it',
+      setDefault.status === 400 &&
+        typeof setDefault.json?.error === 'string' &&
+        setDefault.json.error.includes(`${PROBE_PROVIDER}/${PROBE_MODEL}`),
       `status=${setDefault.status} error=${setDefault.json?.error ?? ''}`,
     );
 
+    const catalogSet = await requestJson(portB, 'POST', '/api/models/default', {
+      model: 'stub/stub-mini',
+    });
     const writtenSettings = path.join(ROOT_B, 'config', 'pi-agent-studio', 'agent', 'settings.json');
     const written = fs.existsSync(writtenSettings) ? fs.readFileSync(writtenSettings, 'utf8') : null;
     report(
-      'inverse direction: the profile settings write lands under the XDG config home agent/settings.json with the probe model and never the fixture marker',
-      written?.includes(PROBE_MODEL) === true &&
-        !written?.includes(FIXTURE_MARKER_LEVEL) &&
-        !written?.includes(FIXTURE_MARKER_MODEL),
-      `exists=${written !== null} probeModel=${written?.includes(PROBE_MODEL)} marker=${written?.includes(FIXTURE_MARKER_LEVEL)}`,
+      'inverse direction: a catalog model lands under the XDG config home agent/settings.json (origin user, never the fixture marker level)',
+      catalogSet.status === 200 &&
+        catalogSet.json?.default?.id === 'stub-mini' &&
+        catalogSet.json?.defaultOrigin === 'user' &&
+        written?.includes('stub-mini') === true &&
+        !written?.includes(FIXTURE_MARKER_LEVEL),
+      `status=${catalogSet.status} def=${catalogSet.json?.default?.id} origin=${catalogSet.json?.defaultOrigin} exists=${written !== null} markerLevel=${written?.includes(FIXTURE_MARKER_LEVEL)}`,
     );
 
     const fixtureAfter = fixtureSnapshot(FIXTURE_HOME);

@@ -275,6 +275,13 @@ async function realPhase(procs) {
       baselineAll.length > 0 && baselineAll.every((m) => m.hasAuth === false),
       `allModels=${baselineAll.length}`,
     );
+    report(
+      'GET /api/models (fresh root): no default yet — default is null, origin none, and the zero-models warning names the fix',
+      r.json?.default === null &&
+        r.json?.defaultOrigin === 'none' &&
+        r.json?.defaultWarning === 'no model is available — add a provider key in Models',
+      JSON.stringify({ def: r.json?.default, origin: r.json?.defaultOrigin, warn: r.json?.defaultWarning }),
+    );
 
     const availableProviders = new Set(baselineModels.map((m) => m.provider));
     const universeCounts = new Map();
@@ -337,6 +344,28 @@ async function realPhase(procs) {
       'auth.json mode is 0600',
       content !== null && authJsonMode(studioDir) === 0o600,
       `mode=${authJsonMode(studioDir).toString(8)}`,
+    );
+
+    r = await requestJson(port, 'GET', '/api/models');
+    const autoModels = r.json?.models ?? [];
+    const autoDefault = r.json?.default;
+    report(
+      `the first store key auto-picks the default: ${fixture}'s first available model with its lowest thinking level, origin auto, no warning`,
+      r.status === 200 &&
+        autoModels.length > 0 &&
+        autoDefault !== null &&
+        `${autoDefault?.provider}/${autoDefault?.id}` === modelKey(autoModels[0]) &&
+        autoDefault?.provider === fixture &&
+        r.json?.defaultThinkingLevel === autoDefault?.thinkingLevels?.[0] &&
+        r.json?.defaultOrigin === 'auto' &&
+        r.json?.defaultWarning === null,
+      JSON.stringify({
+        def: autoDefault ? modelKey(autoDefault) : null,
+        first: autoModels[0] ? modelKey(autoModels[0]) : null,
+        lvl: r.json?.defaultThinkingLevel,
+        origin: r.json?.defaultOrigin,
+        warn: r.json?.defaultWarning,
+      }),
     );
 
     r = await requestJson(port, 'GET', '/api/auth');

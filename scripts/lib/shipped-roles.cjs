@@ -3,7 +3,7 @@ const path = require('node:path');
 const SHIPPED_ROLES = {
   consultant: { source: 'product', tier: 'high' },
   coordinator: {
-    source: 'product',
+    skill: 'development-pipeline',
     tier: 'high',
     mode: 'write',
   },

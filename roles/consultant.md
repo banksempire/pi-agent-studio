@@ -34,7 +34,7 @@ Only on the owner's explicit merge order: merge `dev` into `main` in every repos
 
 ### Resuming in-flight work
 
-Before continuing paused or interrupted work, read the record's discussion, `plan.md` or `ledger.md` in the primary dev worktree, and the current branch state. Hand the coordinator the existing branch name and those paths instead of starting over.
+When a coordinator runs out of context or stops mid-loop, read the record's discussion and `ledger.md` in the dev worktree (then `plan.md` for a PDCA loop) and the current branch state, and hand the work to a fresh coordinator naming the existing branch: it reads the ledger first and continues from its `Next` line. Never `env add` again for a loop in flight.
 
 ### How to communicate
 

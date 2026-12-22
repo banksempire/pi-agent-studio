@@ -1,10 +1,10 @@
 # The debug loop
 
-Run by the coordinator from hand-off to exit report. Five phases: Observe, Hypothesis, Test, Fix, Verify. The unit of progress is one loop turn that eliminates uncertainty.
+Run by the coordinator from hand-off to exit report. Five phases: Observe, Hypothesis, Test, Fix, Verify. The unit of progress is one loop turn that eliminates uncertainty. **Ledger first:** after every result and before the next dispatch, update `ledger.md` (the file contract in `SKILL.md`) - its `Next` line is where a fresh coordinator starts.
 
 ## Branch first
 
-Run `env add` from `main` HEAD. Reproduction, experiments, and the fix all happen on this branch or on sub-branches of it - a disposable worktree per experiment or bisect checkout and a task worktree for the fix, each provisioned per the repository manual's recipe. If `main` moves, do not follow it; the merge reconciles.
+When the hand-off names an existing branch, the loop is in flight: read the ledger and continue from its `Next` line. Otherwise run `env add` from `main` HEAD and open the ledger. Reproduction, experiments, and the fix all happen on this branch or on sub-branches of it - a disposable worktree per experiment or bisect checkout and a task worktree for the fix, each provisioned per the repository manual's recipe. If `main` moves, do not follow it; the merge reconciles.
 
 ## Observe
 
@@ -15,7 +15,7 @@ Run `env add` from `main` HEAD. Reproduction, experiments, and the fix all happe
 ## Hypothesis
 
 - Start from the most promising hypothesis - the one the evidence most strongly supports, not the one that is easiest to test - stated so it can fail: the observable outcome that kills it.
-- Keep an uncommitted `ledger.md` in the primary dev worktree: hypothesis, experiment, outcome, and discarded hypotheses with what killed them. Update once per turn so a fresh coordinator can resume cleanly.
+- The ledger is the hypothesis ledger: the current hypothesis, each experiment and whether it kept or killed it, and the discarded hypotheses with what killed them. Write it after every result, before the next dispatch.
 - Read the actual code path at the failing revision. If two consecutive experiments surprise you, stop and form a new mental model before running a third.
 
 ## Test
@@ -31,11 +31,11 @@ Run `env add` from `main` HEAD. Reproduction, experiments, and the fix all happe
 
 ## Verify
 
-- Always run a fresh `reviewer` (Artifact 3) in a disposable worktree you cut off `dev` at the merged fix, provisioned per the repository manual's recipe and removed afterwards. Spawn it as a write node: the mutation check reverts files. Hand it the symptom, the reproducer content (not just its path), `ledger.md`, the commit range, and the disposable worktree path; it takes the diff and runs the code itself. The mutation check and the fix checklist it runs are in `reference/verification.md`.
+- Always run a fresh `reviewer` (Artifact 3) in a disposable worktree you cut off `dev` at the merged fix, provisioned per the repository manual's recipe and removed afterwards. Spawn it as a write node: the mutation check reverts files. Hand it the symptom, the reproducer content (not just its path), `ledger.md`, the commit range, and the disposable worktree path; it takes the diff and runs the code itself. The mutation check and the fix checklist it runs are in `reference/verification.md`. Record the verdict, the fix round, and every classified finding in the ledger.
 
 ## Loop and exit
 
 - Repeat Test → Hypothesis until an experiment confirms the hypothesis. After about five experiments without confirmation, stop and report `ledger.md` as it stands.
 - Repeat Fix → Verify up to two fix rounds. Leave as soon as no blocker stands.
 - Stop immediately if the fix contradicts a committed test (never change the test; name it, what it asserts, and why the fix breaks it) or turns out to be a separate feature.
-- Delete the disposable worktrees and branches; keep `dev`. Return the exit report and stop: the root cause in one sentence, `ledger.md`, the discriminating evidence, fix and test paths, the mutation-check result, the reviewer's findings, the environment name for `env rm`, deferred items, and a postmortem note for non-obvious bugs explaining why testing missed it and what guardrail now covers it.
+- Delete the disposable worktrees and branches; keep `dev`. Assemble the exit report from the ledger and stop: the root cause in one sentence, `ledger.md`, the discriminating evidence, fix and test paths, the mutation-check result, the reviewer's findings, the environment name for `env rm`, deferred items, and a postmortem note for non-obvious bugs explaining why testing missed it and what guardrail now covers it.

@@ -7,6 +7,38 @@ description: "One development pipeline with three ways in: small work the consul
 
 One pipeline for everything too big for ad-hoc delegation. The consultant - the main agent, whose part lives in the `consultant` role - understands what the owner needs and hands the work off; the coordinator companion runs the loop and returns an exit report. Every loop ends at stop and report; merging stays the owner's order.
 
+## File contract
+
+The loop's files, so that a coordinator who runs out of context can be replaced and the next one continues where the last one stopped. The ledger is the resume point: written after every result and before the next dispatch, its `Next` line is where a fresh coordinator starts. Children are synchronous, so context can only run out during a call - never between a result and its ledger line.
+
+| File | Where | Written by | Read by | Lives |
+|---|---|---|---|---|
+| `ledger.md` | the dev worktree of the main repository, uncommitted | the coordinator, after every result | a fresh coordinator, first of all; the `reviewer` of a fix | until `env rm` |
+| `plan.md` (PDCA) | the same place, uncommitted | the coordinator, once in Plan | each `coder` (its prompt names the file); the `reviewer` of Artifacts 1 and 2 | until `env rm` |
+| formal documents | on the branch, committed, per the code base's convention | the coordinator | the `reviewer`, the owner | permanent |
+| the record | per the code base's convention | the consultant | everyone | permanent |
+| progress replies | under the record | the coordinator | the consultant, a fresh coordinator | permanent |
+| task worktrees | one per task, per the repository manual | the coordinator creates and removes after the merge | one `coder` each | per task |
+| experiment worktrees | one per experiment, never merged | the coordinator creates and removes | one `coder` each | per experiment |
+| review worktrees | one per review, cut off `dev` | the coordinator creates and removes | one `reviewer` each | per review |
+| exit report | the coordinator's final message | the coordinator | the consultant | the session |
+
+The ledger's shape:
+
+```
+# Ledger - <branch>
+Record: <reference>   Environment: <name>   Loop: pdca | debug
+
+## State
+The loop's current picture: tasks and their state, review rounds with their open
+findings, criteria with their evidence - or, for debug, the current hypothesis
+and the experiments that kept or killed each one.
+## Turns
+One line per result, newest last: what was dispatched, what came back.
+## Next
+The single next action.
+```
+
 ## Reference index (when to read)
 
 Load only the reference file needed for your current phase:

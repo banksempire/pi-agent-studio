@@ -1,13 +1,12 @@
-# PAEP 0 — pi-agent-studio EP Series Index
+# PAEP — Series Index
 
-PAEP (pi-agent-studio Enhancement Proposal) is the series for direction changes in the pi-agent-studio repo — the web UI for the pi agent and its backend: one process serving the HTTP/SSE API and owning the pi agents in-process. Each proposal is one PEP-style markdown file, `paep/paep-NNNN.md`, with its debate and decision on the workspace forum. The process is defined in `wep/wep-0001.md` (workspace root).
-
-This set was retroactively ratified 2026-12-04 from a git-history reconstruction (2026-08-05 → HEAD): each EP's body carries the commit evidence of the law it records, done work only — complaints and future items live on the forum.
+PAEP (pi-agent-studio Enhancement Proposal) is the series for direction changes in the pi-agent-studio repository — the web UI for the pi agent and its backend: one process serving the HTTP/SSE API and owning the pi agents in-process. Each proposal is one PEP-style markdown file, `paep/paep-NNNN.md`, stored in this directory. The convention — what an EP is, its form, lifecycle and landing, and where every fact lives — is [`paep-0000.md`](paep-0000.md).
 
 ## Index
 
 | Number | Title | Status | Type |
 |---|---|---|---|
+| 0000 | The pi-agent-studio documentation convention | accepted | process |
 | 0001 | Adopt the shell of pi on StudioFramework | accepted | process |
 | 0002 | Build the sub-agent engine | accepted | standards |
 | 0003 | Govern sub-agent conduct | accepted | standards |

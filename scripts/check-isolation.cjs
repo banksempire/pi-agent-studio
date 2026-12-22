@@ -575,6 +575,32 @@ async function main() {
     `stderrBytes=${(quiet.stderr ?? '').length}`,
   );
 
+  const internalPathOffenders = [];
+  const scanForInternalPaths = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        scanForInternalPaths(p);
+      } else if (ent.name.endsWith('.mjs')) {
+        const text = fs.readFileSync(p, 'utf8');
+        if (
+          /dist\/core/.test(text) ||
+          /['"]dist['"]\s*,\s*['"]core['"]/.test(text) ||
+          /settings-manager\.js/.test(text) ||
+          /FileSettingsStorage/.test(text) ||
+          /realSdkDir\s*,\s*['"]dist['"]\s*,\s*['"](?!index\.js['"])/.test(text)
+        )
+          internalPathOffenders.push(path.relative(PRODUCT_ROOT, p));
+      }
+    }
+  };
+  scanForInternalPaths(path.join(PRODUCT_ROOT, 'src'));
+  report(
+    'no source file imports an SDK internal path',
+    internalPathOffenders.length === 0,
+    internalPathOffenders.join(', '),
+  );
+
   const skills = runProbe('skills-probe.mjs', {
     ...xdgIsolationEnv(path.join(RUN_ROOT, 'root-skills')),
     PROJ_CWD: PROJECT_CWD,

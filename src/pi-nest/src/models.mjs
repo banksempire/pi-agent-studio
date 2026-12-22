@@ -160,13 +160,14 @@ export function invalidateCatalogCache() {
 }
 
 export async function catalogModels(registry) {
-  if (!registry) return [];
+  if (!registry) return { models: [], error: null };
   try {
     const entry = await catalogFor(NEW_CHAT_CWD, registry?.modelRuntime);
-    return entry.models;
+    return { models: entry.models, error: null };
   } catch (e) {
-    console.error(`[models] catalog unavailable for the default gate: ${e?.message ?? e}`);
-    return [];
+    const error = String(e?.message ?? e);
+    console.error(`[models] catalog unavailable for the default gate: ${error}`);
+    return { models: [], error };
   }
 }
 
@@ -238,8 +239,8 @@ function validConfiguredModel(cat, journal) {
   return findModel(cat.models, `${status.provider}/${status.model}`) ?? null;
 }
 
-function defaultView(cat, journal) {
-  const status = defaultStatus({ models: cat.models, journal });
+function defaultView(cat, journal, catalogError = null) {
+  const status = defaultStatus({ models: cat.models, journal, catalogError });
   const hit = status.valid ? findModel(cat.models, `${status.provider}/${status.model}`) : null;
   return {
     default: hit ? serializeModel(hit, cat.keyedProviders) : null,

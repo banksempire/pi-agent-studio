@@ -6,7 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
-import { ensureDefault, usableDefault } from '../../pi-nest/src/default-model.mjs';
+import {
+  CATALOG_UNAVAILABLE_MESSAGE,
+  ensureDefault,
+  usableDefault,
+} from '../../pi-nest/src/default-model.mjs';
 import { setEnvWorkspaceRoot } from '../../pi-nest/src/env-manager.mjs';
 import { createForumStore, ForumError, resolveForumDir } from '../../pi-nest/src/forum-store.mjs';
 import { openJournal } from '../../pi-nest/src/journal.mjs';
@@ -118,18 +122,22 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
     console.log(`[backend] marked ${sweptChildren} sub-agent run(s) interrupted from previous boot`);
   client = createLocalClient(registry);
   const boot = await client.getModels({ file: '' }).catch(() => null);
-  const ensured = await ensureDefault({
-    journal,
-    models: boot?.models ?? [],
-    latestChatModel,
-    catalogDefault: boot?.catalogDefault ?? null,
-  });
-  if (ensured.action === 'migrated') {
-    console.log(`[models] default migrated: ${ensured.model.provider}/${ensured.model.model}`);
-  } else if (ensured.action === 'auto') {
-    console.log(
-      `[models] default auto-selected: ${ensured.model.provider}/${ensured.model.model} (${ensured.model.level})`,
-    );
+  try {
+    const ensured = await ensureDefault({
+      journal,
+      models: boot?.models ?? [],
+      latestChatModel,
+      catalogDefault: boot?.catalogDefault ?? null,
+    });
+    if (ensured.action === 'migrated') {
+      console.log(`[models] default migrated: ${ensured.model.provider}/${ensured.model.model}`);
+    } else if (ensured.action === 'auto') {
+      console.log(
+        `[models] default auto-selected: ${ensured.model.provider}/${ensured.model.model} (${ensured.model.level})`,
+      );
+    }
+  } catch (e) {
+    console.error(`[models] default migration/auto-pick failed: ${e?.message ?? e}`);
   }
 }
 const messageQueue = createMessageQueue({ client, journal, emit: (ev) => emit(ev) });
@@ -2905,7 +2913,10 @@ const peakGate = {
   nextOpenAt: (provider, model, fromMs) => peakHours.nextNonPeakAt(provider, model, fromMs),
 };
 if (journal && registry) {
-  const defaultGate = async () => usableDefault({ models: await catalogModels(registry), journal });
+  const defaultGate = async () => {
+    const { models, error } = await catalogModels(registry);
+    return error ? { ok: false, error: CATALOG_UNAVAILABLE_MESSAGE } : usableDefault({ models, journal });
+  };
   registry.setDefaultGate(defaultGate);
   scheduler = new Scheduler({
     journal,

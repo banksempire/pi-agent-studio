@@ -376,6 +376,33 @@ async function main() {
     typeof unsetLs === 'string' && unsetLs.includes('companions ('),
     unsetLs.slice(0, 80),
   );
+  console.log('the ask gate covers an existing companion');
+  let mutableTiers = tierFixture();
+  const gateManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === parentId ? parentSession : null),
+    resolveTierConfig: () => mutableTiers,
+  });
+  const gateAsk = gateManager.toolsFor(parentId).find((t) => t.name === 'ask');
+  const gateFirstErr = await errorOf(
+    gateAsk.execute('g1', { companion: 'pivot', message: 'probe', role: 'writer' }),
+  );
+  report('the first ask with full tiers creates the companion', gateFirstErr === null, gateFirstErr ?? 'ok');
+  mutableTiers = { ...tierFixture(), mid: null };
+  const gateSecondErr = await errorOf(gateAsk.execute('g2', { companion: 'pivot', message: 'probe again' }));
+  report(
+    'an existing companion is refused while a tier is unset',
+    gateSecondErr ===
+      "ask failed: delegation blocked: Model Configs incomplete: tier 'mid' is not set — set Model Configs in the Models panel",
+    gateSecondErr ?? 'no throw',
+  );
+  mutableTiers = tierFixture();
+  const gateThirdErr = await errorOf(
+    gateAsk.execute('g3', { companion: 'pivot', message: 'probe once more' }),
+  );
+  report('the tiers restored, the third ask proceeds', gateThirdErr === null, gateThirdErr ?? 'no throw');
+  const pivotFile = compFileFor('pivot');
+  if (fs.existsSync(pivotFile)) fs.rmSync(pivotFile);
   const greedyFile = compFileFor('greedy');
   const greedyErr = await errorOf(
     askTool.execute('a4', { companion: 'greedy', message: 'probe', role: 'greedy' }),

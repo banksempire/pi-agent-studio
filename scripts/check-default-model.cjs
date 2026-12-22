@@ -10,7 +10,25 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'default-model-'));
 Object.assign(process.env, xdgIsolationEnv(TMP));
 process.env.STUB_STATE_DIR = path.join(TMP, 'stub-state');
 fs.mkdirSync(process.env.STUB_STATE_DIR, { recursive: true });
-process.env.PI_SDK_DIR = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
+const STUB_INDEX_URL = pathToFileURL(
+  path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk', 'dist', 'index.js'),
+).href;
+const WRAPPER_SDK = path.join(TMP, 'wrapper-sdk');
+fs.mkdirSync(path.join(WRAPPER_SDK, 'dist'), { recursive: true });
+fs.writeFileSync(
+  path.join(WRAPPER_SDK, 'dist', 'index.js'),
+  [
+    `import * as stub from ${JSON.stringify(STUB_INDEX_URL)};`,
+    'export async function createAgentSession(options = {}) {',
+    '  const created = await stub.createAgentSession(options);',
+    '  if (options.modelRuntime != null && created?.session) created.session.modelRuntime = options.modelRuntime;',
+    '  return created;',
+    '}',
+    `export * from ${JSON.stringify(STUB_INDEX_URL)};`,
+    '',
+  ].join('\n'),
+);
+process.env.PI_SDK_DIR = WRAPPER_SDK;
 delete process.env.PI_REAL_SDK_DIR;
 
 let failed = false;
@@ -65,6 +83,7 @@ const RAW_MODELS = [
 
 async function main() {
   const {
+    CATALOG_UNAVAILABLE_MESSAGE,
     NO_DEFAULT_MESSAGE,
     NoUsableDefaultError,
     configuredDefault,
@@ -128,6 +147,12 @@ async function main() {
     'origin falls back to user when the marker names another model',
     st.valid === true && st.origin === 'user',
     `${st.origin}/${st.valid}`,
+  );
+  st = defaultStatus({ models: RAW_MODELS, journal: metaJournal, catalogError: 'catalog fetch failed' });
+  report(
+    'a catalog failure is not a missing default: the status carries the catalog warning',
+    st.valid === false && st.warning === CATALOG_UNAVAILABLE_MESSAGE,
+    JSON.stringify(st),
   );
 
   console.log('pickDefault');
@@ -245,6 +270,7 @@ async function main() {
     getModel: (provider, id) =>
       sdk.STUB_RUNTIME_MODELS.find((m) => m.provider === provider && m.id === id) ?? null,
     getModels: () => sdk.STUB_RUNTIME_MODELS,
+    getAvailable: async () => sdk.STUB_RUNTIME_MODELS,
   });
   const regJournal = openJournal(path.join(TMP, 'registry.db'));
   const registry = new AgentRegistry({ journal: regJournal, requestPool: pool });
@@ -302,15 +328,19 @@ async function main() {
   report('a live session is never gated', promptEntries().filter((p) => p.file === validFile).length === 2);
 
   console.log('gate warms the catalog');
+  const productionGate = async (runtime) => {
+    const { models, error } = await catalogModels(runtime);
+    return error
+      ? { ok: false, error: CATALOG_UNAVAILABLE_MESSAGE }
+      : usableDefault({ models, journal: regJournal });
+  };
   invalidateCatalogCache();
   resetSettings();
   await writeDefault({ provider: 'stub', model: 'stub-pro', level: 'low' });
   const warmCwd = path.join(TMP, 'cwd-warm');
   fs.mkdirSync(warmCwd, { recursive: true });
   const { file: warmFile } = registry.createSession(warmCwd);
-  registry.setDefaultGate(async () =>
-    usableDefault({ models: await catalogModels(registry), journal: regJournal }),
-  );
+  registry.setDefaultGate(() => productionGate(registry));
   let warmError = null;
   try {
     await registry.prompt(warmFile, 'hi');
@@ -323,6 +353,19 @@ async function main() {
     'a cold catalog is warmed by the gate: a never-sent chat proceeds on a valid default',
     warmed,
     warmError ? String(warmError?.message ?? warmError) : `delivered=${warmed}`,
+  );
+
+  console.log('a catalog failure is not a missing default');
+  invalidateCatalogCache();
+  resetSettings();
+  await writeDefault({ provider: 'stub', model: 'stub-pro', level: 'low' });
+  const bareRefusal = await productionGate({ modelRuntime: {} });
+  report(
+    'a catalog fetch failure refuses with the catalog message, never the missing-default message',
+    bareRefusal.ok === false &&
+      bareRefusal.error === CATALOG_UNAVAILABLE_MESSAGE &&
+      bareRefusal.error !== NO_DEFAULT_MESSAGE,
+    JSON.stringify(bareRefusal),
   );
 
   console.log('scheduler gate');

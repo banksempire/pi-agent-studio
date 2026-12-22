@@ -3,6 +3,8 @@ import { NEW_CHAT_CWD, settingsSdk, supportedThinkingLevels } from './sdk-bridge
 
 export const NO_DEFAULT_MESSAGE = 'no usable default model — select one in Models';
 
+export const CATALOG_UNAVAILABLE_MESSAGE = 'model catalog unavailable — refresh the catalog in Models';
+
 export class NoUsableDefaultError extends Error {
   constructor(message = NO_DEFAULT_MESSAGE) {
     super(message);
@@ -63,7 +65,7 @@ export async function writeDefault({ provider, model, level } = {}) {
   }
   await sm.flush();
   const errs = sm.drainErrors();
-  if (errs.length) throw new Error(errs.map((e) => e?.message ?? String(e)).join('; '));
+  if (errs.length) throw new Error(errs.map((e) => e?.error?.message ?? e?.message ?? String(e)).join('; '));
 }
 
 export function pickDefault(models) {
@@ -76,7 +78,7 @@ export function pickDefault(models) {
   return { provider: first.provider, model: first.id, level: levels[0] ?? 'off' };
 }
 
-export function defaultStatus({ models, journal } = {}) {
+export function defaultStatus({ models, journal, catalogError = null } = {}) {
   const list = Array.isArray(models) ? models : [];
   const configured = configuredDefault();
   if (!configured) {
@@ -86,11 +88,15 @@ export function defaultStatus({ models, journal } = {}) {
       level: null,
       origin: 'none',
       valid: false,
-      warning: list.length > 0 ? NO_DEFAULT_MESSAGE : 'no model is available — add a provider key in Models',
+      warning: catalogError
+        ? CATALOG_UNAVAILABLE_MESSAGE
+        : list.length > 0
+          ? NO_DEFAULT_MESSAGE
+          : 'no model is available — add a provider key in Models',
     };
   }
   const key = modelKeyOf(configured);
-  const hit = hitFor(list, configured);
+  const hit = catalogError ? null : hitFor(list, configured);
   const meta = journal?.getMeta?.('default_origin') ?? null;
   const sep = typeof meta === 'string' ? meta.indexOf(':') : -1;
   const metaOrigin = sep > 0 ? meta.slice(0, sep) : '';
@@ -102,7 +108,11 @@ export function defaultStatus({ models, journal } = {}) {
     level: configured.level ?? null,
     origin,
     valid: !!hit,
-    warning: hit ? null : `the default model ${key} is not available — choose another default in Models`,
+    warning: catalogError
+      ? CATALOG_UNAVAILABLE_MESSAGE
+      : hit
+        ? null
+        : `the default model ${key} is not available — choose another default in Models`,
   };
 }
 

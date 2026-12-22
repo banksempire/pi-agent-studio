@@ -425,11 +425,14 @@ async function schedulerTests() {
     let seq = 0;
     const pendingModels = new Map();
     const prompts = [];
+    const closes = [];
+    const created = [];
     const reg = {
       createSession() {
         const file = path.join(TMP, `gate-${++seq}.jsonl`);
         fs.writeFileSync(file, '');
         pendingModels.set(file, null);
+        created.push(file);
         return { file };
       },
       reuseOrCreateSession(cwd) {
@@ -440,6 +443,9 @@ async function schedulerTests() {
       },
       setPendingModel(file, model) {
         if (pendingModels.has(file)) pendingModels.set(file, model);
+      },
+      async close(file) {
+        closes.push(file);
       },
       async prompt(file, message) {
         prompts.push({ file, message });
@@ -460,7 +466,33 @@ async function schedulerTests() {
       JSON.stringify(refusedRun),
     );
     report('the refused job delivers no prompt', prompts.length === 0);
+    report(
+      'the refused fresh target is closed',
+      closes.length === 1 && closes[0] === created[0],
+      JSON.stringify([closes, created]),
+    );
     refused.stop();
+
+    const fileTarget = path.join(TMP, 'gate-file-target.jsonl');
+    pendingModels.set(fileTarget, null);
+    const fileJob = jr.insertJob(
+      onceJob({ payload: { message: 'p', target: { mode: 'file', sessionFile: fileTarget } } }),
+    );
+    const fileRefused = new Scheduler({
+      journal: jr,
+      registry: reg,
+      defaultGate: () => ({ ok: false, error: 'no usable default model — select one in Models' }),
+    });
+    await fileRefused.tick();
+    await fileRefused.idle();
+    report(
+      'a refused job on a file target fails the same way',
+      jr.lastRun(fileJob.id)?.status === 'error' &&
+        (jr.lastRun(fileJob.id)?.error ?? '').includes('no usable default model'),
+      JSON.stringify(jr.lastRun(fileJob.id)),
+    );
+    report('a file target is never closed', !closes.includes(fileTarget), JSON.stringify(closes));
+    fileRefused.stop();
 
     const okJob = jr.insertJob(onceJob());
     const ok = new Scheduler({ journal: jr, registry: reg, defaultGate: () => ({ ok: true }) });

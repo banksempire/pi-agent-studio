@@ -233,18 +233,33 @@ export class Scheduler {
     const payload = job.payload ?? {};
     const target = payload.target ?? {};
     let file = null;
+    let created = false;
     if (target.mode === 'file') {
       file = target.sessionFile;
     } else if (target.mode === 'reuse') {
       const prev = this.#journal?.lastRunSessionFor(job.id, target.cwd);
-      file = prev ?? (await this.#registry.reuseOrCreateSession(target.cwd)).file;
+      if (prev) {
+        file = prev;
+      } else {
+        file = (await this.#registry.reuseOrCreateSession(target.cwd)).file;
+      }
     } else {
       file = (await this.#registry.createSession(target.cwd)).file;
+      created = true;
     }
     if (!file || typeof file !== 'string') throw new Error('job target resolved to no session file');
     if (!payload.model && this.#registry.pendingInfo?.(file)?.model === null) {
       const gate = await this.#defaultGate?.();
-      if (gate && !gate.ok) throw new Error(gate.error);
+      if (gate && !gate.ok) {
+        if (created) {
+          try {
+            await this.#registry.close?.(file);
+          } catch (e) {
+            console.error(`[scheduler] closing the refused session failed: ${e?.message ?? e}`);
+          }
+        }
+        throw new Error(gate.error);
+      }
     }
     if (payload.model) {
       this.#registry.setPendingModel(file, payload.model, payload.thinkLevel ?? null);

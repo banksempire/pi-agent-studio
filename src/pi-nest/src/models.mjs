@@ -49,6 +49,13 @@ export function findModel(models, term) {
   return models.find((m) => `${m.provider}/${m.id}`.toLowerCase() === t);
 }
 
+function pendingModelOf(pending, cat) {
+  const m = pending?.model;
+  if (!m) return null;
+  if (typeof m === 'string') return findModel(cat.models, m) ?? null;
+  return m;
+}
+
 const catalogs = new Map();
 const inflight = new Map();
 let catalogGeneration = 0;
@@ -315,7 +322,7 @@ export async function getModelsData(registry, file) {
       models: cat.serialized,
       allModels: cat.serializedAll ?? cat.serialized.map((m) => ({ ...m, hasAuth: true })),
       ...defaultView(cat),
-      current: serializeModel(pending.model, cat.keyedProviders) ?? cat.serializedDefault,
+      current: serializeModel(pendingModelOf(pending, cat), cat.keyedProviders) ?? cat.serializedDefault,
       currentThinkingLevel: pending.thinkLevel ?? cat.defaultLevel,
     };
   }
@@ -543,7 +550,7 @@ export async function setSessionModel(registry, { file, model, thinkLevel }) {
       registry.broadcast('refresh', file, {});
       return `Model: ${hit.provider}/${hit.id}${wanted ? ` · Thinking: ${wanted}` : ''} (applies when the chat starts)`;
     }
-    const current = pending.model ?? cat.defaultModel;
+    const current = pendingModelOf(pending, cat) ?? cat.defaultModel;
     if (!current) throw new Error('No model is set for this chat yet — pick a model first.');
     if (level) {
       const levels = supportedThinkingLevels(current);

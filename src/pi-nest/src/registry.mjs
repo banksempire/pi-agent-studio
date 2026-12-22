@@ -137,6 +137,18 @@ function classifyResume(row, tail, resumeMode) {
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
+export function modelPrefKey(model) {
+  if (typeof model === 'string') {
+    const t = model.trim();
+    const sep = t.indexOf('/');
+    return sep > 0 && sep < t.length - 1 ? t : null;
+  }
+  if (!model || typeof model !== 'object') return null;
+  const provider = typeof model.provider === 'string' ? model.provider.trim() : '';
+  const id = typeof model.id === 'string' ? model.id.trim() : '';
+  return provider && id ? `${provider}/${id}` : null;
+}
+
 export class AgentRegistry extends EventEmitter {
   #live = new Map();
   #pending = new Map();
@@ -194,10 +206,25 @@ export class AgentRegistry extends EventEmitter {
     return this.#pending.get(agentId) ?? null;
   }
 
+  #resolvePendingModel(key) {
+    const sep = key.indexOf('/');
+    if (sep < 1) return null;
+    const provider = key.slice(0, sep);
+    const id = key.slice(sep + 1);
+    const runtime = this.modelRuntime;
+    if (!runtime) return null;
+    const exact = runtime.getModel?.(provider, id);
+    if (exact) return exact;
+    const list = runtime.getModels?.(provider) ?? [];
+    return list.find((m) => String(m?.id ?? '').toLowerCase() === id.toLowerCase()) ?? null;
+  }
+
   setPendingModel(agentId, model, thinkLevel) {
     const p = this.#pending.get(agentId);
     if (!p) return null;
-    p.model = model;
+    const key = modelPrefKey(model);
+    if (!key) return null;
+    p.model = key;
     p.thinkLevel = thinkLevel ?? null;
     this.#journal?.setSessionPrefs(agentId, {
       model: p.model,
@@ -252,7 +279,9 @@ export class AgentRegistry extends EventEmitter {
       });
       if (model) {
         try {
-          await session.setModel(model);
+          const resolved = this.#resolvePendingModel(model);
+          if (!resolved) throw new Error(`model "${model}" is not in the catalog`);
+          await session.setModel(resolved);
         } catch (e) {
           console.error(`[pi-nest] applying pending model pref failed (${agentId.split('/').pop()}):`, e);
         }

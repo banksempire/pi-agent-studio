@@ -69,18 +69,6 @@ const settingsSdk =
   realSdkDir && realSdkDir !== sdkDir
     ? await import(pathToFileURL(path.join(realSdkDir, 'dist', 'index.js')).href)
     : sdk;
-const settingsManagerSpecifier = path.join('dist', 'core', 'settings-manager.js');
-const settingsManagerMod = realSdkDir
-  ? await import(pathToFileURL(path.join(realSdkDir, settingsManagerSpecifier)).href).catch(() => null)
-  : null;
-if (!settingsManagerMod) {
-  const missingPath = realSdkDir
-    ? path.join(realSdkDir, settingsManagerSpecifier)
-    : `<resolved SDK dir>/${settingsManagerSpecifier}`;
-  console.error(
-    `[pi-nest] SDK internal module missing: ${missingPath} — model-default clearing is unavailable`,
-  );
-}
 
 export let AssistantMessageEventStream = null;
 export let piAi = null;
@@ -106,7 +94,7 @@ try {
   );
 }
 
-export { sdk, sdkDir, settingsManagerMod, settingsSdk, typebox };
+export { sdk, sdkDir, settingsSdk, typebox };
 
 export function hashId(text) {
   let h = 0;

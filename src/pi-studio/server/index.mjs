@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
+import { ensureDefault, usableDefault } from '../../pi-nest/src/default-model.mjs';
 import { setEnvWorkspaceRoot } from '../../pi-nest/src/env-manager.mjs';
 import { createForumStore, ForumError, resolveForumDir } from '../../pi-nest/src/forum-store.mjs';
 import { openJournal } from '../../pi-nest/src/journal.mjs';
@@ -13,7 +14,8 @@ import { ensureLayout, layoutPaths } from '../../pi-nest/src/layout.mjs';
 import { createLocalClient } from '../../pi-nest/src/local-client.mjs';
 import {
   addApiKey,
-  applyImplicitNewChatDefault,
+  catalogModels,
+  latestChatModel,
   listAuthProviders,
   removeApiKey,
   SdkAuthUnavailableError,
@@ -115,6 +117,20 @@ if (process.env.PI_STUDIO_CLIENT_MODULE) {
   if (sweptChildren > 0)
     console.log(`[backend] marked ${sweptChildren} sub-agent run(s) interrupted from previous boot`);
   client = createLocalClient(registry);
+  const boot = await client.getModels({ file: '' }).catch(() => null);
+  const ensured = await ensureDefault({
+    journal,
+    models: boot?.models ?? [],
+    latestChatModel,
+    catalogDefault: boot?.catalogDefault ?? null,
+  });
+  if (ensured.action === 'migrated') {
+    console.log(`[models] default migrated: ${ensured.model.provider}/${ensured.model.model}`);
+  } else if (ensured.action === 'auto') {
+    console.log(
+      `[models] default auto-selected: ${ensured.model.provider}/${ensured.model.model} (${ensured.model.level})`,
+    );
+  }
 }
 const messageQueue = createMessageQueue({ client, journal, emit: (ev) => emit(ev) });
 const memoryPins = new Map();
@@ -1677,6 +1693,12 @@ const server = createServer(async (req, res) => {
         if (!text) return sendJson(res, 400, { error: '/wait needs a message: /wait <message>' });
       }
       const trimmedReqId = typeof reqId === 'string' ? reqId.trim() : '';
+      const adm = client.checkPromptAdmissible
+        ? await client.checkPromptAdmissible({ agentId: file }).catch(() => null)
+        : null;
+      if (adm && adm.ok === false) {
+        return sendJson(res, 400, { error: adm.error });
+      }
       const { deduplicated } = await runDeduplicated('chat', file, reqId, async () => {
         sessionStates.notePrompt(file);
         await client.prompt({
@@ -1738,7 +1760,8 @@ const server = createServer(async (req, res) => {
           models: r.models ?? [],
           allModels: r.allModels ?? [],
           default: r.default ?? null,
-          defaultSource: r.defaultSource ?? 'fallback',
+          defaultOrigin: r.defaultOrigin ?? null,
+          defaultWarning: r.defaultWarning ?? null,
           defaultThinkingLevel: r.defaultThinkingLevel ?? null,
           current: r.current ?? null,
           currentThinkingLevel: r.currentThinkingLevel ?? null,
@@ -1754,6 +1777,9 @@ const server = createServer(async (req, res) => {
       if (!('model' in body) || body.model === undefined) {
         return sendJson(res, 400, { error: 'missing model' });
       }
+      if (body.model === null) {
+        return sendJson(res, 400, { error: 'the default cannot be unset — choose another model' });
+      }
       try {
         const r = await client.setDefault({ model: body.model, thinkLevel: body.thinkLevel });
         if (!r.ok) return sendJson(res, 400, { error: r.error || 'Failed to set default model' });
@@ -1762,7 +1788,8 @@ const server = createServer(async (req, res) => {
           models: r.models ?? [],
           allModels: r.allModels ?? [],
           default: r.default ?? null,
-          defaultSource: r.defaultSource ?? 'fallback',
+          defaultOrigin: r.defaultOrigin ?? null,
+          defaultWarning: r.defaultWarning ?? null,
           defaultThinkingLevel: r.defaultThinkingLevel ?? null,
           current: null,
           currentThinkingLevel: r.currentThinkingLevel ?? null,
@@ -1783,7 +1810,8 @@ const server = createServer(async (req, res) => {
           models: r.models ?? [],
           allModels: r.allModels ?? [],
           default: r.default ?? null,
-          defaultSource: r.defaultSource ?? 'fallback',
+          defaultOrigin: r.defaultOrigin ?? null,
+          defaultWarning: r.defaultWarning ?? null,
           defaultThinkingLevel: r.defaultThinkingLevel ?? null,
           current: null,
           currentThinkingLevel: r.currentThinkingLevel ?? null,
@@ -1830,7 +1858,7 @@ const server = createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'provider and apiKey required' });
       }
       try {
-        await addApiKey(provider, apiKey, registry?.modelRuntime);
+        await addApiKey(provider, apiKey, registry?.modelRuntime, journal);
         sendJson(res, 200, { ok: true, provider });
       } catch (e) {
         if (e instanceof SdkAuthUnavailableError) return sendJson(res, 503, { error: e.message });
@@ -2020,7 +2048,6 @@ const server = createServer(async (req, res) => {
       const { cwd, clientId } = await readBody(req);
       const targetCwd = cwd || NEW_CHAT_CWD;
       const { file } = await client.createSession({ cwd: targetCwd });
-      await applyImplicitNewChatDefault(registry, file);
       if (typeof clientId === 'string' && clientId) {
         draftAliases.set(file, { clientId, expiresAt: Date.now() + DRAFT_ALIAS_TTL_MS });
       }
@@ -2878,6 +2905,8 @@ const peakGate = {
   nextOpenAt: (provider, model, fromMs) => peakHours.nextNonPeakAt(provider, model, fromMs),
 };
 if (journal && registry) {
+  const defaultGate = async () => usableDefault({ models: await catalogModels(registry), journal });
+  registry.setDefaultGate(defaultGate);
   scheduler = new Scheduler({
     journal,
     registry,
@@ -2885,6 +2914,7 @@ if (journal && registry) {
       emit({ type: 'job_event', action, jobId: job?.id ?? '', runId: runId ?? null, error, sessionFile });
     },
     peak: peakGate,
+    defaultGate,
   });
   scheduler.start();
 }

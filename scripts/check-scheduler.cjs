@@ -421,6 +421,77 @@ async function schedulerTests() {
   }
 
   {
+    const jr = makeJournal('default-gate');
+    let seq = 0;
+    const pendingModels = new Map();
+    const prompts = [];
+    const reg = {
+      createSession() {
+        const file = path.join(TMP, `gate-${++seq}.jsonl`);
+        fs.writeFileSync(file, '');
+        pendingModels.set(file, null);
+        return { file };
+      },
+      reuseOrCreateSession(cwd) {
+        return this.createSession(cwd);
+      },
+      pendingInfo(file) {
+        return pendingModels.has(file) ? { model: pendingModels.get(file) } : null;
+      },
+      setPendingModel(file, model) {
+        if (pendingModels.has(file)) pendingModels.set(file, model);
+      },
+      async prompt(file, message) {
+        prompts.push({ file, message });
+      },
+    };
+    const refuseJob = jr.insertJob(onceJob());
+    const refused = new Scheduler({
+      journal: jr,
+      registry: reg,
+      defaultGate: () => ({ ok: false, error: 'no usable default model — select one in Models' }),
+    });
+    await refused.tick();
+    await refused.idle();
+    const refusedRun = jr.lastRun(refuseJob.id);
+    report(
+      'a job without a model on a fresh target fails when the default gate refuses',
+      refusedRun?.status === 'error' && (refusedRun?.error ?? '').includes('no usable default model'),
+      JSON.stringify(refusedRun),
+    );
+    report('the refused job delivers no prompt', prompts.length === 0);
+    refused.stop();
+
+    const okJob = jr.insertJob(onceJob());
+    const ok = new Scheduler({ journal: jr, registry: reg, defaultGate: () => ({ ok: true }) });
+    await ok.tick();
+    await ok.idle();
+    report(
+      'a job runs when the default gate is ok',
+      jr.lastRun(okJob.id)?.status === 'ok' && prompts.length === 1,
+      JSON.stringify(jr.lastRun(okJob.id)),
+    );
+    ok.stop();
+
+    const pinnedJob = jr.insertJob(
+      onceJob({ payload: { message: 'p', target: { mode: 'new', cwd: TMP }, model: 'prov/m1' } }),
+    );
+    const pinned = new Scheduler({
+      journal: jr,
+      registry: reg,
+      defaultGate: () => ({ ok: false, error: 'no usable default model — select one in Models' }),
+    });
+    await pinned.tick();
+    await pinned.idle();
+    report(
+      'a job with its own model bypasses the default gate',
+      jr.lastRun(pinnedJob.id)?.status === 'ok' && prompts.length === 2,
+      JSON.stringify(jr.lastRun(pinnedJob.id)),
+    );
+    pinned.stop();
+  }
+
+  {
     const jr = makeJournal('queue-item-id');
     const reg = {
       createSession: fakeRegistry().createSession,

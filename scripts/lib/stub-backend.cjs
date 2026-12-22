@@ -53,6 +53,9 @@ export async function createClient() {
     async ping() {
       return { ok: true };
     },
+    async checkPromptAdmissible() {
+      return { ok: true };
+    },
     async createSession() {
       const file = path.join(
         path.dirname(CONTROL),

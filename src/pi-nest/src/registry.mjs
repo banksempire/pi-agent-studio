@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { NoUsableDefaultError } from './default-model.mjs';
 import { layoutPaths } from './layout.mjs';
 import { extractText, hashId, messageId, newSessionPath, sdk, toDisplayMessage } from './sdk-bridge.mjs';
 import { buildMainSessionResourceOptions } from './skills-injection.mjs';
@@ -157,6 +158,7 @@ export class AgentRegistry extends EventEmitter {
   #telemetry;
   #requestPool;
   #subagents = null;
+  #defaultGate = null;
 
   constructor({ journal = null, requestPool = null } = {}) {
     super();
@@ -165,8 +167,24 @@ export class AgentRegistry extends EventEmitter {
     this.#telemetry = createToolTelemetry(journal);
   }
 
+  get journal() {
+    return this.#journal;
+  }
+
   get modelRuntime() {
     return this.#requestPool?.runtimeFor('main');
+  }
+
+  setDefaultGate(gate) {
+    this.#defaultGate = gate ?? null;
+  }
+
+  async assertPromptAdmissible(agentId) {
+    const pending = this.#pending.get(agentId);
+    if (!pending) return;
+    if (pending.model && this.#resolvePendingModel(pending.model)) return;
+    const gate = await this.#defaultGate?.();
+    if (gate && !gate.ok) throw new NoUsableDefaultError(gate.error);
   }
 
   setSubagents(subagents) {
@@ -423,6 +441,7 @@ export class AgentRegistry extends EventEmitter {
   }
 
   async prompt(agentId, message, { interrupt = true, images = [], onQueued = null } = {}) {
+    await this.assertPromptAdmissible(agentId);
     const live = await this.open(agentId);
     if (interrupt && live.status === 'running') {
       try {

@@ -58,13 +58,22 @@ export class Scheduler {
   #interval = null;
   #timer = null;
   #ticking = false;
+  #defaultGate = null;
 
-  constructor({ journal, registry, onEvent = null, tickMs = SCHEDULER_TICK_MS, peak = null } = {}) {
+  constructor({
+    journal,
+    registry,
+    onEvent = null,
+    tickMs = SCHEDULER_TICK_MS,
+    peak = null,
+    defaultGate = null,
+  } = {}) {
     this.#journal = journal;
     this.#registry = registry;
     this.#onEvent = onEvent;
     this.#tickMs = tickMs;
     this.#peak = peak ?? ALWAYS_OPEN_PEAK;
+    this.#defaultGate = defaultGate;
   }
 
   start() {
@@ -233,6 +242,10 @@ export class Scheduler {
       file = (await this.#registry.createSession(target.cwd)).file;
     }
     if (!file || typeof file !== 'string') throw new Error('job target resolved to no session file');
+    if (!payload.model && this.#registry.pendingInfo?.(file)?.model === null) {
+      const gate = await this.#defaultGate?.();
+      if (gate && !gate.ok) throw new Error(gate.error);
+    }
     if (payload.model) {
       this.#registry.setPendingModel(file, payload.model, payload.thinkLevel ?? null);
     }

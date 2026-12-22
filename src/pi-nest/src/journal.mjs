@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'nod
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 const UI_STATES = new Set(['working', 'unread', 'error']);
 
 function warn(op, e) {
@@ -142,6 +142,12 @@ function applySchema(db) {
     );
   `);
   db.exec(`
+    CREATE TABLE IF NOT EXISTS meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `);
+  db.exec(`
     CREATE TABLE IF NOT EXISTS session_pins (
       file TEXT PRIMARY KEY,
       pinned_at INTEGER NOT NULL
@@ -263,6 +269,10 @@ export function openJournal(dbPath, { spillPath = null, legacyStatesPath = null 
     ),
     loadUi: db.prepare(
       "SELECT file, ui_state, ui_error FROM sessions WHERE ui_state IN ('working','unread','error')",
+    ),
+    metaGet: db.prepare('SELECT value FROM meta WHERE key = ?'),
+    metaSet: db.prepare(
+      'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     ),
     cfgAll: db.prepare('SELECT key, value FROM scheduler_config'),
     cfgSet: db.prepare(
@@ -855,6 +865,24 @@ export function openJournal(dbPath, { spillPath = null, legacyStatesPath = null 
       } catch (e) {
         warn('loadSchedulerConfig', e);
         return {};
+      }
+    },
+    getMeta(key) {
+      try {
+        const r = stmt.metaGet.get(String(key ?? ''));
+        return r?.value ?? null;
+      } catch (e) {
+        warn('getMeta', e);
+        return null;
+      }
+    },
+    setMeta(key, value) {
+      try {
+        stmt.metaSet.run(String(key ?? ''), String(value ?? ''));
+        return true;
+      } catch (e) {
+        warn('setMeta', e);
+        return false;
       }
     },
     saveSchedulerConfig(config) {

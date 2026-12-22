@@ -239,8 +239,8 @@ function validConfiguredModel(cat, journal) {
   return findModel(cat.models, `${status.provider}/${status.model}`) ?? null;
 }
 
-function defaultView(cat, journal, catalogError = null) {
-  const status = defaultStatus({ models: cat.models, journal, catalogError });
+function defaultView(cat, journal) {
+  const status = defaultStatus({ models: cat.models, journal });
   const hit = status.valid ? findModel(cat.models, `${status.provider}/${status.model}`) : null;
   return {
     default: hit ? serializeModel(hit, cat.keyedProviders) : null,

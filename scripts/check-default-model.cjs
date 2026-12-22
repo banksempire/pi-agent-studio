@@ -148,12 +148,6 @@ async function main() {
     st.valid === true && st.origin === 'user',
     `${st.origin}/${st.valid}`,
   );
-  st = defaultStatus({ models: RAW_MODELS, journal: metaJournal, catalogError: 'catalog fetch failed' });
-  report(
-    'a catalog failure is not a missing default: the status carries the catalog warning',
-    st.valid === false && st.warning === CATALOG_UNAVAILABLE_MESSAGE,
-    JSON.stringify(st),
-  );
 
   console.log('pickDefault');
   let pick = pickDefault(RAW_MODELS);

@@ -78,7 +78,7 @@ export function pickDefault(models) {
   return { provider: first.provider, model: first.id, level: levels[0] ?? 'off' };
 }
 
-export function defaultStatus({ models, journal, catalogError = null } = {}) {
+export function defaultStatus({ models, journal } = {}) {
   const list = Array.isArray(models) ? models : [];
   const configured = configuredDefault();
   if (!configured) {
@@ -88,15 +88,11 @@ export function defaultStatus({ models, journal, catalogError = null } = {}) {
       level: null,
       origin: 'none',
       valid: false,
-      warning: catalogError
-        ? CATALOG_UNAVAILABLE_MESSAGE
-        : list.length > 0
-          ? NO_DEFAULT_MESSAGE
-          : 'no model is available — add a provider key in Models',
+      warning: list.length > 0 ? NO_DEFAULT_MESSAGE : 'no model is available — add a provider key in Models',
     };
   }
   const key = modelKeyOf(configured);
-  const hit = catalogError ? null : hitFor(list, configured);
+  const hit = hitFor(list, configured);
   const meta = journal?.getMeta?.('default_origin') ?? null;
   const sep = typeof meta === 'string' ? meta.indexOf(':') : -1;
   const metaOrigin = sep > 0 ? meta.slice(0, sep) : '';
@@ -108,11 +104,7 @@ export function defaultStatus({ models, journal, catalogError = null } = {}) {
     level: configured.level ?? null,
     origin,
     valid: !!hit,
-    warning: catalogError
-      ? CATALOG_UNAVAILABLE_MESSAGE
-      : hit
-        ? null
-        : `the default model ${key} is not available — choose another default in Models`,
+    warning: hit ? null : `the default model ${key} is not available — choose another default in Models`,
   };
 }
 

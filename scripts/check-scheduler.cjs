@@ -494,6 +494,31 @@ async function schedulerTests() {
     report('a file target is never closed', !closes.includes(fileTarget), JSON.stringify(closes));
     fileRefused.stop();
 
+    const reuseCwd = path.join(TMP, 'gate-reuse-cwd');
+    const closesBeforeReuse = closes.length;
+    const reuseJob = jr.insertJob(
+      onceJob({ payload: { message: 'p', target: { mode: 'reuse', cwd: reuseCwd } } }),
+    );
+    const reuseRefused = new Scheduler({
+      journal: jr,
+      registry: reg,
+      defaultGate: () => ({ ok: false, error: 'no usable default model — select one in Models' }),
+    });
+    await reuseRefused.tick();
+    await reuseRefused.idle();
+    report(
+      'a refused job on a reuse target fails the same way',
+      jr.lastRun(reuseJob.id)?.status === 'error' &&
+        (jr.lastRun(reuseJob.id)?.error ?? '').includes('no usable default model'),
+      JSON.stringify(jr.lastRun(reuseJob.id)),
+    );
+    report(
+      'a refused reuse target is never closed',
+      closes.length === closesBeforeReuse,
+      JSON.stringify(closes),
+    );
+    reuseRefused.stop();
+
     const okJob = jr.insertJob(onceJob());
     const ok = new Scheduler({ journal: jr, registry: reg, defaultGate: () => ({ ok: true }) });
     await ok.tick();

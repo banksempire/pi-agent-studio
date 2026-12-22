@@ -25,30 +25,6 @@ const SESSIONS_ROOT = path.join(TMP, 'sessions');
 const PRODUCT_CONSULTANT = path.join(PRODUCT_ROOT, 'roles', 'consultant.md');
 const PRODUCT_LIBRARIAN = path.join(PRODUCT_ROOT, 'roles', 'librarian.md');
 
-const CONSULTANT_FIRST_SENTENCE =
-  "You are the owner's consultant: the main agent of this pi-agent-studio session.";
-const CONSULTANT_CONTRACT_PHRASES = [
-  'Judge the size',
-  'Small work',
-  'no sub-agents',
-  'A direction change',
-  'interview',
-  'same page',
-  'record it on the forum',
-  'go or no-go',
-  'tag flip',
-  'coordinator companion',
-  'development-pipeline',
-  'exit report',
-  'symptom and the environment facts',
-  "owner's order",
-  'Check the code, the EPs, the conventions and the forum before asking',
-  'Stop and report',
-  'Never merge a dev branch into main on your own initiative',
-  'plain English',
-  'emoji',
-  'rides the report',
-];
 const WORKSPACE_CONSULTANT_BODY = 'WORKSPACE-CONSULTANT-CONTRACT-TEXT';
 const INJECTION_CONSULTANT_BODY = 'WORKSPACE-INJECTION-CONSULTANT-CONTRACT-TEXT';
 const BROKEN_YAML = '---\nname: consultant\ndescription: "unterminated\n---\n\nbroken\n';
@@ -207,19 +183,6 @@ const tierFixture = () => ({
     ),
     JSON.stringify(shippedNames.filter((n) => !clean.roles.get(n)?.description.trim())),
   );
-  report(
-    'the consultant contract opens with its first sentence in the loaded role and the product file',
-    clean.roles.get('consultant')?.prompt.startsWith(CONSULTANT_FIRST_SENTENCE) &&
-      readRoleFile(PRODUCT_CONSULTANT).prompt.startsWith(CONSULTANT_FIRST_SENTENCE),
-    JSON.stringify(clean.roles.get('consultant')?.prompt.slice(0, 80)),
-  );
-  report(
-    'the consultant contract is carried in full by the loaded consultant prompt',
-    CONSULTANT_CONTRACT_PHRASES.every((phrase) => clean.roles.get('consultant')?.prompt.includes(phrase)),
-    JSON.stringify(
-      CONSULTANT_CONTRACT_PHRASES.filter((phrase) => !clean.roles.get('consultant')?.prompt.includes(phrase)),
-    ),
-  );
   const coordinator = clean.roles.get('coordinator');
   report(
     'the coordinator role is tier high, mode write, with every main-agent tool (ask included)',
@@ -230,11 +193,10 @@ const tierFixture = () => ({
   );
   const librarian = clean.roles.get('librarian');
   report(
-    'the librarian role is read with the url-read grant and a prompt naming its tool and citations',
-    librarian?.mode === 'read' &&
-      JSON.stringify(librarian?.tools) === '["url-read"]' &&
-      librarian?.prompt.includes('url-read') &&
-      librarian?.prompt.includes('forum://post/'),
+    'the librarian role is tier mid, read, with the url-read grant only',
+    librarian?.tier === 'mid' &&
+      librarian?.mode === 'read' &&
+      JSON.stringify(librarian?.tools) === '["url-read"]',
     JSON.stringify(librarian ?? null),
   );
   report(

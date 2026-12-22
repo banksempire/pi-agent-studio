@@ -144,9 +144,23 @@ const tierDoc = computed((): PopupDocument => {
     }
     g.options.push({ value: `${m.provider}/${m.id}`, label: m.name || m.id });
   }
+  const listed = new Set(groups.flatMap((g) => g.options.map((o) => String(o.value).toLowerCase())));
+  const staleOptions: PopupOption[] = [];
+  for (const t of TIER_KEYS) {
+    const model = String(dialogs.tierDialog.values[`${t}-model`] ?? '');
+    if (
+      !model ||
+      listed.has(model.toLowerCase()) ||
+      staleOptions.some((o) => String(o.value).toLowerCase() === model.toLowerCase())
+    ) {
+      continue;
+    }
+    staleOptions.push({ value: model, label: model, disabled: true });
+  }
   const modelOptions: PopupOptionGroup[] = [
-    { group: 'Inherit', options: [{ value: '', label: '(inherit session)' }] },
+    { group: 'Model', options: [{ value: '', label: '(select a model)', disabled: true }] },
     ...groups,
+    ...(staleOptions.length > 0 ? [{ group: 'Unavailable', options: staleOptions }] : []),
   ];
   const errorTier = /tiers\.(high|mid|low)/.exec(dialogs.tierDialog.error)?.[1];
   const h3: PopupH3[] = TIER_KEYS.map((t) => {
@@ -164,18 +178,14 @@ const tierDoc = computed((): PopupDocument => {
           id: `tier-${t}-model`,
           line: 1,
           options: modelOptions,
-          blankLabel: '(inherit session)',
-          hint:
-            (errorTier
-              ? errorTier === t
-                ? dialogs.tierDialog.error
-                : undefined
-              : t === 'high'
-                ? dialogs.tierDialog.error
-                : undefined) ??
-            (t === 'high' && !dialogs.tierDialog.error && dialogs.tierDialog.notice
-              ? dialogs.tierDialog.notice
-              : undefined),
+          blankLabel: '(select a model)',
+          hint: errorTier
+            ? errorTier === t
+              ? dialogs.tierDialog.error
+              : undefined
+            : t === 'high'
+              ? dialogs.tierDialog.error || dialogs.tierDialog.notice || undefined
+              : undefined,
           hintTone: (errorTier ?? 'high') === t && dialogs.tierDialog.error ? 'error' : undefined,
         },
         {

@@ -981,9 +981,15 @@ async function managerTests() {
     },
     sessionManager: { getCwd: () => TMP },
   };
+  const tierFixture = () => ({
+    high: { model: 'stub/stub-pro', thinking: 'high' },
+    mid: { model: 'stub/stub-mini', thinking: 'off' },
+    low: { model: 'stub/stub-flash', thinking: 'low' },
+  });
   const manager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId ? parentSession : null),
+    resolveTierConfig: tierFixture,
   });
 
   const tools = manager.toolsFor(parentId);
@@ -1429,6 +1435,7 @@ async function managerTests() {
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === gatedParentId ? parentSession : null),
       requestPool: gatedPool,
+      resolveTierConfig: tierFixture,
     });
     appendChildRule({ match: 'gated read', behavior: 'reply', reply: 'gated read done' });
     appendChildRule({ match: 'gated write', behavior: 'reply', reply: 'gated write done' });
@@ -1460,6 +1467,7 @@ async function managerTests() {
     const fairManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === fair1Id || id === fair2Id ? parentSession : null),
+      resolveTierConfig: tierFixture,
     });
     appendChildRule({ match: 'fair slow one', behavior: 'slow', ms: 300, reply: 'fair one settled' });
     appendChildRule({ match: 'fair slow two', behavior: 'slow', ms: 300, reply: 'fair two settled' });
@@ -1857,6 +1865,7 @@ async function managerTests() {
     const gcProbeManager = createSubagentManager({
       sessionsRoot: gcProbeRoot,
       getSession: (id) => (id === gcProbeFile ? parentSession : null),
+      resolveTierConfig: tierFixture,
     });
     appendChildRule({ match: 'hang tight', behavior: 'hang' });
     const gcHangWf = gcProbeManager.runWorkflow(gcProbeFile, {
@@ -1950,6 +1959,7 @@ async function managerTests() {
   const queuedManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === parentId || id === parent2Id || id === parent3Id ? parentSession : null),
+    resolveTierConfig: tierFixture,
   });
   appendChildRule({ match: 'hang tight', behavior: 'hang' });
   const twoWrites = queuedManager.runWorkflow(parent2Id, {
@@ -2154,11 +2164,6 @@ async function managerTests() {
 
   console.log('model tiers');
   const engine = await import(pathToFileURL(path.join(NEST, 'workflow-engine.mjs')).href);
-  const tierFixture = () => ({
-    high: { model: 'stub/stub-pro', thinking: 'high' },
-    mid: null,
-    low: { model: 'stub/stub-flash', thinking: 'low' },
-  });
   const vSpecTier = engine.validateSpec({
     name: 'tiers',
     tier: 'high',
@@ -2220,16 +2225,17 @@ async function managerTests() {
     'resolveTier node tier wins over spec tier',
     engine.resolveTier('high', 'low', tierFixture).model === 'stub/stub-flash',
   );
+  const unsetTierFixture = () => ({ ...tierFixture(), mid: null });
   report(
-    'resolveTier rejects an unconfigured slot',
-    engine.resolveTier('mid', null, tierFixture).error ===
-      "tier 'mid' is not configured (set it in Model Configs)",
-    engine.resolveTier('mid', null, tierFixture).error,
+    "resolveTier's own error names the fix",
+    engine.resolveTier('mid', null, unsetTierFixture).error ===
+      "tier 'mid' is not set — set Model Configs in the Models panel",
+    engine.resolveTier('mid', null, unsetTierFixture).error,
   );
   report(
-    'resolveTier without a config source reports unconfigured',
+    'resolveTier without a config source reports the unset tier and the fix',
     engine.resolveTier(null, 'high', null).error ===
-      "tier 'high' is not configured (set it in Model Configs)",
+      "tier 'high' is not set — set Model Configs in the Models panel",
     engine.resolveTier(null, 'high', null).error,
   );
   report(
@@ -2238,12 +2244,51 @@ async function managerTests() {
     engine.resolveTier('ultra', null, tierFixture).error,
   );
   report(
+    'tiersIncomplete treats a missing config source as all three tiers unset and names the fix',
+    engine.tiersIncomplete(null, null).error ===
+      "Model Configs incomplete: tier 'high' is not set, tier 'mid' is not set, tier 'low' is not set — set Model Configs in the Models panel",
+    engine.tiersIncomplete(null, null).error,
+  );
+  report(
+    'tiersIncomplete names only the unset tier',
+    engine.tiersIncomplete(unsetTierFixture(), stub.STUB_RUNTIME_MODELS).error ===
+      "Model Configs incomplete: tier 'mid' is not set — set Model Configs in the Models panel",
+    engine.tiersIncomplete(unsetTierFixture(), stub.STUB_RUNTIME_MODELS).error,
+  );
+  report(
+    'tiersIncomplete names every tier whose model is not in the catalog',
+    engine.tiersIncomplete(tierFixture(), [stub.STUB_RUNTIME_MODELS[1]]).error ===
+      "Model Configs incomplete: tier 'high' model 'stub/stub-pro' is not available, tier 'low' model 'stub/stub-flash' is not available — set Model Configs in the Models panel",
+    engine.tiersIncomplete(tierFixture(), [stub.STUB_RUNTIME_MODELS[1]]).error,
+  );
+  report(
+    'tiersIncomplete is ok when all tiers are set and available, and skips availability without a catalog',
+    engine.tiersIncomplete(tierFixture(), stub.STUB_RUNTIME_MODELS).ok === true &&
+      engine.tiersIncomplete(tierFixture(), null).ok === true,
+    JSON.stringify([
+      engine.tiersIncomplete(tierFixture(), stub.STUB_RUNTIME_MODELS),
+      engine.tiersIncomplete(tierFixture(), null),
+    ]),
+  );
+  report(
     'workflow description documents tier routing',
-    /spec\.tier or per-node tier/.test(wfDef.description) && wfDef.description.includes('Model Configs'),
+    /spec\.tier or per-node tier/.test(wfDef.description) &&
+      wfDef.description.includes('Model Configs') &&
+      wfDef.description.includes(
+        'while any Model Configs tier is unset or its model is unavailable, every workflow and ask fails naming the tier',
+      ),
+    wfDef.description.slice(-400),
   );
   report(
     'workflow guidelines document tier routing',
-    wfDef.promptGuidelines.some((g) => /Quick model routing: spec\.tier or per-node tier/.test(g)),
+    wfDef.promptGuidelines.some((g) => /Quick model routing: spec\.tier or per-node tier/.test(g)) &&
+      wfDef.promptGuidelines.some(
+        (g) =>
+          g.includes(
+            'while any Model Configs tier is unset or its model is unavailable, every workflow and ask fails naming the tier',
+          ) && g.includes('set Model Configs in the Models panel'),
+      ),
+    JSON.stringify(wfDef.promptGuidelines.filter((g) => g.includes('Quick model routing'))),
   );
 
   const tierManager = createSubagentManager({
@@ -2299,32 +2344,104 @@ async function managerTests() {
   });
   const explicitMeta = readChildRuns('parent-1').find((r) => r.label === 'tier-explicit:a');
   report(
-    'explicit node model wins over the workflow tier',
+    'all tiers set: explicit node model still wins over the workflow tier',
     rExplicit.ok &&
       explicitMeta?.modelApplied === 'stub/stub-mini' &&
       explicitMeta?.thinkingApplied === 'off' &&
       explicitMeta?.tier === null,
     JSON.stringify([rExplicit.error, explicitMeta?.modelApplied, explicitMeta?.tier]),
   );
-  const rUnset = await tierManager.runWorkflow(parentId, {
-    name: 'tier-unset',
-    tier: 'mid',
-    nodes: [{ id: 'a', prompt: 'never runs' }],
+  const partialTierManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === parentId ? parentSession : null),
+    resolveTierConfig: () => ({ ...tierFixture(), low: null }),
   });
+  const runsBeforeGate = readChildRuns('parent-1').length;
+  const promptsBeforeGate = childPrompts().length;
+  let gateUnsetErr = '';
+  try {
+    await partialTierManager.runWorkflow(parentId, {
+      name: 'tier-gate-unset',
+      nodes: [{ id: 'a', prompt: 'gate probe', model: 'stub/stub-mini', thinking: 'off' }],
+    });
+  } catch (e) {
+    gateUnsetErr = String(e?.message ?? e);
+  }
   report(
-    'unconfigured tier fails the workflow loudly',
-    !rUnset.ok && rUnset.error.includes("tier 'mid' is not configured"),
-    rUnset.error,
+    'any tier unset blocks the workflow before any node runs — zero child transcripts, error names the tier and the fix',
+    gateUnsetErr ===
+      "delegation blocked: Model Configs incomplete: tier 'low' is not set — set Model Configs in the Models panel" &&
+      readChildRuns('parent-1').length === runsBeforeGate &&
+      childPrompts().length === promptsBeforeGate,
+    gateUnsetErr || 'no throw',
   );
-  const rNoConfig = await manager.runWorkflow(parentId, {
-    name: 'tier-noconfig',
-    tier: 'high',
-    nodes: [{ id: 'a', prompt: 'never runs' }],
-  });
+  const partialAsk = partialTierManager.toolsFor(parentId).find((t) => t.name === 'ask');
+  let askGateErr = '';
+  try {
+    await partialAsk.execute('gate1', { companion: 'gatekeeper', message: 'probe' });
+  } catch (e) {
+    askGateErr = String(e?.message ?? e);
+  }
   report(
-    'workflow tier without a config source fails loudly',
-    !rNoConfig.ok && rNoConfig.error.includes("tier 'high' is not configured"),
-    rNoConfig.error,
+    'ask is blocked while a tier is unset',
+    askGateErr ===
+      "ask failed: delegation blocked: Model Configs incomplete: tier 'low' is not set — set Model Configs in the Models panel" &&
+      !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1', 'comp.gatekeeper.jsonl')),
+    askGateErr || 'no throw',
+  );
+  const gateLs = String((await partialAsk.execute('gate2', { command: 'ls' })).content?.[0]?.text ?? '');
+  report(
+    'ask ls and show are not delegation and stay available while a tier is unset',
+    gateLs === 'companions (0)',
+    gateLs,
+  );
+  const catalogParent = {
+    ...parentSession,
+    modelRuntime: { getAvailableSnapshot: () => [stub.STUB_RUNTIME_MODELS[1]] },
+  };
+  const slimManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === parentId ? catalogParent : null),
+    resolveTierConfig: tierFixture,
+  });
+  let gateCatalogErr = '';
+  try {
+    await slimManager.runWorkflow(parentId, {
+      name: 'tier-gate-catalog',
+      tier: 'high',
+      nodes: [{ id: 'a', prompt: 'gate probe' }],
+    });
+  } catch (e) {
+    gateCatalogErr = String(e?.message ?? e);
+  }
+  report(
+    'a tier whose model is not in the parent catalog blocks with the is-not-available message',
+    gateCatalogErr.startsWith('delegation blocked: Model Configs incomplete: ') &&
+      gateCatalogErr.includes("tier 'high' model 'stub/stub-pro' is not available") &&
+      gateCatalogErr.endsWith('— set Model Configs in the Models panel'),
+    gateCatalogErr || 'no throw',
+  );
+  const noTierManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === parentId ? parentSession : null),
+  });
+  let gateNoConfigErr = '';
+  try {
+    await noTierManager.runWorkflow(parentId, {
+      name: 'tier-noconfig',
+      tier: 'high',
+      nodes: [{ id: 'a', prompt: 'never runs' }],
+    });
+  } catch (e) {
+    gateNoConfigErr = String(e?.message ?? e);
+  }
+  report(
+    'workflow tier without a config source fails loudly (every tier reads unset, names the fix)',
+    gateNoConfigErr.startsWith('delegation blocked: Model Configs incomplete: ') &&
+      gateNoConfigErr.includes("tier 'high' is not set") &&
+      gateNoConfigErr.includes("tier 'low' is not set") &&
+      gateNoConfigErr.endsWith('— set Model Configs in the Models panel'),
+    gateNoConfigErr || 'no throw',
   );
   tierManager.gc({ session: parentId });
   report('tier test runs cleaned up', !fs.existsSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1')));
@@ -2756,6 +2873,7 @@ async function managerTests() {
     const abortManager = createSubagentManager({
       sessionsRoot: SESSIONS_ROOT,
       getSession: (id) => (id === parentId ? parentSession : null),
+      resolveTierConfig: tierFixture,
     });
     appendChildRule({ match: 'abortfan list probe', behavior: 'reply', reply: 'af-one\naf-two\naf-three' });
     appendChildRule({ match: 'abortfan item probe', behavior: 'hang' });
@@ -3092,6 +3210,7 @@ async function managerTests() {
   const flatManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
     getSession: (id) => (id === flatParentFile ? parentSession : null),
+    resolveTierConfig: tierFixture,
   });
   appendChildRule({ match: 'flat storage probe', behavior: 'reply', reply: 'flat done' });
   const flatWf = await flatManager.runWorkflow(flatParentFile, {

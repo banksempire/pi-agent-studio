@@ -91,3 +91,8 @@ management).
 Litmus: post it if a future agent would behave differently, or the maintainer
 would design differently, after reading it — otherwise don't. Applies to tools
 and skills alike.
+
+Complaints about a manual, a skill or a convention — a stale pointer, a wrong
+sentence, a misleading step — are `workspace-conventions` topics, never EPs; a
+convincing one becomes a direct correction where no promise changes, or an
+amendment of the document's EP where one does.

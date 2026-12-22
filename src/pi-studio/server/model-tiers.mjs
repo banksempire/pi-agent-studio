@@ -56,9 +56,11 @@ export function createModelTiersStore({ persistPath } = {}) {
   }
 
   function normTier(key, value, models) {
-    if (value === null) return { tier: null };
+    if (value === null) {
+      return { error: `tiers.${key} must be set — a tier cannot be empty (choose a model)` };
+    }
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      return { error: `tiers.${key} must be a tier object or null` };
+      return { error: `tiers.${key} must be a tier object` };
     }
     if (typeof value.model !== 'string' || !value.model.trim()) {
       return { error: `tiers.${key}.model must be a non-empty string` };

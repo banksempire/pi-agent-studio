@@ -29,6 +29,7 @@ import {
   renderResultText,
   resolveTier,
   splitForEachEntries,
+  tiersIncomplete,
   validateSpec,
 } from './workflow-engine.mjs';
 import { WriteLane } from './write-lane.mjs';
@@ -537,6 +538,11 @@ export function createSubagentManager({
     if (problem) throw new Error(`role file(s) malformed: ${problem.file}: ${problem.message}`);
     const v = validateSpec(spec, roles, shadowed, shadowedRoles);
     if (!v.ok) throw new Error(`invalid workflow spec: ${v.error}`);
+    const gate = tiersIncomplete(
+      resolveTierConfig?.() ?? null,
+      parent?.modelRuntime?.getAvailableSnapshot?.() ?? null,
+    );
+    if (!gate.ok) throw new Error(`delegation blocked: ${gate.error}`);
     const norm = v.normalized;
     const byId = new Map(norm.nodes.map((n) => [n.id, n]));
     const results = new Map();
@@ -1106,7 +1112,7 @@ export function createSubagentManager({
         "Never pick or override a role's tier, model, or thinking on your own judgment; only when the user explicitly asks for a different tier, model, or thinking level,",
         'keep role (so its contract still applies) and add a node-level tier, model+thinking, or thinking override (spec.tier / spec.model cannot override a role tier).',
         'Set spec.tier or per-node tier to "high"|"mid"|"low" (for non-role / "custom" nodes or explicit user overrides) to run nodes on the model configured in Model Configs -',
-        'the tier supplies model and thinking; an explicit node model+thinking overrides any tier; unconfigured tiers fail the node.',
+        'the tier supplies model and thinking; an explicit node model+thinking overrides any tier; while any Model Configs tier is unset or its model is unavailable, every workflow and ask fails naming the tier — set Model Configs in the Models panel.',
         'Parent Stop/abort cancels running and queued children.',
         'On models whose thinking ladder lacks off (e.g. flash tiers), off/minimal map to the model floor instead of failing.',
         'Nodes run in dependency order: a node launches the moment all of its needs are terminal, so nodes',
@@ -1134,7 +1140,7 @@ export function createSubagentManager({
         'Choose node mode yourself: default is "read" (read/grep/find/ls + forum-read + docker-gated sandbox); set mode "write" (adds edit/write/bash) when a node must edit files or run commands, giving each write node its own task-worktree cwd and merging task branches yourself afterwards.',
         'Every node needs an explicit model, tier, or a role - node-level or spec-level (spec.model+spec.thinking / spec.tier); model overrides are provider-qualified plus an explicit thinking level.',
         'Roles: a role (a discovered role file; "custom" opts out) injects the child contract and binds its preset tier. By default, pass only role for model/tier selection (omit node tier, model, thinking, and spec.tier / spec.model+spec.thinking) - never pick or override a role\'s tier, model, or thinking yourself. Only when the user explicitly asks for a different tier, model, or thinking level, keep role and add a node-level override (spec.tier/spec.model cannot beat a role tier).',
-        'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier (for non-role / "custom" nodes or explicit user overrides) - the tier supplies model and thinking, explicit node model+thinking overrides it, a role tier sits between node and spec tier, unconfigured tiers fail the node.',
+        'Quick model routing: spec.tier or per-node tier ("high"|"mid"|"low") runs nodes on the Model Configs tier (for non-role / "custom" nodes or explicit user overrides) - the tier supplies model and thinking, explicit node model+thinking overrides it, a role tier sits between node and spec tier; while any Model Configs tier is unset or its model is unavailable, every workflow and ask fails naming the tier — set Model Configs in the Models panel.',
         'On ladders without off (flash tiers) off/minimal map to the model floor.',
         'Validate the plan shape before calling: node ids unique, needs acyclic, {{ref}} and forEach listed in needs, model overrides provider-qualified with thinking stated, every node carries a model, a tier, or a role (or "custom").',
         "If this tool fails, confuses you, or forces a workaround, file grounded feedback with this session's forum-write tool (post to a topic tagged tool:workflow, quoting the failing call in excerpt; improvement ideas go there too); check that topic for known issues and workarounds before heavy use.",
@@ -1255,6 +1261,11 @@ export function createSubagentManager({
         if (typeof params?.message !== 'string' || !params.message.trim()) {
           throw new Error(`ask failed for ${name}: message is required`);
         }
+        const gate = tiersIncomplete(
+          resolveTierConfig?.() ?? null,
+          getSession(agentId)?.modelRuntime?.getAvailableSnapshot?.() ?? null,
+        );
+        if (!gate.ok) throw new Error(`ask failed: delegation blocked: ${gate.error}`);
         const message = params.message;
         const wantedRole = typeof params?.role === 'string' && params.role.trim() ? params.role.trim() : null;
         const folder = parentSessionId(agentId);

@@ -31,6 +31,7 @@
     "check:mobile": "node scripts/check-mobile-open.cjs",
     "check:model-tiers": "node scripts/check-model-tiers.cjs",
     "check:modelapi": "node scripts/check-model-api.cjs",
+    "check:modelpref": "node scripts/check-model-pref.cjs",
     "check:msgqueue": "node scripts/check-msg-queue.cjs",
     "check:newchat": "node scripts/check-new-chat.cjs",
     "check:openrace": "node scripts/check-registry-open-race.cjs",

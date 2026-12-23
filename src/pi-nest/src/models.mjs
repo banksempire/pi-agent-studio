@@ -1,14 +1,8 @@
 import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { defaultStatus, ensureDefault, modelKeyOf, writeDefault } from './default-model.mjs';
 import { layoutPaths } from './layout.mjs';
-import {
-  NEW_CHAT_CWD,
-  SESSIONS_ROOT,
-  sdk,
-  settingsManagerMod,
-  settingsSdk,
-  supportedThinkingLevels,
-} from './sdk-bridge.mjs';
+import { NEW_CHAT_CWD, SESSIONS_ROOT, sdk, supportedThinkingLevels } from './sdk-bridge.mjs';
 import { buildSessionResourceOptions } from './skills-injection.mjs';
 import { SUBAGENTS_DIRNAME } from './subagents.mjs';
 
@@ -114,7 +108,7 @@ async function fetchCatalog(cwd, modelRuntime) {
     return {
       models,
       allModels: allModelsOf(session.modelRuntime, keyedProviders),
-      defaultModel: session.model,
+      catalogDefault: session.model,
       defaultLevel: session.thinkingLevel ?? null,
       keyedProviders,
     };
@@ -131,7 +125,6 @@ function catalogEntryOf(data) {
     ...data,
     serialized: data.models.map((m) => serializeModel(m, data.keyedProviders)),
     serializedAll: data.allModels ?? null,
-    serializedDefault: serializeModel(data.defaultModel, data.keyedProviders),
   };
 }
 
@@ -166,31 +159,15 @@ export function invalidateCatalogCache() {
   inflight.clear();
 }
 
-function agentSettings() {
+export async function catalogModels(registry) {
+  if (!registry) return { models: [], error: null };
   try {
-    const Ctor = settingsSdk?.SettingsManager;
-    if (!Ctor?.create) return null;
-    const sm = Ctor.create(NEW_CHAT_CWD);
-    return sm && typeof sm.getDefaultModel === 'function' ? sm : null;
-  } catch {
-    return null;
-  }
-}
-
-export function explicitDefault() {
-  const sm = agentSettings();
-  if (!sm) return null;
-  try {
-    const provider = sm.getDefaultProvider();
-    const model = sm.getDefaultModel();
-    if (!provider || !model) return null;
-    let level = null;
-    try {
-      level = sm.getDefaultThinkingLevel() ?? null;
-    } catch {}
-    return { provider: String(provider), model: String(model), level };
-  } catch {
-    return null;
+    const entry = await catalogFor(NEW_CHAT_CWD, registry?.modelRuntime);
+    return { models: entry.models, error: null };
+  } catch (e) {
+    const error = String(e?.message ?? e);
+    console.error(`[models] catalog unavailable for the default gate: ${error}`);
+    return { models: [], error };
   }
 }
 
@@ -256,61 +233,31 @@ function lastAssistantModelIn(file) {
   }
 }
 
-function effectiveDefault(cat) {
-  const explicit = explicitDefault();
-  let model = cat.defaultModel ?? null;
-  let source = 'fallback';
-  if (explicit) {
-    const hit =
-      findModel(cat.models, `${explicit.provider}/${explicit.model}`) ??
-      findModel(cat.models, explicit.model);
-    if (hit) {
-      model = hit;
-      source = 'settings';
-    }
-  }
-  if (source !== 'settings') {
-    const latest = latestChatModel();
-    if (latest) {
-      const hit = findModel(cat.models, `${latest.provider}/${latest.model}`);
-      if (hit) {
-        model = hit;
-        source = 'latest-chat';
-      }
-    }
-  }
-  return { model, source, level: explicit?.level ?? null };
+function validConfiguredModel(cat, journal) {
+  const status = defaultStatus({ models: cat.models, journal });
+  if (!status.valid) return null;
+  return findModel(cat.models, `${status.provider}/${status.model}`) ?? null;
 }
 
-function defaultView(cat) {
-  const eff = effectiveDefault(cat);
+function defaultView(cat, journal) {
+  const status = defaultStatus({ models: cat.models, journal });
+  const hit = status.valid ? findModel(cat.models, `${status.provider}/${status.model}`) : null;
   return {
-    default: serializeModel(eff.model, cat.keyedProviders) ?? cat.serializedDefault ?? null,
-    defaultSource: eff.source,
-    defaultThinkingLevel: eff.level,
+    default: hit ? serializeModel(hit, cat.keyedProviders) : null,
+    defaultThinkingLevel: status.level,
+    defaultOrigin: status.origin,
+    defaultWarning: status.warning,
   };
 }
 
-export async function applyImplicitNewChatDefault(registry, file) {
-  try {
-    const p = registry.pendingInfo(file);
-    if (!p || p.model) return;
-    if (explicitDefault()) return;
-    const latest = latestChatModel();
-    if (!latest) return;
-    const cat = await catalogFor(p.cwd, registry.modelRuntime);
-    const hit = findModel(cat.models, `${latest.provider}/${latest.model}`);
-    if (hit) registry.setPendingModel(file, hit, null);
-  } catch {}
-}
-
-export async function getModelsData(registry, file) {
+export async function getModelsData(registry, file, journal = null) {
   if (!file) {
     const cat = await catalogFor(NEW_CHAT_CWD, registry.modelRuntime);
     return {
       models: cat.serialized,
       allModels: cat.serializedAll ?? cat.serialized.map((m) => ({ ...m, hasAuth: true })),
-      ...defaultView(cat),
+      ...defaultView(cat, journal),
+      catalogDefault: cat.catalogDefault ?? null,
       current: null,
       currentThinkingLevel: cat.defaultLevel,
     };
@@ -321,8 +268,10 @@ export async function getModelsData(registry, file) {
     return {
       models: cat.serialized,
       allModels: cat.serializedAll ?? cat.serialized.map((m) => ({ ...m, hasAuth: true })),
-      ...defaultView(cat),
-      current: serializeModel(pendingModelOf(pending, cat), cat.keyedProviders) ?? cat.serializedDefault,
+      ...defaultView(cat, journal),
+      current:
+        serializeModel(pendingModelOf(pending, cat), cat.keyedProviders) ??
+        serializeModel(validConfiguredModel(cat, journal), cat.keyedProviders),
       currentThinkingLevel: pending.thinkLevel ?? cat.defaultLevel,
     };
   }
@@ -340,7 +289,7 @@ export async function getModelsData(registry, file) {
   };
 }
 
-export async function refreshCatalog(modelRuntime) {
+export async function refreshCatalog(modelRuntime, journal = null) {
   const sm = sdk.SessionManager.inMemory(NEW_CHAT_CWD);
   const resourceOpts = await buildSessionResourceOptions(NEW_CHAT_CWD);
   const { session } = await sdk.createAgentSession({
@@ -364,17 +313,22 @@ export async function refreshCatalog(modelRuntime) {
     const entry = catalogEntryOf({
       models: availableModels,
       allModels: allModelsOf(session.modelRuntime, keyedProviders),
-      defaultModel: session.model,
+      catalogDefault: session.model,
       defaultLevel: session.thinkingLevel ?? null,
       keyedProviders,
     });
     catalogs.clear();
     catalogs.set(NEW_CHAT_CWD, entry);
+    try {
+      await ensureDefault({ journal, models: entry.models, latestChatModel });
+    } catch (e) {
+      console.error(`[models] default auto-pick after refresh failed: ${e?.message ?? e}`);
+    }
     return {
       errors,
       models: entry.serialized,
       allModels: entry.serializedAll ?? entry.serialized.map((m) => ({ ...m, hasAuth: true })),
-      ...defaultView(entry),
+      ...defaultView(entry, journal),
       current: null,
       currentThinkingLevel: entry.defaultLevel,
     };
@@ -444,7 +398,7 @@ export async function listAuthProviders(modelRuntime) {
   }, modelRuntime);
 }
 
-export async function addApiKey(provider, apiKey, modelRuntime) {
+export async function addApiKey(provider, apiKey, modelRuntime, journal = null) {
   const id = String(provider ?? '').trim();
   const key = String(apiKey ?? '').trim();
   if (!id) throw new Error('provider required');
@@ -453,6 +407,12 @@ export async function addApiKey(provider, apiKey, modelRuntime) {
     requireRuntimeMethod(runtime, 'login');
     await runtime.login(id, 'api_key', loginInteraction(id, key));
     invalidateCatalogCache();
+    try {
+      const cat = await catalogFor(NEW_CHAT_CWD, modelRuntime);
+      await ensureDefault({ journal, models: cat.models, latestChatModel });
+    } catch (e) {
+      console.error(`[models] default auto-pick after auth failed: ${e?.message ?? e}`);
+    }
   }, modelRuntime);
 }
 
@@ -466,67 +426,34 @@ export async function removeApiKey(provider, modelRuntime) {
   }, modelRuntime);
 }
 
-export async function setDefaultModel({ model, thinkLevel }, modelRuntime) {
+export async function setDefaultModel({ model, thinkLevel }, modelRuntime, journal = null) {
   const level =
     thinkLevel === undefined || thinkLevel === null || thinkLevel === '' ? null : String(thinkLevel);
   if (level && !VALID_LEVELS.includes(level)) throw new Error(`Unknown thinking level "${level}"`);
   if (model === null || model === undefined || model === '') {
-    clearExplicitDefault();
-  } else {
-    const t = String(model).toLowerCase();
-    if (!t.includes('/')) throw new Error('Pass the model as provider/id');
-    const sep = t.indexOf('/');
-    const provider = t.slice(0, sep);
-    const modelId = t.slice(sep + 1);
-    if (!provider || !modelId) throw new Error('Pass the model as provider/id');
-    const sm = agentSettings();
-    if (!sm) throw new Error('Settings unavailable');
-    sm.setDefaultModelAndProvider(provider, modelId);
-    if (level) {
-      try {
-        sm.setDefaultThinkingLevel(level);
-      } catch {
-        throw new Error(`Unknown thinking level "${level}"`);
-      }
-    }
-    await sm.flush();
-    const errs = sm.drainErrors();
-    if (errs.length) throw new Error(errs.map((e) => e?.message ?? String(e)).join('; '));
+    throw new Error('the default cannot be unset — choose another model');
   }
+  const t = String(model).toLowerCase();
+  if (!t.includes('/')) throw new Error('Pass the model as provider/id');
+  const sep = t.indexOf('/');
+  const provider = t.slice(0, sep);
+  const modelId = t.slice(sep + 1);
+  if (!provider || !modelId) throw new Error('Pass the model as provider/id');
+  const cat = await catalogFor(NEW_CHAT_CWD, modelRuntime);
+  const hit = findModel(cat.models, model);
+  if (!hit) throw new Error(`'${model}' is not in the catalog — choose a catalog model`);
+  await writeDefault({ provider: hit.provider, model: hit.id, level });
+  journal?.setMeta?.('default_origin', `user:${modelKeyOf(hit)}`);
   catalogs.delete(NEW_CHAT_CWD);
   const entry = await catalogFor(NEW_CHAT_CWD, modelRuntime);
   return {
     errors: [],
     models: entry.serialized,
     allModels: entry.serializedAll ?? entry.serialized.map((m) => ({ ...m, hasAuth: true })),
-    ...defaultView(entry),
+    ...defaultView(entry, journal),
     current: null,
     currentThinkingLevel: entry.defaultLevel,
   };
-}
-
-function clearExplicitDefault() {
-  const Mod = settingsManagerMod;
-  const Storage = Mod?.FileSettingsStorage;
-  if (!Storage) throw new Error('Settings unavailable');
-  const agentDir = process.env.PI_CODING_AGENT_DIR ?? layoutPaths().agentDir;
-  const storage = new Storage(NEW_CHAT_CWD, agentDir);
-  storage.withLock('global', (current) => {
-    let s;
-    try {
-      s = JSON.parse(current || '{}');
-    } catch {
-      s = {};
-    }
-    let changed = false;
-    for (const key of ['defaultModel', 'defaultProvider']) {
-      if (key in s) {
-        delete s[key];
-        changed = true;
-      }
-    }
-    return changed ? JSON.stringify(s, null, 2) : undefined;
-  });
 }
 
 export async function setSessionModel(registry, { file, model, thinkLevel }) {
@@ -550,7 +477,7 @@ export async function setSessionModel(registry, { file, model, thinkLevel }) {
       registry.broadcast('refresh', file, {});
       return `Model: ${hit.provider}/${hit.id}${wanted ? ` · Thinking: ${wanted}` : ''} (applies when the chat starts)`;
     }
-    const current = pendingModelOf(pending, cat) ?? cat.defaultModel;
+    const current = pendingModelOf(pending, cat) ?? validConfiguredModel(cat, registry.journal);
     if (!current) throw new Error('No model is set for this chat yet — pick a model first.');
     if (level) {
       const levels = supportedThinkingLevels(current);

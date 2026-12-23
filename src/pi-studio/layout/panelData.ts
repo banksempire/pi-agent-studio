@@ -785,7 +785,7 @@ async function toggleModelDefault() {
   try {
     const key = `${d.model.provider}/${d.model.id}`;
     const level = store.modelDefaultLevel ?? undefined;
-    const res = d.isDefault ? await setDefaultModel(null) : await setDefaultModel(key, level);
+    const res = await setDefaultModel(key, level);
     store.applyModelDefault(res);
   } catch (e) {
     if (!(e instanceof TypeError)) modelPrefError.value = String((e as Error)?.message ?? e);
@@ -809,10 +809,7 @@ async function setModelDefaultLevel(lvl: string) {
   }
 }
 
-const YES_NO = [
-  { value: 'yes', label: 'Yes' },
-  { value: 'no', label: 'No' },
-];
+const DEFAULT_PILL = [{ value: 'yes', label: 'Default' }];
 
 registerPanelData('model-preference-rows', () => {
   const detail = store.modelDetail;
@@ -824,10 +821,10 @@ registerPanelData('model-preference-rows', () => {
       key: 'default',
       type: 'pills',
       label: 'Default model',
-      options: [...YES_NO],
+      options: [...DEFAULT_PILL],
     },
   ];
-  const values: PopupValues = { default: detail.isDefault ? 'yes' : 'no' };
+  const values: PopupValues = { default: detail.isDefault ? 'yes' : '' };
   if (detail.isDefault) {
     const levels = detail.model.thinkingLevels ?? [];
     const activeLevel =
@@ -844,14 +841,21 @@ registerPanelData('model-preference-rows', () => {
       })),
     });
     values.think = activeLevel ?? '';
-    if (store.modelDefaultSource === 'latest-chat') {
-      fields.push({ key: 'src', type: 'info', text: 'via latest new chat' });
+    if (store.modelDefaultOrigin === 'auto') {
+      fields.push({ key: 'src', type: 'info', text: 'auto-selected' });
+    } else if (store.modelDefaultOrigin === 'migrated') {
+      fields.push({ key: 'src', type: 'info', text: 'migrated from the previous rule' });
     }
   }
   if (modelPrefError.value) {
     fields.push({ key: 'error', type: 'info', text: modelPrefError.value });
   }
   return { fields, values };
+});
+
+registerPanelData('default-warning', () => {
+  const text = store.modelDefaultWarning || undefined;
+  return text ? { text, tone: 'error' as const } : { text: undefined, tone: 'error' as const };
 });
 
 const peakActionError = ref('');
@@ -1009,14 +1013,42 @@ function tierStringValue(v: PopupValue): string {
   return typeof v === 'string' ? v : '';
 }
 
+function tiersIncompleteNotice(tiers: ModelTierMap | null, models: ModelInfo[] | null): string {
+  const available =
+    models === null ? null : new Set(models.map((m) => `${m.provider}/${m.id}`.toLowerCase()));
+  const problems: string[] = [];
+  for (const t of TIER_KEYS) {
+    const tier = tiers?.[t] ?? null;
+    if (!tier?.model) {
+      problems.push(`tier '${t}' is not set`);
+      continue;
+    }
+    if (available && !available.has(tier.model.toLowerCase())) {
+      problems.push(`tier '${t}' model '${tier.model}' is not available`);
+    }
+  }
+  if (problems.length === 0) return '';
+  return `Model Configs incomplete: ${problems.join(', ')} — set Model Configs in the Models panel`;
+}
+
+function tiersFromValues(values: PopupValues): ModelTierMap {
+  const tiers: ModelTierMap = { high: null, mid: null, low: null };
+  for (const t of TIER_KEYS) {
+    const model = tierStringValue(values[`${t}-model`]).trim();
+    if (model) tiers[t] = { model, thinking: tierStringValue(values[`${t}-thinking`]) };
+  }
+  return tiers;
+}
+
 async function openTierConfig() {
   tierDialog.error = '';
   tierDialog.notice = '';
-  let models: ModelInfo[] = [];
+  let models: ModelInfo[] | null = [];
   try {
     models = (await loadModelCatalog()).models;
   } catch (e) {
     if (!(e instanceof TypeError)) tierDialog.error = String((e as Error)?.message ?? e);
+    models = null;
   }
   let tiers: ModelTierMap | null = null;
   try {
@@ -1024,31 +1056,19 @@ async function openTierConfig() {
   } catch (e) {
     if (!(e instanceof TypeError)) tierDialog.error = String((e as Error)?.message ?? e);
   }
-  const known = new Map(models.map((m) => [`${m.provider}/${m.id}`.toLowerCase(), m]));
-  const stale: string[] = [];
+  const known = new Map((models ?? []).map((m) => [`${m.provider}/${m.id}`.toLowerCase(), m]));
   const values: PopupValues = {};
   for (const t of TIER_KEYS) {
     const tier = tiers?.[t];
     const model = tier?.model ?? '';
     let thinking = tier?.thinking ?? '';
     const entry = model ? known.get(model.toLowerCase()) : undefined;
-    if (!model || !entry) {
-      if (model) stale.push(t);
-      values[`${t}-model`] = '';
-      values[`${t}-thinking`] = '';
-      continue;
-    }
-    if (!entry.thinkingLevels.includes(thinking)) {
-      stale.push(t);
-      thinking = '';
-    }
+    if (entry && !entry.thinkingLevels.includes(thinking)) thinking = '';
     values[`${t}-model`] = model;
     values[`${t}-thinking`] = thinking;
   }
-  if (stale.length) {
-    tierDialog.notice = `saved ${stale.join('/')} tier no longer matches the catalog — re-pick or save to clear`;
-  }
-  tierDialog.models = models;
+  tierDialog.notice = tiersIncompleteNotice(tiers, models);
+  tierDialog.models = models ?? [];
   tierDialog.values = values;
   tierDialog.open = true;
 }
@@ -1062,19 +1082,24 @@ function setTierValues(next: PopupValues) {
     }
   }
   tierDialog.values = values;
+  tierDialog.notice = tiersIncompleteNotice(
+    tiersFromValues(values),
+    tierDialog.models.length > 0 ? tierDialog.models : null,
+  );
 }
 
 async function saveTiers() {
   if (tierDialog.busy) return;
-  const tiers: ModelTierMap = { high: null, mid: null, low: null };
   for (const t of TIER_KEYS) {
-    const model = tierStringValue(tierDialog.values[`${t}-model`]).trim();
-    if (model) tiers[t] = { model, thinking: tierStringValue(tierDialog.values[`${t}-thinking`]) };
+    if (!tierStringValue(tierDialog.values[`${t}-model`]).trim()) {
+      tierDialog.error = `tiers.${t} must be set — a tier cannot be empty (choose a model)`;
+      return;
+    }
   }
   tierDialog.busy = true;
   tierDialog.error = '';
   try {
-    await saveModelTiers(tiers);
+    await saveModelTiers(tiersFromValues(tierDialog.values));
     tierDialog.open = false;
   } catch (e) {
     if (!(e instanceof TypeError)) tierDialog.error = String((e as Error)?.message ?? e);

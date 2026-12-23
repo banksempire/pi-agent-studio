@@ -30,11 +30,12 @@ const CATALOG_NAMES = ['Stub Pro', 'Stub Mini', 'Stub Flash'];
 
 const HIGH_TIER = { model: 'stub/stub-pro', thinking: 'high' };
 const MID_TIER = { model: 'stub/stub-flash', thinking: 'low' };
+const LOW_TIER = { model: 'stub/stub-mini', thinking: 'off' };
 const FRESH_TIERS = { tiers: { high: null, mid: null, low: null } };
-const SAVED_TIERS = { tiers: { high: HIGH_TIER, mid: MID_TIER, low: null } };
-const CLEARED_TIERS = { tiers: { high: HIGH_TIER, mid: null, low: null } };
+const SAVED_TIERS = { tiers: { high: HIGH_TIER, mid: MID_TIER, low: LOW_TIER } };
+const REFUSED_TIERS = { tiers: { high: HIGH_TIER, mid: null, low: LOW_TIER } };
 const MOBILE_TIERS = {
-  tiers: { high: HIGH_TIER, mid: null, low: { model: 'stub/stub-flash', thinking: 'low' } },
+  tiers: { high: HIGH_TIER, mid: MID_TIER, low: { model: 'stub/stub-flash', thinking: 'low' } },
 };
 
 fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
@@ -247,6 +248,7 @@ function deepEqual(a, b) {
         const groups = [];
         const rows = [];
         const rowGroups = [];
+        const rowDisabled = [];
         let current = '';
         for (const node of el.querySelectorAll('.sf-select-group, .sf-select-row')) {
           if (node.classList.contains('sf-select-group')) {
@@ -256,9 +258,10 @@ function deepEqual(a, b) {
             const label = (node.querySelector('.sf-select-row-label') ?? node).textContent || '';
             rows.push(label.trim());
             rowGroups.push(current);
+            rowDisabled.push(node.classList.contains('sf-select-row--disabled'));
           }
         }
-        return { groups, rows, rowGroups };
+        return { groups, rows, rowGroups, rowDisabled };
       });
       await shutPop(pop);
       return info;
@@ -316,7 +319,7 @@ function deepEqual(a, b) {
 
     const fresh = await pageGet();
     report(
-      'fresh GET /api/model-tiers returns all three tiers null',
+      'fresh GET returns three nulls (nothing auto-filled)',
       fresh.status === 200 && deepEqual(fresh.body, FRESH_TIERS),
       JSON.stringify(fresh),
     );
@@ -449,16 +452,56 @@ function deepEqual(a, b) {
     for (const key of MODEL_FIELDS) {
       const info = await popInfo(key);
       const groupOf = new Map(info.rows.map((r, i) => [r, info.rowGroups[i]]));
-      groupChecks[key] =
-        !!info &&
-        info.groups.includes('Inherit') &&
-        info.groups.includes('stub') &&
-        CATALOG_NAMES.every((n) => groupOf.get(n) === 'stub');
+      const placeholderAt = info.rows.indexOf('(select a model)');
+      groupChecks[key] = {
+        groups: info.groups.join(','),
+        noInherit: !info.groups.includes('Inherit') && !info.rows.includes('(inherit session)'),
+        placeholderPresent: placeholderAt >= 0,
+        placeholderDisabled: placeholderAt >= 0 && info.rowDisabled[placeholderAt] === true,
+        catalogUnderStub:
+          info.groups.includes('stub') && CATALOG_NAMES.every((n) => groupOf.get(n) === 'stub'),
+      };
     }
     report(
-      'model comboboxes group options by provider (Inherit + stub) and list the stub catalog models',
-      MODEL_FIELDS.every((k) => groupChecks[k]),
+      'model comboboxes group options by provider (placeholder + stub) and list the stub catalog models',
+      MODEL_FIELDS.every((k) => groupChecks[k].catalogUnderStub),
       JSON.stringify(groupChecks),
+    );
+    report(
+      'the dialog has no clear option (no inherit entry) and the placeholder is not selectable',
+      MODEL_FIELDS.every((k) => groupChecks[k].noInherit && groupChecks[k].placeholderPresent),
+      JSON.stringify(groupChecks),
+    );
+
+    const dialogNotice = () =>
+      page.evaluate(() => {
+        const hint = document.querySelector('.sf-dialog .sf-form-hint:not(.sf-form-hint--error)');
+        return hint ? (hint.textContent ?? '').trim() : '';
+      });
+    const noticeText = await dialogNotice();
+    report(
+      'the warning names the fix (set Model Configs in the Models panel)',
+      noticeText.startsWith('Model Configs incomplete: ') &&
+        noticeText.includes("tier 'high' is not set") &&
+        noticeText.includes("tier 'mid' is not set") &&
+        noticeText.includes("tier 'low' is not set") &&
+        noticeText.endsWith('— set Model Configs in the Models panel'),
+      noticeText,
+    );
+
+    const putsBeforeRefusal = tierPuts.length;
+    await dialogBtn('Save').click();
+    const refusalSeen = await waitFor(async () => {
+      const hint = page.locator('.sf-dialog .sf-form-hint--error');
+      if ((await hint.count()) === 0) return false;
+      return ((await hint.first().textContent()) || '').trim().includes('tiers.high must be set');
+    }, 5000);
+    await delay(400);
+    const refusalOpen = await page.locator('.sf-dialog').count();
+    report(
+      'Save with an empty tier is refused locally, no PUT, dialog stays open with the field error',
+      refusalSeen && refusalOpen === 1 && tierPuts.length === putsBeforeRefusal,
+      `hint=${refusalSeen} open=${refusalOpen} puts=${tierPuts.length - putsBeforeRefusal}`,
     );
 
     const highInfo = await popInfo('high-model');
@@ -478,6 +521,20 @@ function deepEqual(a, b) {
       'Stub Flash ladder exposes low, picked for the mid tier',
       pickedMidModel && midLadder && pickedMidLevel,
       `model=${pickedMidModel} ladder=${midLadder} level=${pickedMidLevel}`,
+    );
+
+    const pickedLowModel = await pickOption('low-model', 'Stub Mini');
+    const lowLadder = (await popInfo('low-thinking')).rows.includes(LOW_TIER.thinking);
+    const pickedLowLevel = lowLadder ? await pickOption('low-thinking', LOW_TIER.thinking) : false;
+    report(
+      'Stub Mini ladder exposes off, picked for the low tier',
+      pickedLowModel && lowLadder && pickedLowLevel,
+      `model=${pickedLowModel} ladder=${lowLadder} level=${pickedLowLevel}`,
+    );
+    report(
+      'the warning clears once every tier is set to a catalog model',
+      (await dialogNotice()) === '',
+      await dialogNotice(),
     );
 
     const putsBeforeSave = tierPuts.length;
@@ -515,60 +572,52 @@ function deepEqual(a, b) {
     prefill['high-thinking'] = (await triggerText('high-thinking')) === HIGH_TIER.thinking;
     prefill['mid-model'] = (await triggerText('mid-model')) === 'Stub Flash';
     prefill['mid-thinking'] = (await triggerText('mid-thinking')) === MID_TIER.thinking;
-    prefill['low-model'] = (await triggerText('low-model')) === '(inherit session)';
+    prefill['low-model'] = (await triggerText('low-model')) === 'Stub Mini';
+    prefill['low-thinking'] = (await triggerText('low-thinking')) === LOW_TIER.thinking;
     report(
-      'reopened dialog prefills saved tiers (high=stub/stub-pro+high, mid=stub/stub-flash+low, low empty)',
+      'reopened dialog prefills saved tiers (high=stub/stub-pro+high, mid=stub/stub-flash+low, low=stub/stub-mini+off)',
       Object.values(prefill).every(Boolean),
       JSON.stringify(prefill),
     );
 
-    const clearedField = await pickOption('mid-model', '(inherit session)');
-    report('empty model option available to clear a tier', clearedField, `cleared=${clearedField}`);
-
-    const putsBeforeClear = tierPuts.length;
-    await dialogBtn('Save').click();
-    const clearSeen = await waitFor(() => tierPuts.length > putsBeforeClear);
-    const clearBody = clearSeen ? tierPuts[tierPuts.length - 1] : null;
-    report(
-      'Save after clearing PUTs null for that tier (exact full-replace payload)',
-      !!clearBody &&
-        deepEqual(Object.keys(clearBody), ['tiers']) &&
-        deepEqual(clearBody.tiers, CLEARED_TIERS.tiers),
-      JSON.stringify(tierPuts.slice(putsBeforeClear)),
-    );
-
-    const clearedGet = await pageGet();
-    report(
-      'GET reflects the cleared tier',
-      clearedGet.status === 200 && deepEqual(clearedGet.body, CLEARED_TIERS),
-      JSON.stringify(clearedGet),
-    );
-
-    const fileCleared = await waitFileTiers(CLEARED_TIERS.tiers);
-    report(
-      'tiers file reflects the cleared tier',
-      fileCleared,
-      fileCleared
-        ? ''
-        : `file=${fs.existsSync(TIERS_PATH) ? fs.readFileSync(TIERS_PATH, 'utf8').slice(0, 300) : '<missing>'}`,
-    );
+    await dialogBtn('Cancel').click();
+    await dialogGone();
 
     const invalidCases = [
       {
+        name: 'PUT with a null high tier is refused with the cannot-be-empty message',
+        body: { tiers: { high: null, mid: MID_TIER, low: LOW_TIER } },
+        error: 'tiers.high must be set — a tier cannot be empty (choose a model)',
+      },
+      {
+        name: 'PUT with a null mid tier is refused with the cannot-be-empty message',
+        body: REFUSED_TIERS,
+        error: 'tiers.mid must be set — a tier cannot be empty (choose a model)',
+      },
+      {
+        name: 'PUT with a null low tier is refused with the cannot-be-empty message',
+        body: { tiers: { high: HIGH_TIER, mid: MID_TIER, low: null } },
+        error: 'tiers.low must be set — a tier cannot be empty (choose a model)',
+      },
+      {
         name: 'PUT with a bare model id (no provider) is rejected with 400',
-        body: { tiers: { high: { model: 'stub-pro', thinking: 'high' }, mid: null, low: null } },
+        body: { tiers: { high: { model: 'stub-pro', thinking: 'high' }, mid: MID_TIER, low: LOW_TIER } },
       },
       {
         name: 'PUT with an unknown model is rejected with 400',
-        body: { tiers: { high: { model: 'stub/does-not-exist', thinking: 'high' }, mid: null, low: null } },
+        body: {
+          tiers: { high: { model: 'stub/does-not-exist', thinking: 'high' }, mid: MID_TIER, low: LOW_TIER },
+        },
       },
       {
         name: 'PUT with a thinking level off the model ladder is rejected with 400',
-        body: { tiers: { high: { model: 'stub/stub-mini', thinking: 'high' }, mid: null, low: null } },
+        body: {
+          tiers: { high: { model: 'stub/stub-mini', thinking: 'high' }, mid: MID_TIER, low: LOW_TIER },
+        },
       },
       {
         name: 'PUT with an extra tier key is rejected with 400',
-        body: { tiers: { high: null, mid: null, low: null, ultra: null } },
+        body: { tiers: { high: HIGH_TIER, mid: MID_TIER, low: LOW_TIER, ultra: null } },
       },
     ];
     const rawBefore = fs.readFileSync(TIERS_PATH, 'utf8');
@@ -576,7 +625,10 @@ function deepEqual(a, b) {
       const res = await pagePut(c.body);
       report(
         c.name,
-        res.status === 400 && typeof res.body?.error === 'string' && res.body.error.length > 0,
+        res.status === 400 &&
+          typeof res.body?.error === 'string' &&
+          res.body.error.length > 0 &&
+          (c.error ? res.body.error === c.error : true),
         JSON.stringify(res),
       );
     }
@@ -587,17 +639,17 @@ function deepEqual(a, b) {
     );
 
     const upperPut = await pagePut({
-      tiers: { high: { model: 'STUB/STUB-PRO', thinking: 'high' }, mid: null, low: null },
+      tiers: { high: { model: 'STUB/STUB-PRO', thinking: 'high' }, mid: MID_TIER, low: LOW_TIER },
     });
     report(
       'PUT with non-canonical model casing is accepted and stored canonical',
-      upperPut.status === 200 && deepEqual(upperPut.body, CLEARED_TIERS),
+      upperPut.status === 200 && deepEqual(upperPut.body, SAVED_TIERS),
       JSON.stringify(upperPut),
     );
 
     await catalogBtn('Config').click();
     await page.waitForSelector('.sf-dialog', { timeout: 10000 });
-    await pickOption('low-model', 'Stub Mini');
+    await pickOption('low-model', 'Stub Flash');
     const putsBeforeHint = tierPuts.length;
     await dialogBtn('Save').click();
     const hintSeen = await waitFor(async () => {
@@ -613,13 +665,14 @@ function deepEqual(a, b) {
       `hint=${hintSeen} open=${dialogCount} puts=${tierPuts.length - putsBeforeHint}`,
     );
 
-    await pickOption('low-model', '(inherit session)');
+    await pickOption('low-model', 'Stub Mini');
+    await pickOption('low-thinking', LOW_TIER.thinking);
     await dialogBtn('Save').click();
-    const restored = await dialogGone();
+    const repaired = await dialogGone();
     report(
-      'restoring inherit persists the cleared low tier and closes the dialog',
-      restored && deepEqual(readFileTiers(), CLEARED_TIERS.tiers),
-      `closed=${restored} file=${JSON.stringify(readFileTiers())}`,
+      'repaired tiers persist through Save and close the dialog',
+      repaired && deepEqual(readFileTiers(), SAVED_TIERS.tiers),
+      `closed=${repaired} file=${JSON.stringify(readFileTiers())}`,
     );
 
     await catalogBtn('Config').click();
@@ -628,7 +681,7 @@ function deepEqual(a, b) {
     const cancelClosed = await dialogGone();
     report(
       'Cancel closes the dialog without persisting changes',
-      cancelClosed && deepEqual(readFileTiers(), CLEARED_TIERS.tiers),
+      cancelClosed && deepEqual(readFileTiers(), SAVED_TIERS.tiers),
       `closed=${cancelClosed}`,
     );
 
@@ -688,6 +741,33 @@ function deepEqual(a, b) {
       pickedMobileLevel && mobileSaved,
       `picked=${pickedMobileLevel} file=${JSON.stringify(readFileTiers())}`,
     );
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForSelector('.model-catalog', { timeout: 10000 });
+    await page.route('**/api/model-tiers', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          tiers: { high: HIGH_TIER, mid: { model: 'stub/ghost-model', thinking: 'low' }, low: LOW_TIER },
+        }),
+      }),
+    );
+    await catalogBtn('Config').click();
+    await page.waitForSelector('.sf-dialog', { timeout: 10000 });
+    const staleTrigger = (await triggerText('mid-model')) === 'stub/ghost-model';
+    const staleNotice = await dialogNotice();
+    report(
+      'a stale tier shows the warning naming the tier and its saved id',
+      staleTrigger &&
+        staleNotice.startsWith('Model Configs incomplete: ') &&
+        staleNotice.includes("tier 'mid' model 'stub/ghost-model' is not available") &&
+        staleNotice.endsWith('— set Model Configs in the Models panel'),
+      `trigger=${staleTrigger} notice=${staleNotice}`,
+    );
+    await dialogBtn('Cancel').click();
+    await dialogGone();
+    await page.unroute('**/api/model-tiers');
 
     report('no console/page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
   } catch (e) {

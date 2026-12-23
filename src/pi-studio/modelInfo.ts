@@ -27,7 +27,8 @@ export interface ModelCatalogView {
   models: ModelInfo[];
   allModels: ModelInfo[];
   default: ModelInfo | null;
-  defaultSource?: 'settings' | 'latest-chat' | 'fallback';
+  defaultOrigin?: 'user' | 'auto' | 'migrated' | 'none';
+  defaultWarning?: string | null;
   defaultThinkingLevel?: string | null;
   current: ModelInfo | null;
   currentThinkingLevel: string | null;
@@ -152,7 +153,7 @@ export async function removeProviderKey(provider: string): Promise<void> {
 }
 
 export async function setDefaultModel(
-  model: string | null,
+  model: string,
   thinkLevel?: string,
 ): Promise<ModelCatalogView & { errors: string[] }> {
   const data = await api<ModelCatalogView & { errors?: string[] }>('/api/models/default', {

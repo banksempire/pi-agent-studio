@@ -259,12 +259,34 @@ export function validateSpec(spec, roles = new Map(), shadowed = [], shadowedRol
   };
 }
 
+export function tiersIncomplete(tiers, availableModels) {
+  const available = Array.isArray(availableModels)
+    ? new Set(availableModels.map((m) => `${String(m?.provider ?? '')}/${String(m?.id ?? '')}`.toLowerCase()))
+    : null;
+  const problems = [];
+  for (const key of TIERS) {
+    const t = tiers?.[key] ?? null;
+    if (!t || typeof t !== 'object' || !t.model) {
+      problems.push(`tier '${key}' is not set`);
+      continue;
+    }
+    if (available && !available.has(String(t.model).toLowerCase())) {
+      problems.push(`tier '${key}' model '${t.model}' is not available`);
+    }
+  }
+  if (problems.length === 0) return { ok: true };
+  return {
+    ok: false,
+    error: `Model Configs incomplete: ${problems.join(', ')} — set Model Configs in the Models panel`,
+  };
+}
+
 export function resolveTier(specTier, nodeTier, tiersGet) {
   const wanted = nodeTier ?? specTier ?? null;
   if (!wanted) return { tier: null };
   if (!TIERS.includes(wanted)) return { error: `tier must be one of ${TIERS.join('|')}` };
   const configured = tiersGet?.()?.[wanted] ?? null;
-  if (!configured) return { error: `tier '${wanted}' is not configured (set it in Model Configs)` };
+  if (!configured) return { error: `tier '${wanted}' is not set — set Model Configs in the Models panel` };
   return { tier: wanted, model: configured.model, thinking: configured.thinking };
 }
 

@@ -106,7 +106,7 @@ const findWorkTranscripts = (root) => {
 };
 const tierFixture = () => ({
   high: { model: 'stub/stub-pro', thinking: 'high' },
-  mid: null,
+  mid: { model: 'stub/stub-mini', thinking: 'off' },
   low: { model: 'stub/stub-flash', thinking: 'low' },
 });
 

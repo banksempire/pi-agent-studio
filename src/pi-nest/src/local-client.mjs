@@ -33,6 +33,15 @@ export function createLocalClient(registry) {
       return { ok: true };
     },
 
+    async checkPromptAdmissible({ agentId } = {}) {
+      try {
+        await registry.assertPromptAdmissible(agentId);
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: String(e?.message ?? e) };
+      }
+    },
+
     async createSession({ cwd }) {
       return registry.reuseOrCreateSession(cwd);
     },
@@ -85,7 +94,7 @@ export function createLocalClient(registry) {
 
     async getModels({ file = '' } = {}) {
       try {
-        const data = await getModelsData(registry, file || undefined);
+        const data = await getModelsData(registry, file || undefined, registry.journal);
         return { ok: true, ...data };
       } catch (e) {
         return {
@@ -110,7 +119,7 @@ export function createLocalClient(registry) {
 
     async refreshCatalog() {
       try {
-        const data = await refreshCatalog(registry.modelRuntime);
+        const data = await refreshCatalog(registry.modelRuntime, registry.journal);
         return { ok: true, ...data };
       } catch (e) {
         return { ok: false, error: String(e?.message ?? e) };
@@ -119,7 +128,7 @@ export function createLocalClient(registry) {
 
     async setDefault({ model = '', thinkLevel = null } = {}) {
       try {
-        const data = await setDefaultModel({ model, thinkLevel }, registry.modelRuntime);
+        const data = await setDefaultModel({ model, thinkLevel }, registry.modelRuntime, registry.journal);
         return { ok: true, ...data };
       } catch (e) {
         return { ok: false, error: String(e?.message ?? e) };

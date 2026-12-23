@@ -382,6 +382,11 @@
               "height": "fixed",
               "components": [
                 {
+                  "type": "banner",
+                  "bind": "default-warning",
+                  "tone": "error"
+                },
+                {
                   "type": "form",
                   "bind": "model-preference-rows",
                   "action": "set-model-pref"

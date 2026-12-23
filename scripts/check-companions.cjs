@@ -237,12 +237,12 @@ async function main() {
   };
   const tierFixture = () => ({
     high: { model: 'stub/stub-pro', thinking: 'high' },
-    mid: null,
+    mid: { model: 'stub/stub-mini', thinking: 'off' },
     low: { model: 'stub/stub-flash', thinking: 'low' },
   });
   const movedTierFixture = () => ({
     high: { model: 'stub/stub-flash', thinking: 'low' },
-    mid: null,
+    mid: { model: 'stub/stub-mini', thinking: 'off' },
     low: { model: 'stub/stub-flash', thinking: 'low' },
   });
   const manager = createSubagentManager({
@@ -354,15 +354,55 @@ async function main() {
     unknownErr ?? 'no throw',
   );
   report('no transcript for the unknown role', !fs.existsSync(compFileFor('scout')));
+  const unsetTierManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === parentId ? parentSession : null),
+    resolveTierConfig: () => ({ ...tierFixture(), mid: null }),
+  });
+  const unsetTierAsk = unsetTierManager.toolsFor(parentId).find((t) => t.name === 'ask');
   const tierErr = await errorOf(
-    askTool.execute('a3', { companion: 'archivist', message: 'probe', role: 'archivist' }),
+    unsetTierAsk.execute('a3', { companion: 'archivist', message: 'probe', role: 'archivist' }),
   );
   report(
-    'an unconfigured role tier fails the ask',
-    tierErr === "ask failed for archivist: tier 'mid' is not configured (set it in Model Configs)",
+    'an unset role tier blocks the ask with the delegation-blocked message',
+    tierErr ===
+      "ask failed: delegation blocked: Model Configs incomplete: tier 'mid' is not set — set Model Configs in the Models panel",
     tierErr ?? 'no throw',
   );
-  report('no transcript for the unconfigured tier', !fs.existsSync(compFileFor('archivist')));
+  report('no transcript for the unset tier', !fs.existsSync(compFileFor('archivist')));
+  const unsetLs = textOf(await unsetTierAsk.execute('a3b', { command: 'ls' }));
+  report(
+    'ask ls is not delegation and stays available while a tier is unset',
+    typeof unsetLs === 'string' && unsetLs.includes('companions ('),
+    unsetLs.slice(0, 80),
+  );
+  console.log('the ask gate covers an existing companion');
+  let mutableTiers = tierFixture();
+  const gateManager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === parentId ? parentSession : null),
+    resolveTierConfig: () => mutableTiers,
+  });
+  const gateAsk = gateManager.toolsFor(parentId).find((t) => t.name === 'ask');
+  const gateFirstErr = await errorOf(
+    gateAsk.execute('g1', { companion: 'pivot', message: 'probe', role: 'writer' }),
+  );
+  report('the first ask with full tiers creates the companion', gateFirstErr === null, gateFirstErr ?? 'ok');
+  mutableTiers = { ...tierFixture(), mid: null };
+  const gateSecondErr = await errorOf(gateAsk.execute('g2', { companion: 'pivot', message: 'probe again' }));
+  report(
+    'an existing companion is refused while a tier is unset',
+    gateSecondErr ===
+      "ask failed: delegation blocked: Model Configs incomplete: tier 'mid' is not set — set Model Configs in the Models panel",
+    gateSecondErr ?? 'no throw',
+  );
+  mutableTiers = tierFixture();
+  const gateThirdErr = await errorOf(
+    gateAsk.execute('g3', { companion: 'pivot', message: 'probe once more' }),
+  );
+  report('the tiers restored, the third ask proceeds', gateThirdErr === null, gateThirdErr ?? 'no throw');
+  const pivotFile = compFileFor('pivot');
+  if (fs.existsSync(pivotFile)) fs.rmSync(pivotFile);
   const greedyFile = compFileFor('greedy');
   const greedyErr = await errorOf(
     askTool.execute('a4', { companion: 'greedy', message: 'probe', role: 'greedy' }),

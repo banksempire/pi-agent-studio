@@ -1,6 +1,6 @@
 # pi-agent-studio — product manual
 
-Task-specific manual. The workspace contract (ground rules, workflow, ports) lives in [`../AGENTS.md`](../AGENTS.md) and always applies. When this manual disagrees with the code, the code wins. Direction changes for this repo go through PAEPs — `paep/` proposal files, convention in [`paep/paep-0000.md`](paep/paep-0000.md), procedure in the repo's `doc-management` skill (`.agents/skills/doc-management/`); debate on the forum.
+Task-specific manual. The workspace contract (ground rules, workflow) lives in [`../AGENTS.md`](../AGENTS.md) and always applies. When this manual disagrees with the code, the code wins. Direction changes for this repo go through PAEPs — `paep/` proposal files, convention in [`paep/paep-0000.md`](paep/paep-0000.md), procedure in the repo's `doc-management` skill (`.agents/skills/doc-management/`); debate on the forum.
 
 ## Setup
 

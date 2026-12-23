@@ -45,6 +45,17 @@ function listRoleFiles(skillDir) {
     .map((name) => path.join(rolesDir, name));
 }
 
+function listReferenceFiles(skillDir) {
+  const referenceDir = path.join(skillDir, 'reference');
+  if (!fs.existsSync(referenceDir)) return [];
+  return fs
+    .readdirSync(referenceDir, { withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.endsWith('.md'))
+    .map((e) => e.name)
+    .sort()
+    .map((name) => path.join(referenceDir, name));
+}
+
 function ancestorProjectSkillDirs(startDir) {
   const dirs = [];
   let cur = path.dirname(path.resolve(startDir));
@@ -66,8 +77,9 @@ function ancestorProjectSkillDirs(startDir) {
   console.log('pi-agent-studio product skills guard');
   console.log(
     'rules: product skills must have valid frontmatter, pass workspace/machine leak checks, ship',
-    'markdown role files that parse and pass the leak guard, reference only their own roles, and never',
-    'be shadowed by duplicate copies under an ancestor .pi/skills or .agents/skills directory',
+    'markdown role files that parse and pass the leak guard, keep reference files leak-free, reference',
+    'only their own roles, and never be shadowed by duplicate copies under an ancestor .pi/skills or',
+    '.agents/skills directory',
   );
 
   for (const name of SKILLS) {
@@ -189,6 +201,16 @@ function ancestorProjectSkillDirs(startDir) {
     const parts = [fs.readFileSync(skillPath, 'utf-8')];
     for (const file of listRoleFiles(path.join(PRODUCT_SKILLS, name))) {
       parts.push(fs.readFileSync(file, 'utf-8'));
+    }
+    for (const file of listReferenceFiles(path.join(PRODUCT_SKILLS, name))) {
+      const text = fs.readFileSync(file, 'utf-8');
+      parts.push(text);
+      const refs = leakRefs(name, text);
+      report(
+        `${name}: reference file ${path.basename(file)} free of machine/workspace leaks`,
+        refs.length === 0,
+        refs.join(', '),
+      );
     }
     const roleHits = crossSkillRoleRefs(parts.join('\n'), ownership, name);
     report(

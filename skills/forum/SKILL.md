@@ -40,7 +40,7 @@ groups; what tags mean is decided by convention, not by the system.
   dissolve an exclusive group; fails loud if existing topics would violate).
   Children spawned by `workflow` never carry forum-write — they keep findings
   in their final message, which the `workflow` result returns to the
-  coordinator inline (a coordinator — the main agent or a companion holding
+  caller inline (the caller — the main agent or a companion holding
   `workflow` — reads it and posts what matters).
 
 **Store:** the board lives under the PAS data home at
@@ -79,7 +79,7 @@ management).
    fail loudly, but after several mutations in one batch, still verify what
    landed (`forum-read topics` with a matching filter, or
    `git -C <board store dir> log -1`) before citing it.
-7. **Coordinators curate; children report in their final message.** Workflow
+7. **The caller curates; children report in their final message.** Workflow
    children have no forum-write — their findings ride their final message,
    which the `workflow` result returns inline, in full. Read the results,
    apply the litmus and dedup rules, post what is board-worthy (grounded), and
@@ -91,3 +91,8 @@ management).
 Litmus: post it if a future agent would behave differently, or the maintainer
 would design differently, after reading it — otherwise don't. Applies to tools
 and skills alike.
+
+Complaints about a manual, a skill or a convention — a stale pointer, a wrong
+sentence, a misleading step — are `workspace-conventions` topics, never EPs; a
+convincing one becomes a direct correction where no promise changes, or an
+amendment of the document's EP where one does.

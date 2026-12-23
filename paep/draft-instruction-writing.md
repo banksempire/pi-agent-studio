@@ -2,7 +2,7 @@
 number: null
 title: instruction-writing; doc-management = EPs
 type: process
-status: draft
+status: wip
 author: banksempire
 requires: paep-0015, wep-0006
 supersedes: null
@@ -59,13 +59,14 @@ The record names no alternatives; each line below is the inverse of a decision a
 - **Keeping the definitions by enumeration and the bare judgment conditionals.** Lost to the rule: a judgment conditional states condition, up to two examples, action, in that order; mechanical rules stay bare; the examples calibrate the condition and never replace it (§1, §4).
 - **Leaving the craft where it is — the documentation walk staying inside `doc-management`.** Lost to the split: a dedicated product skill for AGENTS.md, skills and roles; `doc-management` manages EPs only (§2, §3).
 - **Separating the audit's rewrites from the skill change.** Lost to one change: the rewrites ride the same change, in the owner's format (§4).
-- **A WEP for the cross-repo `doc-management` copies.** Non-goal at the owner's ruling: one PAEP for the skill, the four copies changing as its enactment, `wep` included (§3).
+- **A WEP for the cross-repo `doc-management` copies, or separate EPs in each series (each 0000's Series rule).** Waived at the owner's ruling: one PAEP for the skill, the four copies changing as its enactment, `wep` included (§3).
+- **Moving the craft into WEP-0000.** Non-goal at the owner's ruling: WEP-0000 stays EP management only (§2).
 - **Rewriting the runbooks (`pi-studio-services`, `sf-services`) and the EP files' own text.** Non-goals: they already carry their examples (§4).
 
 ## Backwards Compatibility
 
-- `reference/documentation-maintenance.md` is removed from all four `doc-management` copies; historical citations of it stay as they are (the rule of WEP-0006 §3).
+- `reference/documentation-maintenance.md` is removed from all four `doc-management` copies; historical citations of it stay as they are (WEP-0006's Backwards Compatibility; wep-0000 §7).
 - The guards' "three" becomes four: `check:skills`, `check:isolation` and the `check:roles` count pin read "four product skills" where they read "three", and the manual's "three generic skills" becomes four; main still reads three until this change merges.
 - The four `doc-management` copies change together in one merge and stay byte-identical; the `wep` copy is the template and later copies initialize from it — drift is caught by initialization from the template and the loop's doc sweep.
-- WEP-0006 is amended on this branch with a dated, owner-directed record naming this PAEP (number taken at merge); its status moves `accepted → wip` now and back to `accepted` at the merge that carries this change.
-- The role lines this change re-rides already carry the `loop-rules` wording from the branch stacked below it: this loop is cut after `loop-rules` merges and runs under the new rules as their first test.
+- WEP-0006 is amended on this branch: §3 and the Abstract follow this change, with a dated, owner-directed record under Backwards Compatibility naming this PAEP (number taken at merge); its status moves `accepted → wip` now and back to `accepted` at the merge that carries this change.
+- The role lines this change re-rides already carry the `loop-rules` wording: that unmerged branch is stacked under this one by merge, and the two merge under one order.

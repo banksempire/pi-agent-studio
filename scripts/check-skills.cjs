@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { leakRefs, crossSkillRoleRefs } = require('./lib/skill-guard.cjs');
+const { leakRefs, crossSkillRoleRefs, GENERIC_NON_PRODUCT_PAIR_SKILLS } = require('./lib/skill-guard.cjs');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const PRODUCT_SKILLS = path.join(PRODUCT_ROOT, 'skills');
@@ -237,9 +237,10 @@ function ancestorProjectSkillDirs(startDir) {
   );
   const leakProbe = leakRefs('development-pipeline', 'built with StudioFramework');
   report(
-    'the leak guard flags a StudioFramework reference in the generic development-pipeline skill and not in the product-pair skill',
-    leakProbe.includes('StudioFramework reference in generic skill') &&
-      leakRefs('pi-studio-services', 'built with StudioFramework').length === 0,
+    'the leak guard flags a StudioFramework reference in every generic skill and not in the product-pair skill',
+    [...GENERIC_NON_PRODUCT_PAIR_SKILLS].every((name) =>
+      leakRefs(name, 'built with StudioFramework').includes('StudioFramework reference in generic skill'),
+    ) && leakRefs('pi-studio-services', 'built with StudioFramework').length === 0,
     JSON.stringify(leakProbe),
   );
 

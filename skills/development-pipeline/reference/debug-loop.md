@@ -26,7 +26,7 @@ When the hand-off names an existing branch, the loop is in flight: read the ledg
 
 ## Fix
 
-- Dispatch a fresh `coder` in a task worktree to run red-green-refactor: failing regression test first, minimal clean fix at the root layer, then cleanup under the test's safety net.
+- Dispatch a fresh `coder` in a task worktree, or under the size rule take the fix yourself, to run red-green-refactor: failing regression test first, minimal clean fix at the root layer, then cleanup under the test's safety net.
 - Inspect the actual diff, commit the fix on the task branch, merge it into `dev`, and remove the task worktree and branch.
 
 ## Verify

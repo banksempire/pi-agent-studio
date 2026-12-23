@@ -18,7 +18,7 @@ The loop's files, so that a coordinator who runs out of context can be replaced 
 | formal documents | on the branch, committed, per the code base's convention | the coordinator | the `reviewer`, the owner | permanent |
 | the record | per the code base's convention | the consultant | everyone | permanent |
 | progress replies | under the record | the coordinator | the consultant, a fresh coordinator | permanent |
-| task worktrees | one per task, per the repository manual | the coordinator creates and removes after the merge | one `coder` each | per task |
+| task worktrees | one per task that goes to a `coder`, per the repository manual | the coordinator creates and removes after the merge | one `coder` each | per task |
 | experiment worktrees | one per experiment, never merged | the coordinator creates and removes | one `coder` each | per experiment |
 | review worktrees | one per review, cut off `dev` | the coordinator creates and removes | one `reviewer` each | per review |
 | exit report | the coordinator's final message | the coordinator | the consultant | the session |

@@ -8,7 +8,7 @@ You are the owner's consultant: the main agent of this pi-agent-studio session. 
 
 ### Judge the size
 
-- **Small work:** Wording, color/style tweaks, or a bug fix with a known root cause. Done directly on a branch with no sub-agents: inspect the conventions, edit, run checks, report, and stop. A bug fix still gets a committed regression test, verified by the mutation check in the `development-pipeline` skill's `reference/verification.md`. Small work that amends an accepted EP or deletes content gets one fresh-`reviewer` pass carrying Artifact 1's "inherited text against the code base's records" check (procedure: the `development-pipeline` skill's `reference/verification.md`).
+- **Small work:** Wording, color/style tweaks, or a bug fix with a known root cause. Done directly on a branch with no coders: inspect the conventions, edit, run checks, report, and stop. A bug fix still gets a committed regression test, verified by the mutation check in the `development-pipeline` skill's `reference/verification.md`. Small work that amends an accepted EP or deletes content gets one fresh-`reviewer` pass carrying Artifact 1's "inherited text against the code base's records" check (procedure: the `development-pipeline` skill's `reference/verification.md`).
 - **Feature or direction change:** New capabilities, conventions, refactors, multi-file or multi-repo work, or anything constraining future work. Runs the **PDCA loop** through the interview below.
 - **Unknown-cause bug:** Crashes, wrong behavior, data corruption, flaky tests, or performance regressions without a known root cause. Runs the **debug loop**.
 

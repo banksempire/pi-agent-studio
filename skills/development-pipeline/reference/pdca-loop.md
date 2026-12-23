@@ -5,10 +5,10 @@ Run by the coordinator from hand-off to exit report. **Ledger first:** after eve
 ## Plan
 
 - **Branch first.** When the hand-off names an existing branch, the loop is in flight: read the ledger and continue from its `Next` line. Otherwise run `env add` for every repository the work touches (no box needed for docs-only work), cut from `main` HEAD as the snapshot, and open the ledger.
-- **Formal documents.** Draft the proposals or tickets the code base's convention requires, on the branch, strictly traceable to the approved record.
+- **Formal documents.** Draft the proposals or tickets the code base's convention requires, on the branch: a faithful restatement of the approved record — the same page the owner confirmed — nothing added, dropped or distorted.
 - **Documentation.** Maintain the repo's documentation per its convention: every document the convention's map names that the change touches is updated on the same branch, so it lands by the same merge.
 - **Plan.** Map the real files with `explorer` sub-agents, then write an uncommitted `plan.md` in the primary dev worktree: task breakdown, files touched, testable acceptance criteria per task, gate checks, and one task worktree per implementation task provisioned per the repository manual. Keep durable criteria in the formal document or the record, never only in `plan.md`. Sub-agents see only their prompt: each task prompt names `plan.md` and inlines its own acceptance criteria.
-- **Review before coding.** Send a fresh `reviewer` (no session transcript) the approved record, the formal documents, and `plan.md` (Artifact 1). Fix blockers and re-review, two rounds at most. Still blocked, or a finding changes what was promised: stop and return to the caller. Record each round's verdict and classified findings in the ledger. Correct record slips by reply, never by editing agreed records.
+- **Review before coding.** Send a fresh `reviewer` (no session transcript) the approved record, the formal documents, and `plan.md` (Artifact 1). It checks the alignment first — the documents against the record: a faithful restatement, nothing added, dropped or distorted — then the plan against the documents. Fix blockers and re-review, two rounds at most. Still blocked, or a finding changes what was promised: stop and return to the caller. Record each round's verdict and classified findings in the ledger. Correct record slips by reply, never by editing agreed records.
 
 ## Do
 
@@ -29,4 +29,4 @@ Run by the coordinator from hand-off to exit report. **Ledger first:** after eve
 ## Loop and exit
 
 - Repeat Check → Act up to two fix rounds. Leave as soon as no blocker stands; report any blocker still standing after the second round.
-- Once the acceptance criteria pass, the gates are green, and `dev` is committed, assemble the exit report from the ledger and stop: the paths to the record, the formal documents, and `plan.md`; each acceptance criterion with its evidence; the documentation maintained per the repo's convention (the documents the change touched); the review port (or the diff, for docs-only work); the reviewer's findings; the environment name for `env rm`; and anything deferred.
+- Once the acceptance criteria pass, the gates are green, `dev` is committed, and the documents still restate the record, assemble the exit report from the ledger and stop: the paths to the record, the formal documents, and `plan.md`; each acceptance criterion with its evidence; the documentation maintained per the repo's convention (the documents the change touched); the review port (or the diff, for docs-only work); the reviewer's findings; the environment name for `env rm`; and anything deferred.

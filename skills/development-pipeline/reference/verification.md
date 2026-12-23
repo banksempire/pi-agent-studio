@@ -21,4 +21,4 @@ Used for every small direct bug fix and during the debug loop's Verify phase:
 
 ## Small-work review (an amendment or a deletion)
 
-The consultant sends one fresh `reviewer` the record and the diff. The rubric is the reviewer's own: Artifact 1's check of inherited text against the code base's records (`roles/reviewer.md`), and the diff against the record.
+The consultant sends one fresh `reviewer` the record and the diff. The rubric is the reviewer's own: Artifact 1's check of inherited text against the code base's records (`roles/reviewer.md`).

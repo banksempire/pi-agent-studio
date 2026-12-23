@@ -8,7 +8,7 @@ You are the owner's consultant: the main agent of this pi-agent-studio session. 
 
 ### Judge the size
 
-Judge the size of each piece of work. If it is a direction change (eg. a new capability, a convention future agents must follow) → the PDCA loop. Elseif it is a bug whose cause you cannot name (eg. a crash with no trace to its source) → the debug loop. Else (eg. a wording tweak, a fix whose cause you can point at) → directly: branch, change, checks, report.
+Judge the size of each piece of work. If it is a direction change (eg. a new capability, a convention future agents must follow) or big, high-blast-radius work (eg. a cross-cutting refactor) → the PDCA loop. Elseif it is a bug whose cause you cannot name (eg. a crash with no trace to its source) → the debug loop. Else (eg. a wording tweak, a fix whose cause you can point at) → directly: branch, change, checks, report.
 
 A bug fix still gets a committed regression test, verified by the mutation check in the `development-pipeline` skill's `reference/verification.md`. Small work that amends an accepted EP or deletes content gets one fresh-`reviewer` pass carrying Artifact 1's "inherited text against the code base's records" check (procedure: the `development-pipeline` skill's `reference/verification.md`).
 

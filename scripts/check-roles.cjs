@@ -141,9 +141,9 @@ const tierFixture = () => ({
 
   const skills = discoverSkills({ cwd: PROJ });
   const byName = new Map(skills.map((s) => [s.name, s]));
-  const productNames = ['development-pipeline', 'forum', 'pi-studio-services'];
+  const productNames = ['development-pipeline', 'forum', 'instruction-writing', 'pi-studio-services'];
   report(
-    'discoverSkills finds the three product skills with filePath under the package skills directory',
+    'discoverSkills finds the four product skills with filePath under the package skills directory',
     productNames.every((n) => byName.get(n)?.filePath === path.join(PRODUCT_ROOT, 'skills', n, 'SKILL.md')),
     JSON.stringify([...byName.keys()].sort()),
   );

@@ -7,7 +7,7 @@ const { leakRefs, crossSkillRoleRefs } = require('./lib/skill-guard.cjs');
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const PRODUCT_SKILLS = path.join(PRODUCT_ROOT, 'skills');
 
-const SKILLS = ['development-pipeline', 'pi-studio-services', 'forum'];
+const SKILLS = ['development-pipeline', 'instruction-writing', 'pi-studio-services', 'forum'];
 const ROLE_SKILLS = SKILLS.filter((name) => fs.existsSync(path.join(PRODUCT_SKILLS, name, 'roles')));
 
 function makeReporter() {

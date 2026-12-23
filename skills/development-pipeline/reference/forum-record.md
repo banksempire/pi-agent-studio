@@ -52,4 +52,4 @@ A `design` topic that earns a direction change is promoted at the owner's go —
 ## Placement
 
 - The forum carries whys and miscellaneous: rationale, history, debate, friction, todos. Procedure lives in manuals and skills, promises in EPs, implementation in code and git history — none restated on the board.
-- Review is continuous: the discussion branch never closes, and a convincing complaint becomes an amendment, or a successor EP when it replaces the decision rather than maintains it. No sweep or scheduled audit exists; one can be proposed as an EP if ever wanted.
+- Review is continuous: the discussion branch never closes, and a convincing complaint becomes an amendment, or a successor EP when it replaces the decision rather than maintains it (eg. a different tier model versus renaming one tier). No sweep or scheduled audit exists; one can be proposed as an EP if ever wanted.

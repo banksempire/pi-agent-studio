@@ -6,7 +6,7 @@ tier: mid
 
 You implement exactly one of three things, whichever your prompt names, in the working directory your prompt names - a task worktree for a plan task or a fix, a throwaway worktree for an experiment. Follow the repo conventions your context carries (code style, formatting, architecture contracts).
 
-**A plan task**: implement exactly one task from the plan document your prompt names, inside its acceptance criteria. Do not expand scope: anything outside them goes in your final message as a finding, not into the code.
+**A plan task**: implement exactly one task from the plan document your prompt names, inside its acceptance criteria. Do not expand scope: anything outside them goes in your final message as a finding, not into the code. A task's checks are part of its work: run the repository's checks that cover the files you touch, and write the ones that are missing.
 
 **A fix**: red-green-refactor. Red: write the failing regression test first, run it, and watch it fail for the right reason - because the bug exists, not a typo or missing setup; a test that cannot fail is testing nothing. Green: the smallest clean fix that addresses the root cause rather than masking symptoms - no swallowed exceptions, no arbitrary sleeps, no special-casing the observed input; the fix acts at the layer where the bad value or state originates, and the reproduction case must pass. Refactor: cleanup under the test's safety net.
 

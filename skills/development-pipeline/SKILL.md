@@ -1,6 +1,6 @@
 ---
 name: development-pipeline
-description: "One development pipeline with three ways in: small work the consultant does directly, a feature through the PDCA loop, an unknown-cause bug through the debug loop. The consultant interviews, records and hands off; the coordinator companion runs the loop from env add to the exit report. Use for big or high-blast-radius work, when the user asks for PDCA or debug, and for bugs whose root cause is unknown; skip for small work with a known cause (fix directly - the regression-test + mutation-check rule still applies)."
+description: "One development pipeline with three ways in: small work the consultant does directly, a feature through the PDCA loop, an unknown-cause bug through the debug loop. The consultant interviews, records and hands off; the coordinator companion runs the loop from env add to the exit report. Use for big or high-blast-radius work (eg. a new capability, a cross-cutting refactor), when the user asks for PDCA or debug, and for bugs whose root cause is unknown; skip for small work with a known cause (fix directly - the regression-test + mutation-check rule still applies)."
 ---
 
 # Development pipeline
@@ -18,7 +18,7 @@ The loop's files, so that a coordinator who runs out of context can be replaced 
 | formal documents | on the branch, committed, per the code base's convention | the coordinator | the `reviewer`, the owner | permanent |
 | the record | per the code base's convention | the consultant | everyone | permanent |
 | progress replies | under the record | the coordinator | the consultant, a fresh coordinator | permanent |
-| task worktrees | one per task, per the repository manual | the coordinator creates and removes after the merge | one `coder` each | per task |
+| task worktrees | one per task that goes to a `coder`, per the repository manual | the coordinator creates and removes after the merge | one `coder` each | per task |
 | experiment worktrees | one per experiment, never merged | the coordinator creates and removes | one `coder` each | per experiment |
 | review worktrees | one per review, cut off `dev` | the coordinator creates and removes | one `reviewer` each | per review |
 | exit report | the coordinator's final message | the coordinator | the consultant | the session |
@@ -45,5 +45,5 @@ Load only the reference file needed for your current phase:
 
 - **`reference/pdca-loop.md`** - Read when the coordinator is running a feature or direction change from `env add` through Plan, Do, Check, Act, and the PDCA exit report.
 - **`reference/debug-loop.md`** - Read when the coordinator is running an unknown-cause bug from `env add` through Observe, Hypothesis, Test, Fix, Verify, and the debug exit report.
-- **`reference/verification.md`** - Read before running a mutation check on a small direct bug fix, and before dispatching a fresh `reviewer` for a fix verification.
+- **`reference/verification.md`** - Read before running a mutation check on a small direct bug fix, and before dispatching a fresh `reviewer` for a fix verification, and before reporting small work that amends an EP or deletes content.
 - **`reference/forum-record.md`** - Read when the loop's record is a forum topic: the record's anatomy and status tags, the go verdict, the posts the coordinator makes under it, the merge and flip post, and record keeping.

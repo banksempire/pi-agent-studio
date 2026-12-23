@@ -7,12 +7,12 @@ Run by the coordinator from hand-off to exit report. **Ledger first:** after eve
 - **Branch first.** When the hand-off names an existing branch, the loop is in flight: read the ledger and continue from its `Next` line. Otherwise run `env add` for every repository the work touches (no box needed for docs-only work), cut from `main` HEAD as the snapshot, and open the ledger.
 - **Formal documents.** Draft the proposals or tickets the code base's convention requires, on the branch: a faithful restatement of the approved record — the same page the owner confirmed — nothing added, dropped or distorted.
 - **Documentation.** Maintain the repo's documentation per its convention: every document the convention's map names that the change touches is updated on the same branch, so it lands by the same merge.
-- **Plan.** Map the real files with `explorer` sub-agents, then write an uncommitted `plan.md` in the primary dev worktree: task breakdown, files touched, testable acceptance criteria per task, gate checks, and one task worktree per implementation task provisioned per the repository manual. Keep durable criteria in the formal document or the record, never only in `plan.md`. Sub-agents see only their prompt: each task prompt names `plan.md` and inlines its own acceptance criteria.
+- **Plan.** Optional: an `explorer` maps the ground and reports a summary. The trade is its running time against the coordinator's own context — reading the ground yourself costs context, waiting for an explorer costs time; the coordinator decides, and when in doubt (eg. a repository you have never read; a change that deletes a contract) calls the explorer. Then write an uncommitted `plan.md` in the primary dev worktree: task breakdown, files touched, testable acceptance criteria per task, gate checks, and a task worktree for each task that goes to a `coder`, provisioned per the repository manual. Keep durable criteria in the formal document or the record, never only in `plan.md`. Sub-agents see only their prompt: each task prompt names `plan.md` and inlines its own acceptance criteria.
 - **Review before coding.** Send a fresh `reviewer` (no session transcript) the approved record, the formal documents, and `plan.md` (Artifact 1). It checks the alignment first — the documents against the record: a faithful restatement, nothing added, dropped or distorted — then the plan against the documents. Fix blockers and re-review, two rounds at most. Still blocked, or a finding changes what was promised: stop and return to the caller. Record each round's verdict and classified findings in the ledger. Correct record slips by reply, never by editing agreed records.
 
 ## Do
 
-- Dispatch one `coder` per task worktree through `workflow`: independent tasks in parallel, dependent tasks chained. Route any newly discovered unknown-cause bug to the debug loop instead of patching around it.
+- Each task goes to a `coder` in its own task worktree through `workflow` — independent tasks in parallel, dependent tasks chained — unless the coordinator takes it itself under its size rule. Whoever does a task writes and runs its checks. Route any newly discovered unknown-cause bug to the debug loop instead of patching around it.
 - Integrate task branches into `dev` one at a time and verify after each merge. Record each task's state in the ledger before the next dispatch.
 
 ## Check
@@ -23,7 +23,7 @@ Run by the coordinator from hand-off to exit report. **Ledger first:** after eve
 
 ## Act
 
-- Dispatch a fresh `coder` in a fresh task worktree off `dev` to fix the blockers and the minors worth fixing. Put nits in the report, not the code. Fix at the root layer and remove shortcuts rather than hiding them.
+- Fix the blockers and the minors worth fixing (eg. a duplicated sentence, a stale pointer — not a matter of taste): a fresh `coder` in a fresh task worktree off `dev`, or the coordinator itself under its size rule. Put nits in the report, not the code. Fix at the root layer and remove shortcuts rather than hiding them.
 - Stop immediately and return to the caller if a fix would change what was agreed, contradicts a committed test (never change the test; name it, what it asserts, and why the fix breaks it), or shows the plan itself was wrong.
 
 ## Loop and exit

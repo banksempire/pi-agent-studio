@@ -66,12 +66,42 @@ async function main() {
   fs.mkdirSync(path.join(fixtureRoot, 'e', '.pas'), { recursive: true });
   fs.writeFileSync(path.join(fixtureRoot, 'e', '.pas', 'env-tool.json'), '{"sandbox": {');
   fixtureRepo('.archive');
+  fixtureRepo('references/enhancement-proposals');
+  fixtureSettings('references/enhancement-proposals', JSON.stringify({ ports: { wep: [20000, 20009] } }));
+  fs.mkdirSync(path.join(fixtureRoot, 'references', 'notes'), { recursive: true });
+  fixtureRepo('references/.archive');
   m.setEnvWorkspaceRoot(fixtureRoot);
+  const discovered = m.discoverRepositories(fixtureRoot);
   report(
-    'discovery finds the direct, non-hidden subdirectories holding .git (dir or file), sorted by name',
-    JSON.stringify(m.discoverRepositories(fixtureRoot)) ===
-      JSON.stringify(['StudioFramework', 'a', 'b', 'd', 'e', 'pi-agent-studio', 'quant-studio']),
-    JSON.stringify(m.discoverRepositories(fixtureRoot)),
+    'discovery finds the direct, non-hidden subdirectories holding .git (dir or file) plus the nested ones under references/, sorted by name',
+    JSON.stringify(discovered) ===
+      JSON.stringify([
+        'StudioFramework',
+        'a',
+        'b',
+        'd',
+        'e',
+        'enhancement-proposals',
+        'pi-agent-studio',
+        'quant-studio',
+      ]),
+    JSON.stringify(discovered),
+  );
+  report(
+    'a git-less directory and a hidden one under references/ are not repositories',
+    !discovered.includes('notes') && !discovered.includes('.archive'),
+    JSON.stringify(discovered),
+  );
+  let nestedUnknownError = '';
+  try {
+    m.planEnvAdd({ name: 'unit-x', repo: 'zzz' });
+  } catch (e) {
+    nestedUnknownError = String(e);
+  }
+  report(
+    'the unknown-repo error lists the nested repository among the discovered ones',
+    nestedUnknownError.includes("unknown repo 'zzz'") && nestedUnknownError.includes('enhancement-proposals'),
+    nestedUnknownError.split('\n')[0],
   );
   let unknownError = '';
   try {
@@ -86,6 +116,41 @@ async function main() {
   );
 
   console.log('env-manager: plan shapes');
+  const wepPlan = m.planEnvAdd({ name: 'unit-x', repo: ['pair', 'wep'] });
+  report(
+    "repo ['pair', 'wep'] plans the pair workspaces and the nested WEP repository under references/",
+    JSON.stringify(wepPlan.repos.map((w) => w.repo)) ===
+      JSON.stringify(['pi-agent-studio', 'StudioFramework', 'enhancement-proposals']) &&
+      wepPlan.repos.find((w) => w.repo === 'enhancement-proposals')?.sourceRepo ===
+        path.join(fixtureRoot, 'references', 'enhancement-proposals') &&
+      wepPlan.repos.find((w) => w.repo === 'enhancement-proposals')?.worktree ===
+        path.join(m.envsRoot(), 'unit-x', 'enhancement-proposals'),
+    JSON.stringify(wepPlan.repos),
+  );
+  report(
+    'the nested repository .pas/env-tool.json port range reaches the plan',
+    JSON.stringify(wepPlan.container.ports.find((p) => p.app === 'wep')) ===
+      JSON.stringify({ app: 'wep', range: [20000, 20009] }),
+    JSON.stringify(wepPlan.container.ports),
+  );
+  fs.renameSync(path.join(fixtureRoot, 'references', 'enhancement-proposals'), path.join(fixtureRoot, 'wep'));
+  let preMovePlan = null;
+  try {
+    preMovePlan = m.planEnvAdd({ name: 'unit-x', repo: 'wep' });
+  } finally {
+    fs.renameSync(
+      path.join(fixtureRoot, 'wep'),
+      path.join(fixtureRoot, 'references', 'enhancement-proposals'),
+    );
+  }
+  report(
+    'before the host move a top-level wep directory is a discovered name and wins over the alias',
+    Boolean(preMovePlan) &&
+      preMovePlan.repos.length === 1 &&
+      preMovePlan.repos[0].sourceRepo === path.join(fixtureRoot, 'wep') &&
+      preMovePlan.repos[0].worktree === path.join(m.envsRoot(), 'unit-x', 'wep'),
+    JSON.stringify(preMovePlan?.repos),
+  );
   const plan = m.planEnvAdd({ name: 'unit-x', repo: 'pair', memory: '4g', image: 'img:tag' });
   report(
     'pair plan: two worktrees under .branch/unit-x with matching branches',
@@ -313,6 +378,20 @@ async function main() {
     threw = true;
   }
   report('env ls survives a malformed .pas/env-tool.json in the workspace', !threw && Array.isArray(listed));
+  fs.mkdirSync(path.join(m.envsRoot(), 'unit-x', 'enhancement-proposals'), { recursive: true });
+  const nestedListed = m.envList().find((e) => e.name === 'unit-x');
+  report(
+    'env ls lists the nested repository with its worktree path once the worktree exists',
+    JSON.stringify(nestedListed?.repos) ===
+      JSON.stringify([
+        {
+          repo: 'enhancement-proposals',
+          worktree: path.join(m.envsRoot(), 'unit-x', 'enhancement-proposals'),
+          exists: true,
+        },
+      ]),
+    JSON.stringify(nestedListed?.repos),
+  );
   const { workspaceRootDir } = await import(
     pathToFileURL(path.join(PRODUCT_DIR, 'bin', 'lib', 'deployment.mjs'))
   );
@@ -1063,7 +1142,13 @@ async function main() {
     path.join(alienRoot, 'src', 'node_modules'),
     'junction',
   );
-  for (const mod of ['env-manager.mjs', 'sdk-bridge.mjs', 'layout.mjs', 'provider-env-keys.mjs']) {
+  for (const mod of [
+    'repositories.mjs',
+    'env-manager.mjs',
+    'sdk-bridge.mjs',
+    'layout.mjs',
+    'provider-env-keys.mjs',
+  ]) {
     fs.copyFileSync(path.join(NEST, mod), path.join(alienSrc, mod));
   }
   const am = await import(pathToFileURL(path.join(alienSrc, 'env-manager.mjs')));

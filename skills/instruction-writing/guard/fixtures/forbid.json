@@ -1,0 +1,6 @@
+{
+  "terms": ["zork"],
+  "exceptions": {
+    "excepted": ["zork"]
+  }
+}

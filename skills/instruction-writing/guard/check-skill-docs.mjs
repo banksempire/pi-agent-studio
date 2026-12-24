@@ -64,6 +64,8 @@ function parseFrontmatter(text) {
       if (!quoted) problems.push('unterminated quote in the description');
     } else if (description.includes(': ') && !quoted) {
       problems.push('a description containing ": " must be quoted');
+    } else if (/^[#>&*!%@`|]/.test(description)) {
+      problems.push('a description must be a plain or quoted scalar, not a YAML indicator');
     }
   }
   return {
@@ -324,6 +326,8 @@ function selfTestRun() {
   cases.push(['good-skill — zero failures', good.length === 0, describeFails(good, 'zero failures')]);
   const bad = [
     ['bad-frontmatter', LABEL_FRONTMATTER],
+    ['unquoted-description', LABEL_FRONTMATTER],
+    ['comment-description', LABEL_FRONTMATTER],
     ['misnamed-skill', LABEL_NAME],
     ['no-description', LABEL_DESCRIPTION],
     ['misnamed-role', LABEL_ROLES],
@@ -337,7 +341,7 @@ function selfTestRun() {
   }
   cases.push([
     'the self-test sees every fixture directory',
-    groups.size === 7,
+    groups.size === 9,
     `saw ${groups.size} fixture directories`,
   ]);
   let ok = true;

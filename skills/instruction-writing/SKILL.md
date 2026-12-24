@@ -12,3 +12,4 @@ An index of references: the placement rule — which document carries what — i
 - **`reference/the-rule.md`** - Read before writing a sentence that judges: a conditional, a size rule, a "when it matters".
 - **`reference/the-three-kinds.md`** - Read when writing or revising an `AGENTS.md`, a skill, or a role file: what each kind carries and where its anatomy lives.
 - **`reference/their-maintenance.md`** - Read when a fact changes: which of the three takes the change, and which pointers move.
+- **`guard/check-skill-docs.mjs`** - Run after writing a skill-like doc (eg. the skill directory, a role file): frontmatter, names, descriptions, role files, absolute paths, indexed references.

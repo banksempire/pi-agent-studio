@@ -1,6 +1,6 @@
 # PAEP — Series Index
 
-PAEP (pi-agent-studio Enhancement Proposal) is the series for direction changes in the pi-agent-studio repository — the web UI for the pi agent and its backend: one process serving the HTTP/SSE API and owning the pi agents in-process. Each proposal is one PEP-style markdown file, `paep/paep-NNNN.md`, stored in this directory. The convention — what an EP is, its form, lifecycle and landing, and where every fact lives — is [`paep-0000.md`](paep-0000.md).
+PAEP (pi-agent-studio Enhancement Proposal) is the series for direction changes in the pi-agent-studio repository — the web UI for the pi agent and its backend: one process serving the HTTP/SSE API and owning the pi agents in-process. Each proposal is one PEP-style markdown file, `paep-NNNN.md`, stored in this directory, `references/enhancement-proposals/`. The convention — what an EP is, its form, lifecycle and landing, and where every fact lives — is [`paep-0000.md`](paep-0000.md).
 
 ## Index
 

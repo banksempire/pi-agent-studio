@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appDir, layoutPaths } from '../../src/pi-nest/src/layout.mjs';
+import { discoverRepositories, repositoryDir } from '../../src/pi-nest/src/repositories.mjs';
 import { CliError } from './cli-error.mjs';
 
 export const PRODUCT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -22,13 +23,7 @@ export function workspaceHooksDir() {
 
 export function workspaceRepos() {
   const root = workspaceRootDir();
-  return fs
-    .readdirSync(root, { withFileTypes: true })
-    .filter(
-      (d) => d.isDirectory() && !d.name.startsWith('.') && fs.existsSync(path.join(root, d.name, '.git')),
-    )
-    .map((d) => path.join(root, d.name))
-    .sort();
+  return discoverRepositories(root).map((name) => repositoryDir(root, name));
 }
 
 export function readSettings() {

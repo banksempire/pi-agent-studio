@@ -2,7 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { discoverRepositories, REPO_ALIASES, repositoryDir } from './repositories.mjs';
 import { sdk, typebox } from './sdk-bridge.mjs';
+
+export { discoverRepositories, repositoryDir };
 
 const NEST_SRC = path.dirname(fileURLToPath(import.meta.url));
 export const PRODUCT_ROOT = path.resolve(NEST_SRC, '..', '..');
@@ -46,13 +49,6 @@ export function noWorkspaceError() {
 
 const DEFAULT_MEMORY = '8g';
 
-const REPO_ALIASES = {
-  pair: ['pi-agent-studio', 'StudioFramework'],
-  pas: ['pi-agent-studio'],
-  sf: ['StudioFramework'],
-  qs: ['quant-studio'],
-};
-
 let dockerCache;
 export function dockerCliAvailable() {
   if (dockerCache !== undefined) return dockerCache;
@@ -67,19 +63,6 @@ function run(cmd, args, opts = {}) {
     throw new Error(`${cmd} ${args.join(' ')} failed: ${(r.stderr || r.stdout || '').trim()}`);
   }
   return (r.stdout || '').trim();
-}
-
-export function discoverRepositories(root) {
-  let entries;
-  try {
-    entries = readdirSync(root, { withFileTypes: true });
-  } catch (e) {
-    throw new Error(`cannot read the workspace root ${root}: ${e?.message ?? e}`);
-  }
-  return entries
-    .filter((d) => d.isDirectory() && !d.name.startsWith('.') && existsSync(path.join(root, d.name, '.git')))
-    .map((d) => d.name)
-    .sort();
 }
 
 function settingsError(file, why) {
@@ -149,7 +132,11 @@ function resolveRepoSelection(repo, discovered) {
         );
       }
     }
-    for (const dir of Object.hasOwn(REPO_ALIASES, entry) ? REPO_ALIASES[entry] : [entry]) {
+    for (const dir of discovered.includes(entry)
+      ? [entry]
+      : Object.hasOwn(REPO_ALIASES, entry)
+        ? REPO_ALIASES[entry]
+        : [entry]) {
       if (!discovered.includes(dir)) {
         throw new Error(`unknown repo '${entry}' (discovered repositories: ${discovered.join(', ')})`);
       }
@@ -194,12 +181,12 @@ export function planEnvAdd({ name, repo = 'pair', sandbox, memory, image, publis
   const root = workspaceRoot();
   if (!root) throw new Error(noWorkspaceError());
   const selected = resolveRepoSelection(repo, discoverRepositories(root));
-  const settingsByRepo = new Map(selected.map((dir) => [dir, readRepoSettings(path.join(root, dir))]));
+  const settingsByRepo = new Map(selected.map((dir) => [dir, readRepoSettings(repositoryDir(root, dir))]));
   const workspaces = selected.map((dir) => ({
     repo: dir,
     branch: name,
     worktree: envWorktreePath(name, dir),
-    sourceRepo: path.join(root, dir),
+    sourceRepo: repositoryDir(root, dir),
     copyNodeModules: settingsByRepo.get(dir).nodeModules === true,
   }));
   const ports = plannedPorts(selected, settingsByRepo, publish);
@@ -238,7 +225,7 @@ export function planEnvRm(name) {
   const repos = discoverRepositories(root).map((dir) => ({
     repo: dir,
     worktree: envWorktreePath(name, dir),
-    sourceRepo: path.join(root, dir),
+    sourceRepo: repositoryDir(root, dir),
     branch: name,
   }));
   return { name, repos, container: containerOf(name) };
@@ -341,7 +328,7 @@ export function executeEnvAdd(plan) {
     for (const w of plan.repos) {
       if (gitVerify(w.sourceRepo, 'HEAD')) {
         run('git', ['-C', w.sourceRepo, 'branch', plan.name]);
-        done.push({ kind: 'branch', repo: w.repo });
+        done.push({ kind: 'branch', repo: w.repo, sourceRepo: w.sourceRepo });
         run('git', ['-C', w.sourceRepo, 'worktree', 'add', w.worktree, plan.name]);
       } else {
         run('git', ['-C', w.sourceRepo, 'worktree', 'add', '--orphan', '-b', plan.name, w.worktree]);
@@ -385,14 +372,7 @@ export function executeEnvAdd(plan) {
       try {
         if (step.kind === 'worktree')
           run('git', ['-C', step.sourceRepo, 'worktree', 'remove', '--force', step.path]);
-        else if (step.kind === 'branch')
-          run('git', [
-            '-C',
-            path.join(workspaceRoot() ?? path.dirname(PRODUCT_ROOT), step.repo),
-            'branch',
-            '-D',
-            plan.name,
-          ]);
+        else if (step.kind === 'branch') run('git', ['-C', step.sourceRepo, 'branch', '-D', plan.name]);
       } catch {}
     }
     const root = envsRoot();
@@ -501,7 +481,7 @@ function configuredPortRanges(root, discovered) {
   for (const dir of discovered) {
     let ports;
     try {
-      ports = readRepoSettings(path.join(root, dir))?.ports;
+      ports = readRepoSettings(repositoryDir(root, dir))?.ports;
     } catch (e) {
       settingsWarnings.push(`${dir}: ${e?.message ?? e}`);
       continue;
@@ -571,8 +551,8 @@ export function buildEnvTool() {
     label: 'Dev environments',
     description: [
       'Manage dev environments: one environment = a git branch + its worktrees under .branch/<name>/ + an optional sandbox container sf-dev-<name>.',
-      'Repositories are discovered, not a fixed list: every direct, non-hidden subdirectory of the workspace root containing .git is one (sorted by name).',
-      'repo (add) selects them by directory name — a list (a single name is accepted too); pair is the alias for pi-agent-studio + StudioFramework and is the default; pas, sf and qs stay as aliases; an unknown name fails loud listing the discovered repositories.',
+      'Repositories are discovered, not a fixed list: every direct, non-hidden subdirectory of the workspace root containing .git, and of references/, is one (sorted by name).',
+      'repo (add) selects them by directory name — a list (a single name is accepted too); pair is the alias for pi-agent-studio + StudioFramework and is the default; pas, sf and qs stay as aliases; wep names the WEP repository under references/; a discovered directory name wins over an alias; an unknown name fails loud listing the discovered repositories.',
       'Each repository may carry .pas/env-tool.json (all fields optional): {"sandbox": {"image": "<tag>", "memory": "<docker syntax>"}, "nodeModules": true, "ports": {"<app>": [lo, hi]}} — a missing file means no settings, malformed JSON fails loud naming the file.',
       'add creates the branch and the worktrees (a repository without commits gets an orphan worktree via git worktree add --orphan -b), copies node_modules into the worktrees whose settings declare nodeModules:true, then docker runs the sandbox with the workspace mount and STUDIO_BOX=devbox.',
       'The container image comes from the first repository setting that declares one and the memory from the first that declares one, else the tool default (8g) — the image and memory arguments override; no repository declares an image → no container; the sandbox argument overrides that default (false → no container, no mount resolution, no docker call; the result carries container: null and ports: []).',
@@ -593,7 +573,7 @@ export function buildEnvTool() {
       repo: typebox.Type.Optional(
         typebox.Type.Array(typebox.Type.String(), {
           description:
-            'repository directory names under the workspace root; a single name is accepted too (pair, pas, sf, qs are aliases)',
+            'repository directory names under the workspace root; a single name is accepted too (pair, pas, sf, qs, wep are aliases)',
         }),
       ),
       sandbox: typebox.Type.Optional(

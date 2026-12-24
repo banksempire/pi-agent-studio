@@ -8,8 +8,8 @@ Ask the litmus: does the change outlive its implementation and constrain the fut
 
 ## Draft
 
-1. Read the series index (`<series>/index.md`) for an existing EP on the subject. A change to what it promises is an amendment (below); a different decision is a new EP with `supersedes:`. Duplicate nothing.
-2. On a dev branch — never on main — write `<series>/draft-<slug>.md` with `number: null` and the frontmatter as a form: every field present (`number`, `title` ≤ 44 characters, `type`, `status: draft`, `author`, `requires`, `supersedes`, `superseded-by`, `created`).
+1. Read the series index (`references/enhancement-proposals/index.md`) for an existing EP on the subject. A change to what it promises is an amendment (below); a different decision is a new EP with `supersedes:`. Duplicate nothing.
+2. On a dev branch — never on main — write `references/enhancement-proposals/draft-<slug>.md` with `number: null` and the frontmatter as a form: every field present (`number`, `title` ≤ 44 characters, `type`, `status: draft`, `author`, `requires`, `supersedes`, `superseded-by`, `created`).
 3. Fill the six mandatory sections — Abstract, Motivation, Specification, Scope, Rejected Ideas, Backwards Compatibility — each present even as one honest line. The body is the structured, formal version of what was agreed with the owner: nothing in it untraceable to that agreement; what and why, never how.
 4. No absolute paths: repository-root-relative paths or EP numbers.
 5. Editor gate: the EP is complete before the independent review and before the merge. Refuse to pass either gate while any required part is missing.

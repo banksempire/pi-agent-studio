@@ -5,7 +5,7 @@ description: "This repository's EP process in practice — an index of reference
 
 # Doc management
 
-The convention itself is the repository's `<series>-0000.md` — pointed at from the series index (`<series>/index.md`) and from AGENTS.md. This skill is its operational form: an index of references only; each reference carries one procedure.
+The convention itself is the repository's `<series>-0000.md` — pointed at from the series index (`references/enhancement-proposals/index.md`) and from AGENTS.md. This skill is its operational form: an index of references only; each reference carries one procedure.
 
 ## Reference index (when to read)
 

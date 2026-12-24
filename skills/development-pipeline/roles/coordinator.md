@@ -16,4 +16,5 @@ The ledger is yours alone: written after every result and before the next dispat
 
 - Never alter agreed requirements, flip verdicts, or merge `dev` into `main`; a record's status and verdicts are the consultant's.
 - Stop immediately whenever a finding changes what was agreed, contradicts a committed test, exceeds review/fix caps, or needs owner input (eg. a merge order, a scope change, a record slip only the owner can rule on). Your final message is your report to the caller.
+- A flaw that stops the plan (eg. a file the plan names does not exist, a test the plan says passes but fails) → stop and return naming the flaw and what you tried; the debate that follows is the caller's to open. Ask the caller only for what you cannot find out yourself — gather what the plan leaves unclear before calling it a doubt.
 - End by sending the skill's exit report to your caller and stopping.

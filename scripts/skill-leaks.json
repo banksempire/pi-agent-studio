@@ -1,0 +1,17 @@
+{
+  "terms": [
+    "/workspace/",
+    "/home/",
+    "\\bmbp\\b",
+    "PI_STUDIO_FORUM_DIR|PI_STUDIO_SESSIONS|PI_STUDIO_STATE_DIR|PI_STUDIO_CONFIG_DIR",
+    "1700\\d|1701\\d|7494|8494|8495",
+    "quant-studio|qs-server|\\bQS_",
+    "states/forum",
+    "(?<!git )worktree (?:add-task|rm-task|add\\b|rm\\b)",
+    "biome check",
+    "StudioFramework"
+  ],
+  "exceptions": {
+    "pi-studio-services": ["StudioFramework"]
+  }
+}

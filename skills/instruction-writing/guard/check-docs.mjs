@@ -1,10 +1,12 @@
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const SCRIPT_REPO = path.join(__dirname, '..');
-const FIXTURES = path.join(__dirname, 'lib', 'check-docs-fixtures');
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const SKILL_DIR = path.join(SCRIPT_DIR, '..');
+const FIXTURES = path.join(SCRIPT_DIR, 'fixtures', 'docs');
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist']);
 const SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const INLINE_LINK = /!?\[(?:[^\]\\]|\\.)*\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
@@ -20,9 +22,9 @@ function gitLine(args) {
 
 function workspaceRoot(explicit) {
   if (explicit) return path.resolve(explicit);
-  const common = gitLine(['-C', SCRIPT_REPO, 'rev-parse', '--git-common-dir']);
+  const common = gitLine(['-C', SKILL_DIR, 'rev-parse', '--git-common-dir']);
   if (!common) return null;
-  return path.dirname(path.dirname(path.resolve(SCRIPT_REPO, common)));
+  return path.dirname(path.dirname(path.resolve(SKILL_DIR, common)));
 }
 
 function rebaseFor(cwd) {
@@ -48,7 +50,7 @@ function collectMarkdown(inputs) {
     }
     if (stat.isDirectory()) {
       if (SKIP_DIRS.has(path.basename(p))) return;
-      if (!isRoot && ['check-docs-fixtures', 'fixtures'].includes(path.basename(p))) return;
+      if (!isRoot && path.basename(p) === 'fixtures') return;
       for (const entry of fs.readdirSync(p).sort()) walk(path.join(p, entry), false);
       return;
     }
@@ -216,19 +218,16 @@ function selfTest() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'check-docs-'));
   let copied;
   try {
-    const dir = path.join(tmp, 'lib', 'check-docs-fixtures');
+    const dir = path.join(tmp, 'fixtures');
     fs.mkdirSync(dir, { recursive: true });
     fs.copyFileSync(path.join(FIXTURES, 'broken.md'), path.join(dir, 'broken.md'));
-    const guardFixtures = path.join(tmp, 'guard', 'fixtures');
-    fs.mkdirSync(guardFixtures, { recursive: true });
-    fs.copyFileSync(path.join(FIXTURES, 'broken.md'), path.join(guardFixtures, 'broken.md'));
     fs.writeFileSync(path.join(tmp, 'doc.md'), '# Doc\n\n[self](#doc)\n');
     copied = scan([tmp], null);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   cases.push([
-    'a scan of a tree holding fixture directories (lib/check-docs-fixtures, guard/fixtures) skips them — one file, no failures',
+    'a scan of a tree holding a fixture directory (fixtures) skips it — one file, no failures',
     copied.length === 1 && path.basename(copied[0].file) === 'doc.md' && copied[0].failures.length === 0,
   ]);
   let ok = true;
@@ -241,7 +240,7 @@ function selfTest() {
 
 function usage() {
   console.log(
-    'usage: node scripts/check-docs.cjs [--self-test] [--workspace-files] [--root <dir>] <files or directories>',
+    'usage: node check-docs.mjs [--self-test] [--workspace-files] [--root <dir>] <files or directories>',
   );
 }
 
@@ -285,8 +284,6 @@ function main(argv) {
   return failed ? 1 : 0;
 }
 
-module.exports = { checkFile, headings, stripCode, workspaceRoot, escapes };
-
-if (require.main === module) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.exit(main(process.argv.slice(2)));
 }

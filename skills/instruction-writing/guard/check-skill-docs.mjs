@@ -9,13 +9,17 @@ const LABEL_DESCRIPTION = 'description present';
 const LABEL_ROLES = 'role files parse and name-match';
 const LABEL_ABSOLUTE = 'references carry no absolute paths';
 const LABEL_INDEXED = 'every reference/*.md is indexed by SKILL.md';
+const LABEL_ROLES_JSON = 'a skill ships no roles.json';
+const LABEL_CROSS_ROLES = "names no other skill's roles";
+const LABEL_FORBIDDEN = 'carries no forbidden term';
 const LABEL_NOT_FOUND = 'not found';
-const FIXTURE_DIR_NAME = 'check-skill-docs-fixtures';
+const FIXTURE_DIR_NAME = 'fixtures';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.join(SCRIPT_DIR, 'fixtures');
+const FORBID_FILE = path.join(FIXTURES, 'forbid.json');
 const HEADER =
-  'check:skill-docs — skill documents: frontmatter, names, descriptions, role files, absolute paths, indexed references';
-const USAGE = 'usage: node check-skill-docs.mjs [--self-test] <path>…';
+  'check:skill-docs — skill documents: frontmatter, names, descriptions, role files, absolute paths, indexed references, roles.json, cross-skill roles, forbidden terms';
+const USAGE = 'usage: node check-skill-docs.mjs [--self-test] [--forbid-file <json>] <path>…';
 const URL_REGION = /[a-zA-Z][a-zA-Z0-9+.-]*:[/][/][^\s)]*/g;
 const ROOTED_TOKEN = /\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*/g;
 const TOKEN_BOUNDARY = /^[\s([{<"']/;
@@ -123,6 +127,71 @@ function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function loadForbidData(file) {
+  let raw;
+  try {
+    raw = readText(file);
+  } catch (err) {
+    throw new Error(`the forbid file is unreadable: ${errorMessage(err)}`);
+  }
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`the forbid file is malformed JSON: ${errorMessage(err)}`);
+  }
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('the forbid file is malformed: the top level must be an object');
+  }
+  if (!Array.isArray(data.terms) || data.terms.some((term) => typeof term !== 'string')) {
+    throw new Error('the forbid file is malformed: "terms" must be an array of strings');
+  }
+  const exceptions = data.exceptions === undefined ? {} : data.exceptions;
+  if (exceptions === null || typeof exceptions !== 'object' || Array.isArray(exceptions)) {
+    throw new Error('the forbid file is malformed: "exceptions" must be an object');
+  }
+  for (const [name, terms] of Object.entries(exceptions)) {
+    if (!Array.isArray(terms) || terms.some((term) => typeof term !== 'string')) {
+      throw new Error(
+        `the forbid file is malformed: the exceptions for "${name}" must be an array of strings`,
+      );
+    }
+  }
+  for (const term of data.terms) {
+    try {
+      new RegExp(term);
+    } catch (err) {
+      throw new Error(
+        `the forbid file is malformed: the term "${term}" is not a valid regular expression: ${errorMessage(err)}`,
+      );
+    }
+  }
+  return { terms: data.terms, exceptions };
+}
+
+function forbiddenTerms(text, name, data) {
+  const exceptions = data !== null && typeof data === 'object' ? data.exceptions : undefined;
+  const listed = exceptions !== null && typeof exceptions === 'object' ? exceptions[name] : undefined;
+  const excepted = new Set(Array.isArray(listed) ? listed : []);
+  const terms = data !== null && typeof data === 'object' && Array.isArray(data.terms) ? data.terms : [];
+  const hits = [];
+  for (const term of terms) {
+    if (excepted.has(term)) continue;
+    if (new RegExp(term).test(text)) hits.push(term);
+  }
+  return hits;
+}
+
+function pushForbiddenCheck(out, file, text, name, data) {
+  for (const term of forbiddenTerms(text, name, data ?? null)) {
+    pushAssertion(out, LABEL_FORBIDDEN, file, false, `term "${term}"`);
+  }
+}
+
 function pushAssertion(out, label, file, ok, detail) {
   out.push({ label, file, ok, detail: ok ? '' : detail });
 }
@@ -164,7 +233,7 @@ function pushAbsoluteCheck(out, file, text) {
   pushAssertion(out, LABEL_ABSOLUTE, file, findings.length === 0, findDetail(findings));
 }
 
-function checkDoc(file, out) {
+function checkDoc(file, out, forbidData) {
   let text;
   try {
     text = readText(file);
@@ -174,16 +243,19 @@ function checkDoc(file, out) {
   }
   pushFrontmatterChecks(out, file, parseFrontmatter(text), stemOf(file), 'file stem');
   pushAbsoluteCheck(out, file, text);
+  pushForbiddenCheck(out, file, text, stemOf(file), forbidData);
 }
 
-function checkRole(role, out) {
-  let rfm;
+function checkRole(role, out, skillName, forbidData) {
+  let text;
   try {
-    rfm = parseFrontmatter(readText(role));
+    text = readText(role);
   } catch (err) {
     pushAssertion(out, LABEL_ROLES, role, false, errorMessage(err));
     return;
   }
+  pushForbiddenCheck(out, role, text, skillName, forbidData);
+  const rfm = parseFrontmatter(text);
   if (!rfm.ok) {
     pushAssertion(out, LABEL_ROLES, role, false, rfm.reason);
     return;
@@ -198,7 +270,7 @@ function checkRole(role, out) {
   );
 }
 
-function checkReferences(dir, skillMdText, out) {
+function checkReferences(dir, skillMdText, out, skillName, forbidData) {
   const referenceDir = path.join(dir, 'reference');
   if (!fs.existsSync(referenceDir) || !fs.statSync(referenceDir).isDirectory()) return;
   for (const ref of mdFiles(referenceDir)) {
@@ -210,12 +282,13 @@ function checkReferences(dir, skillMdText, out) {
       continue;
     }
     pushAbsoluteCheck(out, ref, refText);
+    pushForbiddenCheck(out, ref, refText, skillName, forbidData);
     const indexed = skillMdText.includes(path.basename(ref));
     pushAssertion(out, LABEL_INDEXED, ref, indexed, indexed ? '' : 'not named in SKILL.md');
   }
 }
 
-function checkSkill(dir, out) {
+function checkSkill(dir, out, forbidData) {
   const skillMd = path.join(dir, 'SKILL.md');
   let text;
   try {
@@ -224,17 +297,28 @@ function checkSkill(dir, out) {
     pushAssertion(out, LABEL_FRONTMATTER, skillMd, false, errorMessage(err));
     return;
   }
-  pushFrontmatterChecks(out, skillMd, parseFrontmatter(text), path.basename(dir), 'directory');
+  const fm = parseFrontmatter(text);
+  const skillName = fm.name ?? path.basename(dir);
+  pushFrontmatterChecks(out, skillMd, fm, path.basename(dir), 'directory');
+  pushForbiddenCheck(out, skillMd, text, skillName, forbidData);
   const rolesDir = path.join(dir, 'roles');
   if (fs.existsSync(rolesDir) && fs.statSync(rolesDir).isDirectory()) {
     const roleFiles = mdFiles(rolesDir);
     if (roleFiles.length === 0) {
       pushAssertion(out, LABEL_ROLES, rolesDir, false, 'roles/ carries no role file');
     } else {
-      for (const role of roleFiles) checkRole(role, out);
+      for (const role of roleFiles) checkRole(role, out, skillName, forbidData);
     }
   }
-  checkReferences(dir, text, out);
+  checkReferences(dir, text, out, skillName, forbidData);
+  checkRolesJson(dir, out);
+}
+
+function checkRolesJson(dir, out) {
+  const rolesJson = path.join(dir, 'roles.json');
+  if (fs.existsSync(rolesJson) && fs.statSync(rolesJson).isFile()) {
+    pushAssertion(out, LABEL_ROLES_JSON, rolesJson, false, 'roles.json at the skill root');
+  }
 }
 
 function hasSkillMd(dir) {
@@ -242,7 +326,56 @@ function hasSkillMd(dir) {
   return fs.existsSync(skillMd) && fs.statSync(skillMd).isFile();
 }
 
-function scanInputs(inputs) {
+function skillTextFiles(dir) {
+  const files = [path.join(dir, 'SKILL.md')];
+  for (const leaf of ['roles', 'reference']) {
+    const subDir = path.join(dir, leaf);
+    if (fs.existsSync(subDir) && fs.statSync(subDir).isDirectory()) files.push(...mdFiles(subDir));
+  }
+  return files;
+}
+
+function roleOwnersOf(skills) {
+  const owners = new Map();
+  for (const dir of skills) {
+    const rolesDir = path.join(dir, 'roles');
+    if (!fs.existsSync(rolesDir) || !fs.statSync(rolesDir).isDirectory()) continue;
+    for (const role of mdFiles(rolesDir)) {
+      let rfm;
+      try {
+        rfm = parseFrontmatter(readText(role));
+      } catch {
+        continue;
+      }
+      if (rfm.name !== null && !owners.has(rfm.name)) owners.set(rfm.name, path.basename(dir));
+    }
+  }
+  return owners;
+}
+
+function checkCrossSkillRoles(skills, out) {
+  const owners = roleOwnersOf(skills);
+  for (const dir of skills) {
+    const own = path.basename(dir);
+    for (const [role, owner] of owners) {
+      if (owner === own) continue;
+      const re = new RegExp(`\\b${escapeRegExp(role)}\\b`);
+      for (const file of skillTextFiles(dir)) {
+        let text;
+        try {
+          text = readText(file);
+        } catch {
+          continue;
+        }
+        if (re.test(text)) {
+          pushAssertion(out, LABEL_CROSS_ROLES, file, false, `role "${role}" owned by "${owner}"`);
+        }
+      }
+    }
+  }
+}
+
+function scanInputs(inputs, forbidData) {
   const out = [];
   const seen = new Set();
   const missing = new Set();
@@ -250,16 +383,22 @@ function scanInputs(inputs) {
     if (seen.has(p)) return;
     seen.add(p);
     if (hasSkillMd(p)) {
-      checkSkill(p, out);
+      checkSkill(p, out, forbidData);
       return;
     }
     const entries = fs.readdirSync(p, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+    const skills = [];
     for (const entry of entries) {
       if (entry.name === FIXTURE_DIR_NAME) continue;
       const entryPath = path.join(p, entry.name);
-      if (entry.isDirectory() && hasSkillMd(entryPath)) checkSkill(entryPath, out);
-      else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) checkDoc(entryPath, out);
+      if (entry.isDirectory() && hasSkillMd(entryPath)) {
+        checkSkill(entryPath, out, forbidData);
+        skills.push(entryPath);
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+        checkDoc(entryPath, out, forbidData);
+      }
     }
+    checkCrossSkillRoles(skills, out);
   };
   for (const input of inputs) {
     const p = path.resolve(input);
@@ -271,7 +410,7 @@ function scanInputs(inputs) {
       continue;
     }
     if (st.isDirectory()) visit(p);
-    else if (st.isFile() && p.toLowerCase().endsWith('.md')) checkDoc(p, out);
+    else if (st.isFile() && p.toLowerCase().endsWith('.md')) checkDoc(p, out, forbidData);
   }
   for (const m of missing) {
     out.push({
@@ -312,7 +451,17 @@ function describeFails(fails, expected) {
 }
 
 function selfTestRun() {
-  const entries = scanInputs([FIXTURES]);
+  let forbidData = null;
+  let forbidWhy = null;
+  try {
+    forbidData = loadForbidData(FORBID_FILE);
+  } catch (err) {
+    forbidWhy = errorMessage(err);
+  }
+  const entries = scanInputs(
+    [FIXTURES, path.join(FIXTURES, 'cross-skill'), path.join(FIXTURES, 'cross-skill-ref')],
+    forbidData,
+  );
   const groups = new Map();
   for (const e of entries) {
     if (!path.isAbsolute(e.file)) continue;
@@ -321,6 +470,8 @@ function selfTestRun() {
     groups.get(key).push(e);
   }
   const failsOf = (key) => (groups.get(key) ?? []).filter((e) => !e.ok);
+  const subOf = (e) => path.relative(FIXTURES, e.file).split(path.sep)[1];
+  const failsIn = (key, sub) => failsOf(key).filter((e) => subOf(e) === sub);
   const cases = [];
   const good = failsOf('good-skill');
   cases.push(['good-skill — zero failures', good.length === 0, describeFails(good, 'zero failures')]);
@@ -339,9 +490,57 @@ function selfTestRun() {
     const pass = fails.length === 1 && fails[0].label === label;
     cases.push([`${key} — exactly one failure: ${label}`, pass, describeFails(fails, `one "${label}"`)]);
   }
+  const rolesJson = failsOf('roles-json');
+  cases.push([
+    `roles-json — exactly one failure: ${LABEL_ROLES_JSON}`,
+    rolesJson.length === 1 && rolesJson[0].label === LABEL_ROLES_JSON,
+    describeFails(rolesJson, `one "${LABEL_ROLES_JSON}"`),
+  ]);
+  const crossFails = failsOf('cross-skill');
+  const crossBeta = failsIn('cross-skill', 'beta');
+  const crossRef = failsOf('cross-skill-ref');
+  cases.push([
+    `cross-skill-ref — exactly one failure on beta's reference: ${LABEL_CROSS_ROLES}`,
+    crossRef.length === 1 &&
+      crossRef[0].label === LABEL_CROSS_ROLES &&
+      crossRef[0].file.endsWith(path.join('beta', 'reference', 'delegate.md')),
+    describeFails(crossRef, `one "${LABEL_CROSS_ROLES}" on beta's reference`),
+  ]);
+  cases.push([
+    `cross-skill — exactly one failure on beta: ${LABEL_CROSS_ROLES}`,
+    crossFails.length === 1 &&
+      crossBeta.length === 1 &&
+      crossFails[0] === crossBeta[0] &&
+      crossFails[0].label === LABEL_CROSS_ROLES,
+    describeFails(crossFails, `one "${LABEL_CROSS_ROLES}" on beta`),
+  ]);
+  for (const sub of ['alpha', 'gamma', 'delta']) {
+    const fails = failsIn('cross-skill', sub);
+    cases.push([
+      `cross-skill: ${sub} — zero failures`,
+      fails.length === 0,
+      describeFails(fails, 'zero failures'),
+    ]);
+  }
+  const forbidden = failsOf('forbidden');
+  const forbiddenRef = failsOf('forbidden-ref');
+  cases.push([
+    `forbidden-ref — exactly one failure in the reference: ${LABEL_FORBIDDEN}`,
+    forbiddenRef.length === 1 &&
+      forbiddenRef[0].label === LABEL_FORBIDDEN &&
+      forbiddenRef[0].file.endsWith(path.join('reference', 'notes.md')),
+    describeFails(forbiddenRef, `one "${LABEL_FORBIDDEN}" in the reference`),
+  ]);
+  cases.push([
+    `forbidden — exactly one failure: ${LABEL_FORBIDDEN}`,
+    forbidWhy === null && forbidden.length === 1 && forbidden[0].label === LABEL_FORBIDDEN,
+    forbidWhy ?? describeFails(forbidden, `one "${LABEL_FORBIDDEN}"`),
+  ]);
+  const excepted = failsOf('excepted');
+  cases.push(['excepted — zero failures', excepted.length === 0, describeFails(excepted, 'zero failures')]);
   cases.push([
     'the self-test sees every fixture directory',
-    groups.size === 9,
+    groups.size === 15,
     `saw ${groups.size} fixture directories`,
   ]);
   let ok = true;
@@ -358,14 +557,34 @@ function usage() {
 
 function main(argv) {
   let selfTest = false;
+  let forbidFile = null;
   const inputs = [];
-  for (const a of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
     if (a === '--self-test') selfTest = true;
-    else if (a.startsWith('-')) {
+    else if (a === '--forbid-file') {
+      const value = argv[i + 1];
+      if (value === undefined) {
+        console.error('check:skill-docs: --forbid-file needs a path');
+        usage();
+        return 2;
+      }
+      forbidFile = value;
+      i += 1;
+    } else if (a.startsWith('-')) {
       console.error(`check:skill-docs: unknown option ${a}`);
       usage();
       return 2;
     } else inputs.push(a);
+  }
+  let forbidData = null;
+  if (forbidFile !== null) {
+    try {
+      forbidData = loadForbidData(forbidFile);
+    } catch (err) {
+      console.error(`check:skill-docs: ${errorMessage(err)}`);
+      return 2;
+    }
   }
   console.log(HEADER);
   let failed = false;
@@ -375,7 +594,7 @@ function main(argv) {
     failed = !ok || failed;
   }
   if (inputs.length > 0) {
-    failed = !printResults(scanInputs(inputs)) || failed;
+    failed = !printResults(scanInputs(inputs, forbidData)) || failed;
     console.log(failed ? 'check:skill-docs FAILED' : 'check:skill-docs OK');
   } else if (!selfTest) {
     usage();
@@ -387,3 +606,5 @@ function main(argv) {
 const invokedDirectly =
   Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (invokedDirectly) process.exit(main(process.argv.slice(2)));
+
+export { forbiddenTerms };

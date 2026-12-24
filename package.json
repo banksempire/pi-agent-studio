@@ -17,7 +17,7 @@
     "check:crosswin": "node scripts/check-cross-window.cjs",
     "check:daemon": "node scripts/check-daemon.cjs",
     "check:defaults": "node scripts/check-default-model.cjs",
-    "check:docs": "node scripts/check-docs.cjs --self-test --workspace-files .",
+    "check:docs": "node skills/instruction-writing/guard/check-docs.mjs --self-test --workspace-files .",
     "check:dockericons": "node scripts/check-docker-icons.cjs",
     "check:drafts": "node scripts/check-drafts.cjs",
     "check:envtools": "node scripts/check-env-tools.cjs",

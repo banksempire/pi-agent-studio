@@ -3,7 +3,6 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { xdgIsolationEnv } = require('./lib/suite-stack.cjs');
-const { leakRefs } = require('./lib/skill-guard.cjs');
 const { SHIPPED_ROLES, shippedRolePath } = require('./lib/shipped-roles.cjs');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'roles-'));
@@ -118,6 +117,11 @@ const tierFixture = () => ({
   const { discoverSkills, loadRoles, readRoleFile } = await import(
     pathToFileURL(path.join(NEST, 'roles.mjs')).href
   );
+  const { forbiddenTerms } = await import(
+    pathToFileURL(path.join(PRODUCT_ROOT, 'skills', 'instruction-writing', 'guard', 'check-skill-docs.mjs'))
+      .href
+  );
+  const leaks = JSON.parse(fs.readFileSync(path.join(PRODUCT_ROOT, 'scripts', 'skill-leaks.json'), 'utf8'));
   const engine = await import(pathToFileURL(path.join(NEST, 'workflow-engine.mjs')).href);
   const injection = await import(pathToFileURL(path.join(NEST, 'skills-injection.mjs')).href);
   const { layoutPaths } = await import(pathToFileURL(path.join(NEST, 'layout.mjs')).href);
@@ -837,7 +841,7 @@ const tierFixture = () => ({
   const leakFailures = [];
   for (const [roleName, entry] of Object.entries(SHIPPED_ROLES)) {
     const file = shippedRolePath(roleName, PRODUCT_ROOT);
-    const hits = leakRefs(entry.skill ?? roleName, fs.readFileSync(file, 'utf8'));
+    const hits = forbiddenTerms(fs.readFileSync(file, 'utf8'), entry.skill ?? roleName, leaks);
     if (hits.length > 0) leakFailures.push(`${roleName}: ${hits.join(', ')}`);
   }
   report(
@@ -853,8 +857,8 @@ const tierFixture = () => ({
   });
   report(
     'a fixture role file containing a workspace path is reported by the leak guard (red/green probe)',
-    leakRefs('leaky', fs.readFileSync(leakyRoleFile, 'utf8')).includes('/workspace/ path'),
-    JSON.stringify(leakRefs('leaky', fs.readFileSync(leakyRoleFile, 'utf8'))),
+    forbiddenTerms(fs.readFileSync(leakyRoleFile, 'utf8'), 'leaky', leaks).includes('/workspace/'),
+    JSON.stringify(forbiddenTerms(fs.readFileSync(leakyRoleFile, 'utf8'), 'leaky', leaks)),
   );
   fs.rmSync(leakySkill, { recursive: true, force: true });
 

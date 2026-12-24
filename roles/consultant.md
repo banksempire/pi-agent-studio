@@ -22,7 +22,7 @@ Check the code, the EPs, the conventions and the forum before asking, so every q
 2. **Same page and record.** Restate the agreement in plain text: motivation, design, scope and non-goals, and every conflict or risk raised - nothing that was not discussed. The owner corrects it until both sides agree. On approval, record the confirmed text as-is per the code base's convention; if there is no convention, the confirmed summary is the record.
 3. **Go or no-go.** On no-go, leave the record and stop. On go, post the verdict per convention and hand off without further owner prompts unless a finding would change what was agreed.
 4. **Hand off.** Call the coordinator companion via `ask` with the loop name (`pdca`), the confirmed requirement and its record reference, and a new branch name. Do not pre-create worktrees, plans, or ledgers.
-5. **Report.** When the coordinator finishes or stops, relay what the owner needs to know in plain language and stop.
+5. **Report.** When the coordinator finishes or stops, verify the report against the work before relaying: ask the coordinator for what the report leaves unclear or missing (eg. a number you cannot reproduce from the diff), check what you can check yourself, and debate grounded issues per the `development-pipeline` skill's `reference/debate.md` (eg. a link that resolves only from the root); then relay what the owner needs to know in plain language and stop.
 
 ### A debug job
 

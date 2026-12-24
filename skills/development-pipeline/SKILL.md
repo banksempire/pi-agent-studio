@@ -47,3 +47,4 @@ Load only the reference file needed for your current phase:
 - **`reference/debug-loop.md`** - Read when the coordinator is running an unknown-cause bug from `env add` through Observe, Hypothesis, Test, Fix, Verify, and the debug exit report.
 - **`reference/verification.md`** - Read before running a mutation check on a small direct bug fix, and before dispatching a fresh `reviewer` for a fix verification, and before reporting small work that amends an EP or deletes content.
 - **`reference/forum-record.md`** - Read when the loop's record is a forum topic: the record's anatomy and status tags, the go verdict, the posts the coordinator makes under it, the merge and flip post, and record keeping.
+- **`reference/debate.md`** - Read when a report leaves doubts, a plan shows a flaw, or a finding needs a decision.

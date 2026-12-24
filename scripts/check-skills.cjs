@@ -150,7 +150,7 @@ function writeSkill(dir, name, body) {
     );
     report(
       'the leak probe: the product-pair exception carries its excepted term unflagged',
-      probe.status === 0 || flagged('pi-studio-services').length === 0,
+      flagged('pi-studio-services').length === 0,
       flagged('pi-studio-services').join(' | ') || 'no failure on pi-studio-services',
     );
   } finally {

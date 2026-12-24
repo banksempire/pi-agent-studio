@@ -240,7 +240,7 @@ function selfTest() {
 
 function usage() {
   console.log(
-    'usage: node skills/instruction-writing/guard/check-docs.mjs [--self-test] [--workspace-files] [--root <dir>] <files or directories>',
+    'usage: node check-docs.mjs [--self-test] [--workspace-files] [--root <dir>] <files or directories>',
   );
 }
 

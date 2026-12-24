@@ -458,7 +458,10 @@ function selfTestRun() {
   } catch (err) {
     forbidWhy = errorMessage(err);
   }
-  const entries = scanInputs([FIXTURES, path.join(FIXTURES, 'cross-skill')], forbidData);
+  const entries = scanInputs(
+    [FIXTURES, path.join(FIXTURES, 'cross-skill'), path.join(FIXTURES, 'cross-skill-ref')],
+    forbidData,
+  );
   const groups = new Map();
   for (const e of entries) {
     if (!path.isAbsolute(e.file)) continue;
@@ -495,6 +498,14 @@ function selfTestRun() {
   ]);
   const crossFails = failsOf('cross-skill');
   const crossBeta = failsIn('cross-skill', 'beta');
+  const crossRef = failsOf('cross-skill-ref');
+  cases.push([
+    `cross-skill-ref — exactly one failure on beta's reference: ${LABEL_CROSS_ROLES}`,
+    crossRef.length === 1 &&
+      crossRef[0].label === LABEL_CROSS_ROLES &&
+      crossRef[0].file.endsWith(path.join('beta', 'reference', 'delegate.md')),
+    describeFails(crossRef, `one "${LABEL_CROSS_ROLES}" on beta's reference`),
+  ]);
   cases.push([
     `cross-skill — exactly one failure on beta: ${LABEL_CROSS_ROLES}`,
     crossFails.length === 1 &&
@@ -512,6 +523,14 @@ function selfTestRun() {
     ]);
   }
   const forbidden = failsOf('forbidden');
+  const forbiddenRef = failsOf('forbidden-ref');
+  cases.push([
+    `forbidden-ref — exactly one failure in the reference: ${LABEL_FORBIDDEN}`,
+    forbiddenRef.length === 1 &&
+      forbiddenRef[0].label === LABEL_FORBIDDEN &&
+      forbiddenRef[0].file.endsWith(path.join('reference', 'notes.md')),
+    describeFails(forbiddenRef, `one "${LABEL_FORBIDDEN}" in the reference`),
+  ]);
   cases.push([
     `forbidden — exactly one failure: ${LABEL_FORBIDDEN}`,
     forbidWhy === null && forbidden.length === 1 && forbidden[0].label === LABEL_FORBIDDEN,
@@ -521,7 +540,7 @@ function selfTestRun() {
   cases.push(['excepted — zero failures', excepted.length === 0, describeFails(excepted, 'zero failures')]);
   cases.push([
     'the self-test sees every fixture directory',
-    groups.size === 13,
+    groups.size === 15,
     `saw ${groups.size} fixture directories`,
   ]);
   let ok = true;

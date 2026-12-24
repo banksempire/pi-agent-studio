@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
@@ -47,7 +48,7 @@ function collectMarkdown(inputs) {
     }
     if (stat.isDirectory()) {
       if (SKIP_DIRS.has(path.basename(p))) return;
-      if (!isRoot && p === FIXTURES) return;
+      if (!isRoot && ['check-docs-fixtures', 'fixtures'].includes(path.basename(p))) return;
       for (const entry of fs.readdirSync(p).sort()) walk(path.join(p, entry), false);
       return;
     }
@@ -212,6 +213,24 @@ function selfTest() {
     ],
     ['the self-test sees every fixture file', byName.size === 5 && result('target.md')?.links === 0],
   ];
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'check-docs-'));
+  let copied;
+  try {
+    const dir = path.join(tmp, 'lib', 'check-docs-fixtures');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(path.join(FIXTURES, 'broken.md'), path.join(dir, 'broken.md'));
+    const guardFixtures = path.join(tmp, 'guard', 'fixtures');
+    fs.mkdirSync(guardFixtures, { recursive: true });
+    fs.copyFileSync(path.join(FIXTURES, 'broken.md'), path.join(guardFixtures, 'broken.md'));
+    fs.writeFileSync(path.join(tmp, 'doc.md'), '# Doc\n\n[self](#doc)\n');
+    copied = scan([tmp], null);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  cases.push([
+    'a scan of a tree holding fixture directories (lib/check-docs-fixtures, guard/fixtures) skips them — one file, no failures',
+    copied.length === 1 && path.basename(copied[0].file) === 'doc.md' && copied[0].failures.length === 0,
+  ]);
   let ok = true;
   for (const [name, passed] of cases) {
     console.log(`${passed ? '  ✓' : '  ✗ FAIL'} ${name}`);

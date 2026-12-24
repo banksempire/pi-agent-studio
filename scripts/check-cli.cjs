@@ -179,7 +179,13 @@ async function main() {
   }
   fs.mkdirSync(WT, { recursive: true });
 
-  const HOOKS = workspaceHooksDir();
+  const HOOKS = process.env.STUDIO_HOOKS_DIR
+    ? path.resolve(process.env.STUDIO_HOOKS_DIR)
+    : workspaceHooksDir();
+  const WORKSPACE_ROOT = path.dirname(workspaceHooksDir());
+  const WEP_REPO = fs.existsSync(path.join(WORKSPACE_ROOT, 'references', 'enhancement-proposals', '.git'))
+    ? 'enhancement-proposals'
+    : 'wep';
   const scratch = path.join(BASE, 'guard-scratch');
   fs.mkdirSync(scratch, { recursive: true });
   run('git', ['init', '-q', '-b', 'main'], scratch);
@@ -224,6 +230,39 @@ async function main() {
   run('git', ['add', '.'], branchRepo);
   const g5 = run('git', ['commit', '-qm', 'probe'], branchRepo);
   report('commits inside .branch/* allowed', g5.status === 0, g5.stderr);
+
+  const hookWs = path.join(BASE, 'hook-ws');
+  fs.mkdirSync(path.join(hookWs, 'pi-agent-studio', 'skills', 'instruction-writing', 'guard'), {
+    recursive: true,
+  });
+  fs.copyFileSync(
+    path.join(PRODUCT_ROOT, 'skills', 'instruction-writing', 'guard', 'check-docs.mjs'),
+    path.join(hookWs, 'pi-agent-studio', 'skills', 'instruction-writing', 'guard', 'check-docs.mjs'),
+  );
+  const nestedRepo = path.join(hookWs, 'references', 'enhancement-proposals');
+  fs.mkdirSync(nestedRepo, { recursive: true });
+  run('git', ['init', '-q', '-b', 'main'], nestedRepo);
+  run('git', ['config', 'user.email', 'check@studio.local'], nestedRepo);
+  run('git', ['config', 'user.name', 'studio-check'], nestedRepo);
+  run('git', ['config', 'core.hooksPath', HOOKS], nestedRepo);
+  fs.writeFileSync(path.join(nestedRepo, 'doc.md'), '[broken](missing.md)\n');
+  run('git', ['add', '.'], nestedRepo);
+  const hw1 = run('git', ['commit', '-qm', 'docs'], nestedRepo, {
+    ...process.env,
+    STUDIO_ALLOW_MAIN: '1',
+  });
+  report(
+    'a repository nested under references/ is guarded: the hook walks up to the workspace root and the workspace docs guard refuses a broken link',
+    hw1.status !== 0 && /check:docs failed/.test(hw1.stderr),
+    hw1.stderr,
+  );
+  fs.writeFileSync(path.join(nestedRepo, 'doc.md'), '[ok](doc.md)\n');
+  run('git', ['add', '.'], nestedRepo);
+  const hw2 = run('git', ['commit', '-qm', 'docs'], nestedRepo, {
+    ...process.env,
+    STUDIO_ALLOW_MAIN: '1',
+  });
+  report('a repository nested under references/ passes once the link resolves', hw2.status === 0, hw2.stderr);
 
   sh('git', ['worktree', 'add', '--detach', path.join(PAIR, 'pi-agent-studio'), 'HEAD'], {
     cwd: PRODUCT_ROOT,
@@ -274,7 +313,7 @@ async function main() {
 
   try {
     const pairRepo = path.join(PAIR, 'pi-agent-studio');
-    const hookGit = ['-c', `core.hooksPath=${workspaceHooksDir()}`];
+    const hookGit = ['-c', `core.hooksPath=${HOOKS}`];
     fs.writeFileSync(path.join(pairRepo, 'lintprobe.mjs'), 'const x = "double";\n');
     sh('git', [...hookGit, 'add', 'lintprobe.mjs'], { cwd: pairRepo });
     const b1 = run('git', [...hookGit, 'commit', '-qm', 'lint probe'], pairRepo);
@@ -754,8 +793,8 @@ async function main() {
           .replace(/^[^A-Za-z]+/, ''),
       );
     report(
-      'guard install wires every discovered repository (wep included)',
-      ['pi-agent-studio', 'StudioFramework', 'quant-studio', 'wep'].every((r) =>
+      'guard install wires every discovered repository (the WEP repository under its directory name)',
+      ['pi-agent-studio', 'StudioFramework', 'quant-studio', WEP_REPO].every((r) =>
         guardWiredRepos.includes(r),
       ) &&
         !guardWiredRepos.some((r) => r.startsWith('.') || r.startsWith('forum')) &&
@@ -916,9 +955,11 @@ async function main() {
       .filter((l) => /^[A-Za-z-]+: /.test(l))
       .map((l) => l.split(':')[0]);
     report(
-      'guard status lists every discovered repository (wep included)',
+      'guard status lists every discovered repository (the WEP repository under its directory name)',
       guardStatus.status === 0 &&
-        ['pi-agent-studio', 'StudioFramework', 'quant-studio', 'wep'].every((r) => guardRepos.includes(r)) &&
+        ['pi-agent-studio', 'StudioFramework', 'quant-studio', WEP_REPO].every((r) =>
+          guardRepos.includes(r),
+        ) &&
         !/^[.]\S*: /m.test(guardStatus.stdout) &&
         !guardStatus.stdout.includes('.forum'),
       guardRepos.join(', ') || guardStatus.stderr.slice(0, 80),

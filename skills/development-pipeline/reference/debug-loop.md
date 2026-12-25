@@ -31,7 +31,7 @@ When the hand-off names an existing branch, the loop is in flight: read the ledg
 
 ## Verify
 
-- Always run a fresh `reviewer` (Artifact 3) in a disposable worktree you cut off `dev` at the merged fix, provisioned per the repository manual's recipe and removed afterwards. Spawn it as a write node: the mutation check reverts files. Hand it the symptom, the reproducer content (not just its path), `ledger.md`, the commit range, and the disposable worktree path; it takes the diff and runs the code itself. The mutation check and the fix checklist it runs are in `reference/verification.md`. Record the verdict, the fix round, and every classified finding in the ledger.
+- Always run a fresh `reviewer` (the fix rubric) in a disposable worktree you cut off `dev` at the merged fix, provisioned per the repository manual's recipe and removed afterwards. Spawn it as a write node: the mutation check reverts files. Hand it the symptom, the reproducer content (not just its path), `ledger.md`, the commit range, and the disposable worktree path; it takes the diff and runs the code itself. The mutation check and the fix checklist it runs are in `reference/verification.md`. Record the verdict, the fix round, and every classified finding in the ledger.
 
 ## Loop and exit
 

@@ -11,7 +11,7 @@ Used for every small direct bug fix and during the debug loop's Verify phase:
 5. Restore the fixed files from your copy and verify byte-identical with `cmp` before running any further suite or drawing any conclusion.
 6. If the regression test unexpectedly passes, restore first, then investigate why the test does not actually catch the bug.
 
-## Fix verification checklist (Artifact 3)
+## Fix verification checklist
 
 - Name the root cause in one sentence before judging the fix.
 - Confirm the fix acts at the layer where the cause lives, not where the symptom surfaced.
@@ -21,4 +21,4 @@ Used for every small direct bug fix and during the debug loop's Verify phase:
 
 ## Small-work review (an amendment or a deletion)
 
-The consultant sends one fresh `reviewer` the record and the diff. The rubric is the reviewer's own: Artifact 1's check of inherited text against the code base's records (`roles/reviewer.md`).
+The consultant sends one fresh `reviewer` the record and the diff. The rubric is the reviewer's own merged-diff rubric (`roles/reviewer.md`), the records check first: the text against the code base's existing records of its kind.

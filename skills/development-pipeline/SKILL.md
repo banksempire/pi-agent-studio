@@ -14,7 +14,7 @@ The loop's files, so that a coordinator who runs out of context can be replaced 
 | File | Where | Written by | Read by | Lives |
 |---|---|---|---|---|
 | `ledger.md` | the dev worktree of the main repository, uncommitted | the coordinator, after every result | a fresh coordinator, first of all; the `reviewer` of a fix | until `env rm` |
-| `plan.md` (PDCA) | the same place, uncommitted | the coordinator, once in Plan | each `coder` (its prompt names the file); the `reviewer` of Artifacts 1 and 2 | until `env rm` |
+| `plan.md` (PDCA) | the same place, uncommitted | the coordinator, once in Plan | each `coder` (its prompt names the file); the `reviewer` | until `env rm` |
 | formal documents | on the branch, committed, per the code base's convention | the coordinator | the `reviewer`, the owner | permanent |
 | the record | per the code base's convention | the consultant | everyone | permanent |
 | progress replies | under the record | the coordinator | the consultant, a fresh coordinator | permanent |

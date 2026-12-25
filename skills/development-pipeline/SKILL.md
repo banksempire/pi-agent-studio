@@ -39,12 +39,12 @@ One line per result, newest last: what was dispatched, what came back.
 The single next action.
 ```
 
-## Reference index (when to read)
+## Reference index
 
-Load only the reference file needed for your current phase:
+Read on demand; a line's keywords name when.
 
-- **`reference/pdca-loop.md`** - Read when the coordinator is running a feature or direction change from `env add` through Plan, Do, Check, Act, and the PDCA exit report.
-- **`reference/debug-loop.md`** - Read when the coordinator is running an unknown-cause bug from `env add` through Observe, Hypothesis, Test, Fix, Verify, and the debug exit report.
-- **`reference/verification.md`** - Read before running a mutation check on a small direct bug fix, and before dispatching a fresh `reviewer` for a fix verification, and before reporting small work that amends an EP or deletes content.
-- **`reference/forum-record.md`** - Read when the loop's record is a forum topic: the record's anatomy and status tags, the go verdict, the posts the coordinator makes under it, the merge and flip post, and record keeping.
-- **`reference/debate.md`** - Read when a report leaves doubts, a plan shows a flaw, or a finding needs a decision.
+- **`reference/pdca-loop.md`** — a feature or a direction change, from `env add` through Plan, Do, Check, Act and the exit report
+- **`reference/debug-loop.md`** — an unknown-cause bug, from `env add` through Observe, Hypothesis, Test, Fix, Verify and the exit report
+- **`reference/verification.md`** — before a mutation check on a small direct fix, before dispatching a fix reviewer, before reporting small work that amends an EP or deletes content
+- **`reference/forum-record.md`** — the record is a forum topic: anatomy, status tags, go verdict, the coordinator's posts, merge and flip post
+- **`reference/debate.md`** — a report leaves doubts, a plan shows a flaw, a finding needs a decision

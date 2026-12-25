@@ -7,7 +7,9 @@ description: "This repository's EP process in practice — an index of reference
 
 The convention itself is the repository's `<series>-0000.md` — pointed at from the series index (`references/enhancement-proposals/index.md`) and from AGENTS.md. This skill is its operational form: an index of references only; each reference carries one procedure.
 
-## Reference index (when to read)
+## Reference index
 
-- **`reference/ep-process.md`** — Read when drafting an EP, amending an accepted one, or numbering one at merge.
-- **`reference/initialization.md`** — Read when bringing the convention to a repository that has none, and when a copy of this skill must follow the template.
+Read on demand; a line's keywords name when.
+
+- **`reference/ep-process.md`** — drafting an EP, amending an accepted one, numbering one at merge
+- **`reference/initialization.md`** — bringing the convention to a repository that has none, a copy of this skill that must follow the template

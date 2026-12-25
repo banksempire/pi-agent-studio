@@ -11,10 +11,13 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist']);
 const SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const INLINE_LINK = /!?\[(?:[^\]\\]|\\.)*\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/;
+const GIT_DISCOVERY_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'];
 
 function gitLine(args) {
   try {
-    return execFileSync('git', args, { encoding: 'utf8' }).trim() || null;
+    const env = { ...process.env };
+    for (const key of GIT_DISCOVERY_ENV) delete env[key];
+    return execFileSync('git', args, { encoding: 'utf8', env }).trim() || null;
   } catch {
     return null;
   }
@@ -217,6 +220,7 @@ function selfTest() {
   ];
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'check-docs-'));
   let copied;
+  let hooked;
   try {
     const dir = path.join(tmp, 'fixtures');
     fs.mkdirSync(dir, { recursive: true });
@@ -230,6 +234,26 @@ function selfTest() {
     'a scan of a tree holding a fixture directory (fixtures) skips it — one file, no failures',
     copied.length === 1 && path.basename(copied[0].file) === 'doc.md' && copied[0].failures.length === 0,
   ]);
+  const foreign = fs.mkdtempSync(path.join(os.tmpdir(), 'check-docs-gitdir-'));
+  try {
+    execFileSync('git', ['init', '-q', foreign]);
+    const root = workspaceRoot();
+    const rebase = rebaseFor(process.cwd());
+    const prior = process.env.GIT_DIR;
+    try {
+      process.env.GIT_DIR = path.join(foreign, '.git');
+      hooked = { root: workspaceRoot(), rebase: rebaseFor(process.cwd()) };
+    } finally {
+      if (prior === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = prior;
+    }
+    cases.push([
+      'a GIT_DIR inherited from a hook environment moves neither the workspace root nor the worktree rebase',
+      root !== null && hooked.root === root && JSON.stringify(hooked.rebase) === JSON.stringify(rebase),
+    ]);
+  } finally {
+    fs.rmSync(foreign, { recursive: true, force: true });
+  }
   let ok = true;
   for (const [name, passed] of cases) {
     console.log(`${passed ? '  ✓' : '  ✗ FAIL'} ${name}`);

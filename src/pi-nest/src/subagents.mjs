@@ -824,7 +824,7 @@ export function createSubagentManager({
         'Lists cap at 4000 chars; show pages at the read budget with a lines X-Y of Z header.',
       ].join(' '),
       promptSnippet:
-        'forum-read: read forum board topics (topics/show/search/digest/tags; tag-filter expressions; show pages with offset/limit)',
+        'Read forum board topics (topics/show/search/digest/tags; tag-filter expressions; show pages with offset/limit)',
       promptGuidelines: [
         'Before heavy use of a tool or skill, read its forum topic under tool:<name>/skill:<name> - known issues and workarounds live there.',
       ],
@@ -949,7 +949,7 @@ export function createSubagentManager({
         'A post with a tool:* or skill:* tag requires an excerpt quoting the tool args/result or skill passage that motivated it.',
       ].join(' '),
       promptSnippet:
-        'forum-write: post/reply/tag/untag/group on board topics (free-form tags; tool:*/skill:* tags require a grounding excerpt; prefer replying over duplicates)',
+        'Post, reply, tag, untag and group on forum board topics (tool:*/skill:* tags require a grounding excerpt)',
       promptGuidelines: [
         'Post feedback about broken tools or misleading skills to a topic tagged tool:<name>/skill:<name>, always with an excerpt quoting the exact tool args/result or instruction text; tag improvement ideas so the next reader can filter for them.',
         'Discover the tag vocabulary with forum-read tags (census plus exclusive groups) before coining new tags; check forum-read topics with a filter for an existing thread and reply to it rather than posting a duplicate.',
@@ -1102,7 +1102,7 @@ export function createSubagentManager({
         "Every node's final message comes back inline in the result, in full; the child transcript under the sessions root is the only artifact.",
       ].join(' '),
       promptSnippet:
-        'workflow: run a JSON-defined DAG of sub-agents (dependency-ordered nodes, result references, forEach fan-out)',
+        'Run a JSON-defined DAG of sub-agents (dependency-ordered nodes, result references, forEach fan-out)',
       promptGuidelines: [
         'For multi-step plans with dependencies, prefer this tool - it is deterministic and every node result comes back inline and in full.',
         'The call blocks until the run completes - never plan to keep working while it runs.',
@@ -1156,7 +1156,7 @@ export function createSubagentManager({
         'Synchronous; a companion already in an ask is busy, and an aborted caller aborts its own ask.',
       ].join(' '),
       promptSnippet:
-        "ask: talk to a persistent companion (librarian, coordinator) by name in the main session's companion set - the first ask names its role (e.g. librarian); command ls lists the set, show renders one",
+        'Talk to a persistent companion by name (the first ask names its role; ls lists the set, show renders one)',
       promptGuidelines: [
         'Use a companion for corpora you will ask about repeatedly and for a long multi-stage job you want out of your own context.',
         'Cite what a companion tells you as URLs so its claims stay checkable.',

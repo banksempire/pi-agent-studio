@@ -17,4 +17,5 @@ Read on demand; a line's keywords name when.
 - **`reference/tool-descriptions.md`** — before adding or rewording a tool (`description`, `promptSnippet`, `promptGuidelines`)
 - **`reference/the-index.md`** — a manual's theme-reference list, a skill's reference index, an index line's wording
 - **`guard/check-skill-docs.mjs`** — after writing a skill-like doc: frontmatter, names, absolute paths, indexed references, forbidden terms
+- **`guard/check-tool-descriptions.mjs`** — after adding or rewording a tool: description and snippet caps, no name prefix, every parameter described, no sentence repeated in the guidelines
 - **`guard/check-docs.mjs`** — markdown links: resolution from each file's own directory, anchors; `--workspace-files`

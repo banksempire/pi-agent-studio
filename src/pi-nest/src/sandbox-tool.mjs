@@ -465,7 +465,7 @@ export function buildSandboxTool(cwd) {
       'Output streams back and is truncated to the last 2000 lines / 50KB, the full output spilled to a temp file named in the result. Killed after timeout seconds (default 600).',
       'A missing sandbox is an error - run env add first.',
     ].join(' '),
-    promptSnippet: 'sandbox: run a shell command in your branch dev sandbox container (auto-resolved)',
+    promptSnippet: 'Run a shell command in the branch dev sandbox container (auto-resolved)',
     parameters: typebox.Type.Object({
       command: typebox.Type.String({ description: 'shell command to run inside the sandbox' }),
       container: typebox.Type.Optional(typebox.Type.String({ description: 'override container name' })),

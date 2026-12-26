@@ -448,7 +448,7 @@ export function buildUrlReadTool({ forumStore = null, sessionsRoot = null } = {}
       "session://<id> for a transcript's active branch, session://<id>#<entryId> for one entry.",
       'offset/limit page the result - 1-based lines for files, 0-based rendered lines otherwise. Every failure names the URL and the reason.',
     ].join(' '),
-    promptSnippet: 'url-read: resolve an internal URL (file://, forum://, session://) to its content',
+    promptSnippet: 'Resolve an internal URL (file://, forum://, session://) to its content',
     promptGuidelines: [
       'Open a cited internal URL with this tool instead of reconstructing a path.',
       'Cite content you read as URLs so others can reopen the exact source.',

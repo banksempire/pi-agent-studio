@@ -555,7 +555,7 @@ export function buildEnvTool() {
       'Repositories are discovered from the workspace root and references/; repo selects them by directory name (pair is the default; pas, sf, qs and wep are aliases).',
       'Settings and procedure: pi-agent-studio/references/agents/env-tool.md.',
     ].join(' '),
-    promptSnippet: 'env: create/list/remove dev environments (branch + worktrees + sandbox container)',
+    promptSnippet: 'Create, list and remove dev environments (branch + worktrees + sandbox container)',
     parameters: typebox.Type.Object({
       command: typebox.Type.Union(
         [typebox.Type.Literal('add'), typebox.Type.Literal('rm'), typebox.Type.Literal('ls')],

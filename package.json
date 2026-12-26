@@ -63,6 +63,7 @@
     "check:sync": "node scripts/check-session-sync.cjs",
     "check:tabresources": "node scripts/check-tab-resources.cjs",
     "check:toolusage": "node scripts/check-toolusage.cjs",
+    "check:tooldescriptions": "node scripts/check-tool-descriptions.cjs",
     "check:transcript": "node scripts/check-transcript.cjs",
     "check:transcript-race": "node scripts/check-transcript-race.cjs",
     "check:urlread": "node scripts/check-urlread.cjs",

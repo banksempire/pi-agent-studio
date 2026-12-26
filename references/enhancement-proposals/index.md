@@ -8,7 +8,7 @@ PAEP (pi-agent-studio Enhancement Proposal) is the series for direction changes 
 |---|---|---|---|
 | 0000 | The pi-agent-studio documentation convention | accepted | process |
 | 0001 | Adopt the shell of pi on StudioFramework | accepted | process |
-| 0002 | Build the sub-agent engine | accepted | standards |
+| 0002 | Build the sub-agent engine | wip | standards |
 | 0003 | Govern sub-agent conduct | accepted | standards |
 | 0004 | Give agents a forum | accepted | standards |
 | 0005 | Schedule jobs in the backend | accepted | standards |

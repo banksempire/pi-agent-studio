@@ -306,13 +306,6 @@ async function main() {
     JSON.stringify([commandLiterals, askTool?.parameters?.required ?? null]),
   );
   report(
-    'the ask description documents the busy rule with no storage paths',
-    askTool.description.includes('companion busy') &&
-      !askTool.description.includes('_subagents') &&
-      askTool.promptSnippet.includes('the first ask names its role'),
-    askTool.promptSnippet,
-  );
-  report(
     'the ask tool declares sequential execution (one main turn runs its asks one at a time)',
     askTool.executionMode === 'sequential',
     String(askTool.executionMode),
@@ -568,22 +561,6 @@ async function main() {
     JSON.stringify(lateEntry),
   );
   removeFixtureRole('late-bloomer');
-  const skillRoleNames = Object.keys(SHIPPED_ROLES).filter(
-    (n) => n !== 'librarian' && n !== 'consultant' && n !== 'coordinator',
-  );
-  const skillRolesRe = new RegExp(`\\b(${skillRoleNames.join('|')})\\b`);
-  report(
-    'the ask surface names librarian as its example role and no skill role',
-    askTool.parameters.properties.role.description.includes('librarian') &&
-      askTool.promptSnippet.includes('librarian') &&
-      !skillRolesRe.test(JSON.stringify([askTool.description, askTool.promptSnippet, askTool.parameters])),
-    askTool.parameters.properties.role.description,
-  );
-  report(
-    'the ask description names the role source as a discovered role file and never the team',
-    askTool.description.includes('a discovered role file') && !/team/.test(askTool.description),
-    askTool.description,
-  );
 
   const reopenManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,

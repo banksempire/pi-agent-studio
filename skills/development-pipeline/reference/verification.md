@@ -1,5 +1,14 @@
 # Verification
 
+## What a test asserts
+
+A test asserts behavior, never the wording of prose. Prose is text written for a reader — a tool's `description`, `promptSnippet`, `promptGuidelines` and parameter descriptions, a generated system prompt or child contract, a manual, skill, role or EP sentence. Rewording prose is not a regression; a test that pins a phrase of it breaks on every edit and guards nothing.
+
+- Never assert that prose contains or avoids a phrase (eg. `description.includes('one backend-wide request pool')`; `contract.includes('Never git commit')`). Delete such an assertion; the behavior it pointed at gets a behavior test or none.
+- Text is testable only as a machine contract — a string a program or an agent parses or matches (eg. an error code, a tool name, a result header, a fixture marker, frontmatter) — or through a data-driven guard (the leak guard's ban list, `check-docs`).
+- Generated text assembled from a source is checked against the exported source constant (eg. `contract.includes(SUBAGENT_CONTRACT)` and its position), never against a sentence copied out of it.
+- A document's content is guarded by the docs guards, never by a suite that reads the document and matches a sentence.
+
 ## Mutation check
 
 Used for every small direct bug fix and during the debug loop's Verify phase:

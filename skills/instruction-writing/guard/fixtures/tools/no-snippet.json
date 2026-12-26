@@ -1,0 +1,19 @@
+{
+  "name": "lookup",
+  "description": "Look up a record by id. Returns the record body; a missing id fails naming the id.",
+  "promptGuidelines": ["Use it when the id is known; search first when it is not."],
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "record id"
+      },
+      "depth": {
+        "type": "number",
+        "description": "neighborhood levels (default 0)"
+      }
+    },
+    "required": ["id"]
+  }
+}

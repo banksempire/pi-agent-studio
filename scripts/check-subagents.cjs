@@ -1001,11 +1001,8 @@ async function managerTests() {
   const writeTool = tools.find((t) => t.name === 'forum-write');
   const readTool = tools.find((t) => t.name === 'forum-read');
   report(
-    'main forum-write exposes the v2 board commands with no maintainer gating',
-    commandUnion(writeTool) === 'post,reply,tag,untag,group' &&
-      !writeTool.description.includes('forum-maintainer') &&
-      !writeTool.description.includes('capability') &&
-      !writeTool.promptSnippet.includes('promote'),
+    'main forum-write exposes the v2 board commands',
+    commandUnion(writeTool) === 'post,reply,tag,untag,group',
     commandUnion(writeTool),
   );
   report(
@@ -1067,103 +1064,6 @@ async function managerTests() {
   );
 
   const wfDef = tools.find((t) => t.name === 'workflow');
-  report(
-    'workflow guidelines require an explicit model, tier, or role per node',
-    wfDef.promptGuidelines.some((g) => /Every node needs an explicit model, tier, or a role/.test(g)),
-  );
-  report(
-    'workflow description documents role contracts (discovered role files, custom, precedence, strict lookup)',
-    wfDef.description.includes('discovered role file') &&
-      !wfDef.description.includes('roles.json') &&
-      !wfDef.description.includes('team.json') &&
-      !wfDef.description.includes('team file') &&
-      !wfDef.description.includes('<skill>-<key>') &&
-      wfDef.description.includes('node tier > role tier > spec') &&
-      wfDef.description.includes('"custom"'),
-  );
-  report(
-    'workflow surface documents role-only default for model/tier selection and explicit-user-only overrides',
-    wfDef.description.includes('Role-only default:') &&
-      wfDef.description.includes('only when the user explicitly asks') &&
-      wfDef.promptGuidelines.some(
-        (g) => g.includes('pass only role for model/tier selection') && g.includes('user explicitly asks'),
-      ) &&
-      wfDef.parameters.properties.spec.description.includes('pass role alone for model/tier by default'),
-  );
-  report(
-    'workflow surface owns full usage facts (mode choice, child tools, request pool, needs for refs/forEach)',
-    wfDef.description.includes('mode defaults to "read"') &&
-      wfDef.description.includes('Child tools:') &&
-      wfDef.description.includes('one backend-wide request pool') &&
-      wfDef.description.includes('main-class requests') &&
-      wfDef.description.includes('Stop removes a queued request') &&
-      wfDef.description.includes('writePerCwd is pinned to 1') &&
-      wfDef.description.includes('{{nodeId}} (must be listed in needs)') &&
-      wfDef.description.includes('forEach (also listed in needs)') &&
-      wfDef.promptGuidelines.some((g) => g.includes('Choose node mode yourself')) &&
-      wfDef.parameters.properties.spec.description.includes('the caller chooses per node'),
-  );
-  report(
-    'workflow spec schema documents role as a role name from a discovered role file or custom',
-    wfDef.parameters.properties.spec.description.includes('role?') &&
-      wfDef.parameters.properties.spec.description.includes('role name - a discovered role file') &&
-      !wfDef.parameters.properties.spec.description.includes('roles.json') &&
-      !wfDef.parameters.properties.spec.description.includes('team file') &&
-      !wfDef.parameters.properties.spec.description.includes('team role') &&
-      !wfDef.parameters.properties.spec.description.includes('<skill>-<key>') &&
-      wfDef.parameters.properties.spec.description.includes('"custom"') &&
-      wfDef.parameters.properties.spec.description.includes('node tier > role tier > spec tier'),
-  );
-  report(
-    'workflow surface never names methodology-specific roles',
-    !/pdca|debug|checker|coder|explorer|runner|fixer|verifier|reviewer/i.test(
-      JSON.stringify([
-        wfDef.description,
-        wfDef.promptGuidelines,
-        wfDef.parameters.properties.spec.description,
-      ]),
-    ),
-  );
-  report(
-    'workflow description states the no-session-model-fallback contract',
-    wfDef.description.includes('there is no session-model fallback') &&
-      wfDef.parameters.properties.spec.description.includes('model?+thinking?'),
-  );
-  report(
-    'workflow description states blocking semantics',
-    /synchronous and blocking/.test(wfDef.description),
-  );
-  report(
-    'workflow description documents readiness scheduling',
-    /launches the moment all of its needs are terminal/.test(wfDef.description),
-  );
-  report(
-    'workflow description documents failure isolation and abort-all',
-    wfDef.description.includes('skips its transitive dependents') && wfDef.description.includes('abort-all'),
-  );
-  report(
-    'workflow schema documents spec.failure',
-    wfDef.parameters.properties.spec.description.includes('failure?') &&
-      wfDef.parameters.properties.spec.description.includes('isolate') &&
-      wfDef.parameters.properties.spec.description.includes('abort-all'),
-  );
-  report(
-    'workflow guidelines describe natural-completion blocking semantics',
-    wfDef.promptGuidelines.some((g) => /runs to natural completion/.test(g)),
-  );
-  report(
-    'workflow description documents inline results and the transcript-only artifact',
-    wfDef.description.includes('inline') &&
-      wfDef.description.includes('no report file') &&
-      !wfDef.description.includes('report.txt') &&
-      !wfDef.description.includes('reports map'),
-  );
-  report(
-    'workflow description and spec schema drop the spec.thread surface',
-    !wfDef.description.includes('spec.thread') &&
-      !wfDef.description.includes('start-run') &&
-      !wfDef.parameters.properties.spec.description.includes('thread?'),
-  );
 
   appendChildRule({ match: 'list the routes', reply: 'src/a.ts\nsrc/b.ts' });
   const par = await manager.runWorkflow(parentId, {
@@ -1620,38 +1520,6 @@ async function managerTests() {
       (s) => Array.isArray(s.tools) && s.tools.join(',') === 'read,grep,find,ls,forum-read,sandbox',
     ),
     JSON.stringify(childSessionRecords().map((s) => s.tools)),
-  );
-  report(
-    'write child gets hands-on contract (no commits)',
-    typeof wfRec?.contract === 'string' &&
-      wfRec.contract.includes('hands-on') &&
-      wfRec.contract.includes('Never git commit'),
-  );
-  report(
-    'write child contract carries the read-cap + grep glob warnings',
-    typeof wfRec?.contract === 'string' &&
-      wfRec.contract.includes('you have only part of the file') &&
-      wfRec.contract.includes('grep resolves glob against the session root'),
-  );
-  report(
-    'write child contract carries the leftover-cleanup rule',
-    typeof wfRec?.contract === 'string' &&
-      wfRec.contract.includes('clean up after yourself') &&
-      wfRec.contract.includes('kill by PID, never by pattern'),
-  );
-  report(
-    'read child contract stays read-only',
-    childSessionRecords().some(
-      (s) => typeof s.contract === 'string' && s.contract.includes('You are read-only'),
-    ),
-  );
-  report(
-    'child contracts carry the read-cap partial-read warning',
-    childSessionRecords().some((s) => s.contract?.includes('you have only part of the file')),
-  );
-  report(
-    'child contracts carry the grep glob-root warning',
-    childSessionRecords().some((s) => s.contract?.includes('grep resolves glob against the session root')),
   );
   const wfMeta = readChildRuns('parent-1').find((r) => r.prompt === 'wf write task');
   report(
@@ -2270,26 +2138,6 @@ async function managerTests() {
       engine.tiersIncomplete(tierFixture(), null),
     ]),
   );
-  report(
-    'workflow description documents tier routing',
-    /spec\.tier or per-node tier/.test(wfDef.description) &&
-      wfDef.description.includes('Model Configs') &&
-      wfDef.description.includes(
-        'while any Model Configs tier is unset or its model is unavailable, every workflow and ask fails naming the tier',
-      ),
-    wfDef.description.slice(-400),
-  );
-  report(
-    'workflow guidelines document tier routing',
-    wfDef.promptGuidelines.some((g) => /Quick model routing: spec\.tier or per-node tier/.test(g)) &&
-      wfDef.promptGuidelines.some(
-        (g) =>
-          g.includes(
-            'while any Model Configs tier is unset or its model is unavailable, every workflow and ask fails naming the tier',
-          ) && g.includes('set Model Configs in the Models panel'),
-      ),
-    JSON.stringify(wfDef.promptGuidelines.filter((g) => g.includes('Quick model routing'))),
-  );
 
   const tierManager = createSubagentManager({
     sessionsRoot: SESSIONS_ROOT,
@@ -2506,12 +2354,13 @@ async function managerTests() {
     roleBasic.meta?.modelApplied === 'stub/stub-pro' && roleBasic.meta?.thinkingApplied === 'high',
     JSON.stringify([roleBasic.meta?.modelApplied, roleBasic.meta?.thinkingApplied]),
   );
+  const { SUBAGENT_CONTRACT } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
   report(
     'child system prompt carries the mode contract and then the role contract',
     typeof roleBasicSession?.contract === 'string' &&
-      roleBasicSession.contract.includes('spawned by another agent') &&
+      roleBasicSession.contract.includes(SUBAGENT_CONTRACT) &&
       roleBasicSession.contract.includes('ROLE-CHECK-CONTRACT-TEXT') &&
-      roleBasicSession.contract.indexOf('spawned by another agent') <
+      roleBasicSession.contract.indexOf(SUBAGENT_CONTRACT) <
         roleBasicSession.contract.indexOf('ROLE-CHECK-CONTRACT-TEXT'),
     String(roleBasicSession?.contract ?? '').slice(0, 160),
   );

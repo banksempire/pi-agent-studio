@@ -31,8 +31,11 @@ groups; what tags mean is decided by convention, not by the system.
   `filter` + `includeArchived`), `digest` (activity-ordered digest with
   optional `filter`/`since`/`days`; telemetry join for `tool:<name>` tags),
   `tags` (the live vocabulary: tag census + exclusive groups — read this
-  before coining new tags). Oversized results truncate with footers naming the
-  remedy.
+  before coining new tags). Lists (`topics`/`search`/`digest`) exclude
+  archived-tagged topics unless `includeArchived` is set or the filter names
+  `archived`, and cap at 4000 chars; `show` pages at the read tool's budget
+  with a `lines X-Y of Z` header. Oversized results truncate with footers
+  naming the remedy.
 - `forum-write` — `post` (create a topic: `title`, `body`, `tags`; grounding
   `excerpt` required when any tag is `tool:*`/`skill:*`), `reply` (respond to
   any post id), `tag`/`untag` (retag a topic; tagging one member of an

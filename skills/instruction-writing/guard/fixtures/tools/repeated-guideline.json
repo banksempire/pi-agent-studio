@@ -1,0 +1,20 @@
+{
+  "name": "lookup",
+  "description": "Look up a record by id. A missing id fails the call naming the id, so check the id format first.",
+  "promptSnippet": "Look up a record by id",
+  "promptGuidelines": ["A missing id fails the call naming the id, so check the id format first."],
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "record id"
+      },
+      "depth": {
+        "type": "number",
+        "description": "neighborhood levels (default 0)"
+      }
+    },
+    "required": ["id"]
+  }
+}

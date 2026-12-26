@@ -1,0 +1,22 @@
+{
+  "name": "lookup",
+  "description": "Look up a record by id. Returns the record body.",
+  "promptSnippet": "Look up a record by id",
+  "promptGuidelines": [
+    "Prefer this over a full listing whenever a single id is already known. Prefer this over a full listing whenever a single id is already known. Prefer this over a full listing whenever a single id is already known. Prefer this over a full listing whenever a single id is already known. Prefer this over a full listing whenever a single id is already known. Prefer this over a full listing whenever a single id is already known."
+  ],
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "record id"
+      },
+      "depth": {
+        "type": "number",
+        "description": "neighborhood levels (default 0)"
+      }
+    },
+    "required": ["id"]
+  }
+}

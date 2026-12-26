@@ -4,7 +4,7 @@ Run by the coordinator from hand-off to exit report. **Ledger first:** after eve
 
 ## Plan
 
-- **Branch first.** When the hand-off names an existing branch, the loop is in flight: read the ledger and continue from its `Next` line. Otherwise run `env add` for every repository the work touches (no box needed for docs-only work), cut from `main` HEAD as the snapshot, and open the ledger.
+- **Branch first.** When the hand-off names an existing branch, the loop is in flight: read the ledger and continue from its `Next` line, never creating the environment again. Otherwise the environment exists before the first `ask` - the consultant creates it for every repository the work touches through the `env-management` skill (no box for docs-only work) and the hand-off names the branch and the env; cut from `main` HEAD as the snapshot, and open the ledger.
 - **Make sense of the hand-off.** Read the record, the code, the EPs and the forum until the requirement is clear. If it is unclear or ambiguous (eg. a term two documents read differently; a scope line the code contradicts) → stop and return to the consultant with every question batched, the ledger's `Next` line naming them; the consultant answers and hands the branch back, and the loop resumes from the ledger. A clear hand-off skips the stop.
 - **Formal documents.** Draft the proposals or tickets the code base's convention requires, on the branch: a faithful restatement of the approved record — the same page the owner confirmed — nothing added, dropped or distorted.
 - **Documentation.** Maintain the repo's documentation per its convention: every document the convention's map names that the change touches is updated on the same branch, so it lands by the same merge.
@@ -24,9 +24,9 @@ Run by the coordinator from hand-off to exit report. **Ledger first:** after eve
 ## Act
 
 - Fix the blockers and the minors worth fixing (eg. a duplicated sentence, a stale pointer — not a matter of taste): a fresh `coder` in a fresh task worktree off `dev`, or the coordinator itself under its size rule. Put nits in the report, not the code. Fix at the root layer and remove shortcuts rather than hiding them.
-- Stop immediately and return to the caller if a PROMISE stands, a fix would change what was agreed, contradicts a committed test (never change the test; name it, what it asserts, and why the fix breaks it), or shows the plan itself was wrong.
+- Stop immediately and return to the caller if a PROMISE stands, a fix would change what was agreed, contradicts a committed test (never change the test; name it, what it asserts, and why the fix breaks it), shows the plan itself was wrong, or your box is gone.
 
 ## Loop and exit
 
 - Repeat Check → Act up to two fix rounds. Leave as soon as no blocker stands; report any blocker still standing after the second round.
-- Once the acceptance criteria pass, the gates are green, `dev` is committed, and the documents still restate the record, assemble the exit report from the ledger and stop: the paths to the record, the formal documents, and `plan.md`; each acceptance criterion with its evidence; the documentation maintained per the repo's convention (the documents the change touched); the review port (or the diff, for docs-only work); the reviewer's findings; the environment name for `env rm`; and anything deferred.
+- Once the acceptance criteria pass, the gates are green, `dev` is committed, and the documents still restate the record, assemble the exit report from the ledger and stop: the paths to the record, the formal documents, and `plan.md`; each acceptance criterion with its evidence; the documentation maintained per the repo's convention (the documents the change touched); the review port (or the diff, for docs-only work); the reviewer's findings; the environment name for the consultant's `rm <name>` through the `env-management` skill; and anything deferred.

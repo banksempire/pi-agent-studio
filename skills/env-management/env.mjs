@@ -1910,8 +1910,12 @@ async function selfTest() {
   return t.fail === 0 ? 0 : 1;
 }
 
-function dockerExec(container, args) {
-  return spawnSync('docker', ['exec', container, ...args], { encoding: 'utf8' });
+function dockerExec(container, { workdir = null, command }) {
+  return spawnSync(
+    'docker',
+    ['exec', ...(workdir ? ['-w', workdir] : []), container, 'bash', '-lc', command],
+    { encoding: 'utf8' },
+  );
 }
 
 function scratchRoot(ws, label) {
@@ -1933,6 +1937,7 @@ function liveFixtureRoot(ws) {
 async function runLive() {
   const t = makeReporter();
   const { report } = t;
+  const stamp = Date.now();
   const settings = productSettings();
   const image = settings.sandbox?.image;
   const dockerOk = dockerCliAvailable();
@@ -1962,7 +1967,7 @@ async function runLive() {
     }
     writeFileSync(
       path.join(fixture, 'pi-agent-studio', '.pas', 'env-tool.json'),
-      JSON.stringify({ sandbox: { image, memory: '8g' } }),
+      JSON.stringify({ sandbox: { image, memory: '8g' }, ports: { pas: [17002, 17009] } }),
     );
     const base = fixtureGit(['rev-parse', 'HEAD'], path.join(fixture, 'pi-agent-studio')).stdout.trim();
     const addRun = spawnSync(
@@ -1986,68 +1991,51 @@ async function runLive() {
       return 1;
     }
     const worktree = add.repos[0].worktree;
-    const branchCheck = dockerExec(`sf-dev-${name}`, [
-      'bash',
-      '-lc',
-      `git -C ${worktree} branch --show-current && touch ${worktree}/.live-write && rm ${worktree}/.live-write`,
-    ]);
+    const branchCheck = dockerExec(`sf-dev-${name}`, {
+      command: `git -C ${worktree} branch --show-current && touch ${worktree}/.live-write && rm ${worktree}/.live-write`,
+    });
     report(
       'live: the branch worktree is visible inside the box and writable',
       branchCheck.status === 0 && branchCheck.stdout.trim() === name,
       `${branchCheck.status} ${branchCheck.stderr.split('\n')[0]}`,
     );
-    const mainGit = dockerExec(`sf-dev-${name}`, [
-      'bash',
-      '-lc',
-      `ls ${path.join(fixture, 'pi-agent-studio', '.git')}`,
-    ]);
-    const mainTree = dockerExec(`sf-dev-${name}`, [
-      'bash',
-      '-lc',
-      `ls ${path.join(fixture, 'pi-agent-studio', 'README.md')}`,
-    ]);
+    const mainGit = dockerExec(`sf-dev-${name}`, {
+      command: `ls ${path.join(fixture, 'pi-agent-studio', '.git')}`,
+    });
+    const mainTree = dockerExec(`sf-dev-${name}`, {
+      command: `ls ${path.join(fixture, 'pi-agent-studio', 'README.md')}`,
+    });
     report(
       'live: the main checkout is mounted .git-only — its working tree is absent',
       mainGit.status === 0 && mainTree.status !== 0,
       `git=${mainGit.status} tree=${mainTree.status}`,
     );
-    const roTouch = dockerExec(`sf-dev-${name}`, [
-      'bash',
-      '-lc',
-      `touch ${path.join(fixture, 'StudioFramework', '.live-ro')}`,
-    ]);
+    const roTouch = dockerExec(`sf-dev-${name}`, {
+      command: `touch ${path.join(fixture, 'StudioFramework', '.live-ro')}`,
+    });
     report(
       'live: the UI framework source is read-only inside the box',
       roTouch.status !== 0,
       `${roTouch.status}`,
     );
-    const refuse = dockerExec(`sf-dev-${name}`, [
-      '-w',
-      worktree,
-      'bash',
-      '-lc',
-      'git update-ref refs/heads/main HEAD',
-    ]);
+    const refuse = dockerExec(`sf-dev-${name}`, {
+      workdir: worktree,
+      command: 'git update-ref refs/heads/main HEAD',
+    });
     report(
       'live: the reference-transaction hook refuses refs/heads/main with the ref named',
       refuse.status !== 0 && `${refuse.stderr}${refuse.stdout}`.includes('refused: refs/heads/main'),
       `${refuse.status} ${refuse.stderr.trim().split('\n')[0]}`,
     );
-    const commit = dockerExec(`sf-dev-${name}`, [
-      '-w',
-      worktree,
-      'bash',
-      '-lc',
-      'git -c user.name=t -c user.email=t@t commit --allow-empty -q -m live',
-    ]);
+    const commit = dockerExec(`sf-dev-${name}`, {
+      workdir: worktree,
+      command: 'git -c user.name=t -c user.email=t@t commit --allow-empty -q -m live',
+    });
     report('live: an empty commit on the branch passes the hook', commit.status === 0, `${commit.status}`);
-    const restore = dockerExec(`sf-dev-${name}`, [
-      '-w',
-      worktree,
-      'bash',
-      '-lc',
-      `git update-ref refs/heads/${name} ${base}`,
-    ]);
+    const restore = dockerExec(`sf-dev-${name}`, {
+      workdir: worktree,
+      command: `git update-ref refs/heads/${name} ${base}`,
+    });
     report(
       'live: a branch-ref update on the branch passes the hook (branch reset to base for a clean rm)',
       restore.status === 0,
@@ -2075,6 +2063,107 @@ async function runLive() {
         (rm?.removed ?? []).includes(`sf-dev-${name}`),
       JSON.stringify({ removed: rm?.removed, notes: rm?.notes }),
     );
+    report(
+      'live: the pas box published one review port inside its range and the add result lists it',
+      (add.ports ?? []).length === 1 &&
+        add.ports[0].app === 'pas' &&
+        add.ports[0].port >= 17002 &&
+        add.ports[0].port <= 17009,
+      JSON.stringify(add.ports ?? null),
+    );
+    const pasName = `env-live-pas-${Date.now()}`;
+    try {
+      const pasRun = spawnSync(
+        process.execPath,
+        [SELF, 'add', pasName, '--repo', 'pas', '--memory', '512m', '--workspace', fixture],
+        { encoding: 'utf8' },
+      );
+      let pasAdd = null;
+      try {
+        pasAdd = JSON.parse(pasRun.stdout);
+      } catch {}
+      const pasLs = spawnSync(process.execPath, [SELF, 'ls', '--workspace', fixture], { encoding: 'utf8' });
+      let pasListed = null;
+      try {
+        pasListed = JSON.parse(pasLs.stdout).find((e) => e.name === pasName) ?? null;
+      } catch {}
+      report(
+        'live: a live box lists as running with the port the add result published',
+        pasRun.status === 0 &&
+          (pasAdd?.ports ?? []).length === 1 &&
+          pasListed?.containerState === 'running' &&
+          JSON.stringify(pasListed?.ports ?? null) === JSON.stringify(pasAdd?.ports ?? null),
+        `${pasRun.status} ${JSON.stringify([pasAdd?.ports ?? null, pasListed?.ports ?? null, pasListed?.containerState])}`,
+      );
+    } finally {
+      spawnSync(process.execPath, [SELF, 'rm', pasName, '--workspace', fixture], { encoding: 'utf8' });
+    }
+    const holders = [];
+    const exName = `env-live-exhaust-${Date.now()}`;
+    try {
+      for (let p = 17002; p <= 17009; p++) {
+        const holder = `env-live-holder-${p}-${stamp % 1000}`;
+        spawnSync('docker', ['run', '-d', '--name', holder, '-p', `${p}:${p}`, image, 'sleep', 'infinity'], {
+          encoding: 'utf8',
+        });
+        holders.push(holder);
+      }
+      const exRun = spawnSync(
+        process.execPath,
+        [SELF, 'add', exName, '--repo', 'pas', '--memory', '512m', '--workspace', fixture],
+        { encoding: 'utf8' },
+      );
+      const exBranch = fixtureGit(
+        ['branch', '--list', exName],
+        path.join(fixture, 'pi-agent-studio'),
+      ).stdout.trim();
+      report(
+        'live: an exhausted port range fails loud naming the range and rolls back clean',
+        exRun.status !== 0 &&
+          /no free port in 17002-17009/.test(exRun.stderr) &&
+          exRun.stderr.includes('rolled back') &&
+          !existsSync(path.join(fixture, '.branch', exName)) &&
+          exBranch === '' &&
+          spawnSync('docker', ['inspect', `sf-dev-${exName}`], { encoding: 'utf8' }).status !== 0,
+        `${exRun.status} ${exRun.stderr.trim().split('\n')[0]} holders=${holders.length}`,
+      );
+    } finally {
+      for (const holder of holders) spawnSync('docker', ['rm', '-f', holder], { encoding: 'utf8' });
+      spawnSync(process.execPath, [SELF, 'rm', exName, '--workspace', fixture], { encoding: 'utf8' });
+    }
+    const ghostName = `env-live-ghost-${Date.now()}`;
+    const ghostContainer = `sf-dev-${ghostName}`;
+    const holderRun = spawnSync(
+      'docker',
+      ['run', '-d', '--name', ghostContainer, image, 'sleep', 'infinity'],
+      {
+        encoding: 'utf8',
+      },
+    );
+    try {
+      const ghostRun = spawnSync(
+        process.execPath,
+        [SELF, 'add', ghostName, '--repo', 'pas', '--memory', '512m', '--workspace', fixture],
+        { encoding: 'utf8' },
+      );
+      const holderState = spawnSync('docker', ['inspect', '-f', '{{.State.Running}}', ghostContainer], {
+        encoding: 'utf8',
+      });
+      report(
+        'live: a pre-existing container named sf-dev-<name> blocks env add — loud, holder untouched, nothing created',
+        holderRun.status === 0 &&
+          ghostRun.status !== 0 &&
+          ghostRun.stderr.includes(`a container named ${ghostContainer} already exists`) &&
+          holderState.status === 0 &&
+          holderState.stdout.trim() === 'true' &&
+          !existsSync(path.join(fixture, '.branch', ghostName)) &&
+          fixtureGit(['branch', '--list', ghostName], path.join(fixture, 'pi-agent-studio')).stdout.trim() ===
+            '',
+        `${ghostRun.status} ${ghostRun.stderr.trim().split('\n')[0]} holder=${holderState.stdout.trim()}`,
+      );
+    } finally {
+      spawnSync('docker', ['rm', '-f', ghostContainer], { encoding: 'utf8' });
+    }
   } finally {
     try {
       spawnSync('docker', ['rm', '-f', `sf-dev-${name}`], { encoding: 'utf8' });

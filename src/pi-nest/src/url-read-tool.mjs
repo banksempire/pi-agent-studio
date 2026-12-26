@@ -443,13 +443,10 @@ export function buildUrlReadTool({ forumStore = null, sessionsRoot = null } = {}
     name: 'url-read',
     label: 'URL read',
     description: [
-      'Read internal URLs and return their content: file:// for files, forum:// for the shared forum board, session:// for session transcripts.',
-      'file://<path> reads a file — a relative path resolves against the session cwd, file:///<abs> is absolute; selectors: :a-b line ranges (chainable, e.g. file://a/b.md:3-4:1-1) or one #section anchor for markdown (ATX # to ###### headings only, setext underlines are not addressable; anchors are GitHub slugs, duplicate headings get -1, -2 suffixes) — at most one selector per URL.',
-      'forum://post/<id> renders one forum post alone; forum://topic/<id> renders the whole topic tree.',
-      'session://<id> renders the active branch of a transcript (the id matches the session header id or the transcript filename); session://<id>#<entryId> renders that single entry.',
-      'offset/limit page the result: for files offset is a 1-based line like read and limit counts lines; for forum and session offsets are 0-based rendered lines like forum-read show.',
-      'Every failure names the URL — malformed URL, no such file, binary file, bad line range, beyond end of file, no heading, no session, no entry, unconfigured forum store.',
-      'Cite what you read as URLs — file://<path>:<a>-<b>, file://<doc>.md#<section>, forum://post/<id>, session://<id>#<entryId> — relative file URLs only inside the session, absolute once written anywhere else.',
+      'Resolve an internal URL and return its content: file://<path> (relative to the session cwd, or absolute) with an optional :a-b line range or one #section anchor for markdown headings;',
+      'forum://post/<id> or forum://topic/<id>;',
+      "session://<id> for a transcript's active branch, session://<id>#<entryId> for one entry.",
+      'offset/limit page the result - 1-based lines for files, 0-based rendered lines otherwise. Every failure names the URL and the reason.',
     ].join(' '),
     promptSnippet: 'url-read: resolve an internal URL (file://, forum://, session://) to its content',
     promptGuidelines: [

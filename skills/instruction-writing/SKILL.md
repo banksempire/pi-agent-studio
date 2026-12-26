@@ -1,6 +1,6 @@
 ---
 name: instruction-writing
-description: "The craft of writing the instructions agents read — AGENTS.md files, skills and roles: one rule for judgment conditionals (condition, up to two examples, action), what each kind carries and where its anatomy lives, and how the three are maintained. Use when writing or revising a manual, a skill or a role file, when a 'when it matters' clause needs calibrating, or when deciding whether a sentence belongs in a manual, a skill or a role."
+description: "The craft of writing the instructions agents read — AGENTS.md files, skills, roles and tool descriptions: one rule for judgment conditionals (condition, up to two examples, action), what each kind carries and where its anatomy lives, and how they are maintained. Use when writing or revising a manual, a skill, a role file or a tool's description, when a 'when it matters' clause needs calibrating, or when deciding whether a sentence belongs in a manual, a skill, a role or a tool description."
 ---
 
 # Instruction writing
@@ -14,6 +14,7 @@ Read on demand; a line's keywords name when.
 - **`reference/the-rule.md`** — before writing a judgment conditional, a size rule, a "when it matters"
 - **`reference/the-three-kinds.md`** — writing or revising a manual, a skill, a role file
 - **`reference/their-maintenance.md`** — a fact changed: which kind takes it, which pointers move
+- **`reference/tool-descriptions.md`** — before adding or rewording a tool (`description`, `promptSnippet`, `promptGuidelines`)
 - **`reference/the-index.md`** — a manual's theme-reference list, a skill's reference index, an index line's wording
 - **`guard/check-skill-docs.mjs`** — after writing a skill-like doc: frontmatter, names, absolute paths, indexed references, forbidden terms
 - **`guard/check-docs.mjs`** — markdown links: resolution from each file's own directory, anchors; `--workspace-files`

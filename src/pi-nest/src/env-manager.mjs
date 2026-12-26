@@ -550,25 +550,17 @@ export function buildEnvTool() {
     name: 'env',
     label: 'Dev environments',
     description: [
-      'Manage dev environments: one environment = a git branch + its worktrees under .branch/<name>/ + an optional sandbox container sf-dev-<name>.',
-      'Repositories are discovered, not a fixed list: every direct, non-hidden subdirectory of the workspace root containing .git, and of references/, is one (sorted by name).',
-      'repo (add) selects them by directory name — a list (a single name is accepted too); pair is the alias for pi-agent-studio + StudioFramework and is the default; pas, sf and qs stay as aliases; wep names the WEP repository under references/; a discovered directory name wins over an alias; an unknown name fails loud listing the discovered repositories.',
-      'Each repository may carry .pas/env-tool.json (all fields optional): {"sandbox": {"image": "<tag>", "memory": "<docker syntax>"}, "nodeModules": true, "ports": {"<app>": [lo, hi]}} — a missing file means no settings, malformed JSON fails loud naming the file.',
-      'add creates the branch and the worktrees (a repository without commits gets an orphan worktree via git worktree add --orphan -b), copies node_modules into the worktrees whose settings declare nodeModules:true, then docker runs the sandbox with the workspace mount and STUDIO_BOX=devbox.',
-      'The container image comes from the first repository setting that declares one and the memory from the first that declares one, else the tool default (8g) — the image and memory arguments override; no repository declares an image → no container; the sandbox argument overrides that default (false → no container, no mount resolution, no docker call; the result carries container: null and ports: []).',
-      'Ports come from the settings of the selected repositories (union across the set; duplicate app names are an error) — add publishes one review port per app, the lowest of its range the engine accepts (-p p:p, same number inside and outside); publish:false publishes nothing.',
-      'The /workspace mount source resolves as WORKSPACE_HOST_DIR, else the /workspace mount of the running pas container — add fails loud when neither resolves (container adds only).',
-      'rm (docker rm -f the container, remove the worktrees, git branch -d — git refuses unmerged refs; a branch without a ref, e.g. an orphan worktree never committed, is a note),',
-      'ls (each .branch dir with container state, its existing worktrees and the published ports classified against the configured ranges).',
-      'The consultant and the coordinator companion own environments: create before working on a branch, remove on merge-back or when the user says clean your leftovers.',
+      'Manage dev environments: add creates a git branch with worktrees under .branch/<name>/ (plus a sandbox container when a repository declares an image) and publishes a review port per app;',
+      'ls lists environments with container state and ports; rm destroys container, worktrees and branch.',
+      'Repositories are discovered from the workspace root and references/; repo selects them by directory name (pair is the default; pas, sf, qs and wep are aliases).',
+      'Settings and procedure: pi-agent-studio/references/agents/env-tool.md.',
     ].join(' '),
     promptSnippet: 'env: create/list/remove dev environments (branch + worktrees + sandbox container)',
     parameters: typebox.Type.Object({
-      command: typebox.Type.Union([
-        typebox.Type.Literal('add'),
-        typebox.Type.Literal('rm'),
-        typebox.Type.Literal('ls'),
-      ]),
+      command: typebox.Type.Union(
+        [typebox.Type.Literal('add'), typebox.Type.Literal('rm'), typebox.Type.Literal('ls')],
+        { description: 'add, rm or ls' },
+      ),
       name: typebox.Type.Optional(typebox.Type.String({ description: 'environment/branch name (add, rm)' })),
       repo: typebox.Type.Optional(
         typebox.Type.Array(typebox.Type.String(), {

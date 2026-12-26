@@ -444,12 +444,13 @@ function removeEnvDirIfEmpty(root, name) {
 export function executeEnvAdd(plan) {
   if (plan.container && containerExists(plan.container.name)) {
     throw new Error(
-      `a container named ${plan.container.name} already exists — env rm ${plan.name} first, or pick another name`,
+      `a container named ${plan.container.name} already exists — rm ${plan.name} first through this skill, or pick another name`,
     );
   }
   const done = [];
   let ranContainer = false;
   try {
+    const mountSource = plan.container ? resolveMountSource() : null;
     for (const w of plan.repos) {
       if (gitVerify(w.sourceRepo, 'HEAD')) {
         run('git', ['-C', w.sourceRepo, 'branch', plan.name]);
@@ -480,7 +481,6 @@ export function executeEnvAdd(plan) {
     writeFileSync(path.join(c.hooksPath, 'reference-transaction'), hookScript(plan.name, plan.root), {
       mode: 0o755,
     });
-    const mountSource = resolveMountSource();
     ranContainer = true;
     const { containerId, ports } = runContainer(c, mountSource);
     return {
@@ -1987,7 +1987,7 @@ async function runLive() {
       `${addRun.status} ${addRun.stderr.split('\n')[0]}`,
     );
     if (!add || addRun.status !== 0) {
-      console.log(`env-management live FAILED (${fail} ✗)`);
+      console.log(`env-management live FAILED (${t.fail} ✗)`);
       return 1;
     }
     const worktree = add.repos[0].worktree;

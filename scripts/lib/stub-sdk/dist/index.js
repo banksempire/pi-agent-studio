@@ -237,22 +237,23 @@ export function defineTool(def) {
   return def;
 }
 
+const bashSchema = {
+  type: 'object',
+  properties: {
+    command: { type: 'string', description: 'Shell command to execute' },
+    timeout: { type: 'number', description: 'Timeout in seconds (optional, no default timeout)' },
+  },
+  required: ['command'],
+};
+
 export function createBashTool(cwd, options = {}) {
   const operations = options.operations ?? null;
-  const parameters = {
-    type: 'object',
-    properties: {
-      command: { type: 'string', description: 'Shell command to execute' },
-      timeout: { type: 'number', description: 'Timeout in seconds (optional, no default timeout)' },
-    },
-    required: ['command'],
-  };
   return {
     name: 'bash',
     label: 'bash',
     description:
       'stub bash wrapper - mirrors the SDK bash tool contract (operations exec, abort and timeout conversion, exit-code reporting)',
-    parameters,
+    parameters: bashSchema,
     async execute(_callId, params, signal, onUpdate) {
       let text = '';
       const onData = (d) => {

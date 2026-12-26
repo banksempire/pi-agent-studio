@@ -5363,6 +5363,15 @@ async function containerBashTests() {
         /\nexit 1$/.test(failText),
       failText.slice(0, 200),
     );
+    const freshHost = stub.createBashTool(BOX_WS, {
+      operations: { exec: async () => ({ exitCode: 0 }) },
+    });
+    report(
+      'a plain bash built after the container bash keeps the shared schema untouched: the default-timeout description never leaks into the host bash',
+      freshHost.parameters.properties.timeout.description ===
+        'Timeout in seconds (optional, no default timeout)',
+      freshHost.parameters.properties.timeout.description,
+    );
   } finally {
     setDockerMode(null);
     process.env.PATH = prevPath;

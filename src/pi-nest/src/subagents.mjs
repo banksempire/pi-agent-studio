@@ -32,7 +32,7 @@ import {
   tiersIncomplete,
   validateSpec,
 } from './workflow-engine.mjs';
-import { containerOf, envsRoot, workspaceRoot } from './workspace-root.mjs';
+import { containerOf, envsRoot, noWorkspaceError, workspaceRoot } from './workspace-root.mjs';
 import { WriteLane } from './write-lane.mjs';
 
 export const SUBAGENTS_DIRNAME = '_subagents';
@@ -113,12 +113,7 @@ function primaryWorktreeFor(env) {
   const root = workspaceRoot();
   if (!root) return null;
   const branchDir = path.join(root, '.branch', env);
-  let discovered = [];
-  try {
-    discovered = discoverRepositories(root);
-  } catch {
-    return null;
-  }
+  const discovered = discoverRepositories(root);
   const present = discovered.filter((name) => existsSync(path.join(branchDir, name)));
   if (present.includes('pi-agent-studio')) return path.join(branchDir, 'pi-agent-studio');
   return present.length > 0 ? path.join(branchDir, present[0]) : null;
@@ -370,7 +365,7 @@ export function createSubagentManager({
 
   function resolveRunCwd(run, parentSession) {
     const parent = parentSession ?? getSession(run.parent);
-    return run.cwd ?? parent?.sessionManager?.getCwd() ?? process.cwd();
+    return run.cwd ?? run.bindingCwd ?? parent?.sessionManager?.getCwd() ?? process.cwd();
   }
 
   function transcriptPathFor(run) {
@@ -543,7 +538,11 @@ export function createSubagentManager({
     }
   }
 
-  async function runWorkflow(parentAgentId, spec, { onUpdate, signal, container = null } = {}) {
+  async function runWorkflow(
+    parentAgentId,
+    spec,
+    { onUpdate, signal, container = null, cwd: bindingCwd = null } = {},
+  ) {
     const parent = getSession(parentAgentId);
     if (!parent) throw new Error('parent session is not live');
     const cwd = parent?.sessionManager?.getCwd?.() ?? process.cwd();
@@ -749,6 +748,7 @@ export function createSubagentManager({
             mode: node.mode ?? 'read',
             branch: node.branch ?? null,
             container: container ?? null,
+            bindingCwd: bindingCwd ?? null,
             nodeId,
             item: item ?? null,
             status: 'queued',
@@ -1107,7 +1107,7 @@ export function createSubagentManager({
     });
   }
 
-  function buildWorkflowTool(agentId, { container = null } = {}) {
+  function buildWorkflowTool(agentId, { container = null, cwd = null } = {}) {
     return sdk.defineTool({
       name: 'workflow',
       label: 'Workflow',
@@ -1140,7 +1140,7 @@ export function createSubagentManager({
         ),
       }),
       async execute(_id, params, signal, onUpdate) {
-        const r = await runWorkflow(agentId, params.spec, { onUpdate, signal, container });
+        const r = await runWorkflow(agentId, params.spec, { onUpdate, signal, container, cwd });
         const head = r.ok
           ? `workflow '${r.name}' completed`
           : `workflow '${r.name}' did not complete: ${r.error}`;
@@ -1285,6 +1285,11 @@ export function createSubagentManager({
           );
         }
         const wantedEnv = typeof params?.env === 'string' && params.env.trim() ? params.env.trim() : null;
+        if (wantedEnv && !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(wantedEnv)) {
+          throw new Error(
+            `ask failed for ${name}: invalid env '${wantedEnv}' (letters, digits, - and _); 'main' for the main checkouts`,
+          );
+        }
         const recordedEnv =
           existed && typeof recorded.env === 'string' && recorded.env.trim() ? recorded.env : 'main';
         if (existed && wantedEnv && wantedEnv !== recordedEnv) {
@@ -1308,8 +1313,11 @@ export function createSubagentManager({
           }
           const worktree = primaryWorktreeFor(binding);
           if (!worktree) {
+            const base = envsRoot();
             throw new Error(
-              `ask failed for ${name}: env '${binding}' has no repository worktree under ${path.join(envsRoot(), binding)}/`,
+              base
+                ? `ask failed for ${name}: env '${binding}' has no repository worktree under ${path.join(base, binding)}/`
+                : `ask failed for ${name}: ${noWorkspaceError()}`,
             );
           }
           compCwd = worktree;
@@ -1337,7 +1345,8 @@ export function createSubagentManager({
         const tools = [...new Set([...builtinTools, ...granted])];
         const customTools = [];
         for (const t of granted) {
-          if (t === 'workflow') customTools.push(buildWorkflowTool(agentId, { container: boundContainer }));
+          if (t === 'workflow')
+            customTools.push(buildWorkflowTool(agentId, { container: boundContainer, cwd: compCwd }));
           else if (t === 'forum-read') customTools.push(buildForumReadTool());
           else if (t === 'forum-write') customTools.push(buildForumWriteTool({ agentId }));
           else if (t === 'url-read') customTools.push(buildUrlReadTool({ forumStore, sessionsRoot }));
@@ -1520,9 +1529,7 @@ export function createSubagentManager({
     });
   }
 
-  function toolsFor(agentId, { capability = null, cwd = null } = {}) {
-    void capability;
-    void cwd;
+  function toolsFor(agentId) {
     const workflowTool = buildWorkflowTool(agentId);
     return [
       workflowTool,

@@ -9,7 +9,7 @@
 
 ## pi-agent-studio CLI notes
 
-- **Single stack (law: PAEP-0009).** One container, one deployment: the CLI targets the local deployment implicitly — no `-i`, no instance registry; the `init`/`instance`/`worktree` command families are gone (creating environments is the `env` tool's job, PAEP-0008).
+- **Single stack (law: PAEP-0009).** One container, one deployment: the CLI targets the local deployment implicitly — no `-i`, no instance registry; the `init`/`instance`/`worktree` command families are gone (creating environments is the `env-management` skill's job, PAEP draft-env-management).
 - Ports are fixed: web from `settings.json` `webPort` (default 17000), backend loopback fixed (default 7494); the host differentiates deployments through port mapping and container naming.
 - `daemon` — the container entrypoint (compose `command:` runs it): brings the stack up with `up` semantics, then supervises liveness only (retry budget and gave-up semantics: the `pi-studio-services` skill; the law: PAEP-0009 §2/§5). SIGTERM/SIGINT → graceful `down`, exit 0; the daemon owns no product state and respects the state lock.
 - Config precedence: CLI args > `PI_STUDIO_*` env > `settings.json` (the config home) > defaults; service wiring is argv-only — nothing is injected into the service environ.

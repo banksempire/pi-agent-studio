@@ -184,7 +184,7 @@ function seedBashSession(fileName, userText) {
         toolCallId: `call-${fileName}`,
         toolName: 'bash',
         isError: false,
-        content: [{ type: 'text', text: '[sf-dev-env-x]\nexit 0' }],
+        content: [{ type: 'text', text: '[sf-dev-env-x]\ntypecheck clean' }],
         timestamp: T0 + 3000,
       },
     }),

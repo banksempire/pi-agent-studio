@@ -1,6 +1,6 @@
 ---
 name: development-pipeline
-description: "One development pipeline with three ways in: small work the consultant does directly, a feature through the PDCA loop, an unknown-cause bug through the debug loop. The consultant interviews, records and hands off; the coordinator companion runs the loop from env add to the exit report. Use for big or high-blast-radius work (eg. a new capability, a cross-cutting refactor), when the user asks for PDCA or debug, and for bugs whose root cause is unknown; skip for small work with a known cause (fix directly - the regression-test + mutation-check rule still applies)."
+description: "One development pipeline with three ways in: small work the consultant does directly, a feature through the PDCA loop, an unknown-cause bug through the debug loop. The consultant interviews, records and hands off; the coordinator companion runs the loop from the environment the consultant creates to the exit report. Use for big or high-blast-radius work (eg. a new capability, a cross-cutting refactor), when the user asks for PDCA or debug, and for bugs whose root cause is unknown; skip for small work with a known cause (fix directly - the regression-test + mutation-check rule still applies)."
 ---
 
 # Development pipeline
@@ -13,8 +13,8 @@ The loop's files, so that a coordinator who runs out of context can be replaced 
 
 | File | Where | Written by | Read by | Lives |
 |---|---|---|---|---|
-| `ledger.md` | the dev worktree of the main repository, uncommitted | the coordinator, after every result | a fresh coordinator, first of all; the `reviewer` of a fix | until `env rm` |
-| `plan.md` (PDCA) | the same place, uncommitted | the coordinator, once in Plan | each `coder` (its prompt names the file); the `reviewer` | until `env rm` |
+| `ledger.md` | the dev worktree of the main repository, uncommitted | the coordinator, after every result | a fresh coordinator, first of all; the `reviewer` of a fix | until the environment is removed |
+| `plan.md` (PDCA) | the same place, uncommitted | the coordinator, once in Plan | each `coder` (its prompt names the file); the `reviewer` | until the environment is removed |
 | formal documents | on the branch, committed, per the code base's convention | the coordinator | the `reviewer`, the owner | permanent |
 | the record | per the code base's convention | the consultant | everyone | permanent |
 | progress replies | under the record | the coordinator | the consultant, a fresh coordinator | permanent |
@@ -43,8 +43,8 @@ The single next action.
 
 Read on demand; a line's keywords name when.
 
-- **`reference/pdca-loop.md`** — a feature or a direction change, from `env add` through Plan, Do, Check, Act and the exit report
-- **`reference/debug-loop.md`** — an unknown-cause bug, from `env add` through Observe, Hypothesis, Test, Fix, Verify and the exit report
+- **`reference/pdca-loop.md`** — a feature or a direction change, from the environment's creation through Plan, Do, Check, Act and the exit report
+- **`reference/debug-loop.md`** — an unknown-cause bug, from the environment's creation through Observe, Hypothesis, Test, Fix, Verify and the exit report
 - **`reference/verification.md`** — before a mutation check on a small direct fix, before dispatching a fix reviewer, before reporting small work that amends an EP or deletes content
 - **`reference/forum-record.md`** — the record is a forum topic: anatomy, status tags, go verdict, the coordinator's posts, merge and flip post
 - **`reference/debate.md`** — a report leaves doubts, a plan shows a flaw, a finding needs a decision

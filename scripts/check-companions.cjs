@@ -1291,6 +1291,12 @@ async function main() {
     args: { command: 'echo inherited' },
   });
   appendChildRule({
+    match: 'BASH IN THE COMPANION DIR',
+    behavior: 'call-tool',
+    tool: 'bash',
+    args: { command: 'echo inherited-cwd' },
+  });
+  appendChildRule({
     match: 'ENV-INHERIT',
     behavior: 'call-tool',
     tool: 'workflow',
@@ -1305,6 +1311,13 @@ async function main() {
             thinking: 'off',
             mode: 'write',
             cwd: path.join(TMP, '.branch', 'other', 'tasks', 't2'),
+          },
+          {
+            id: 'c',
+            prompt: 'BASH IN THE COMPANION DIR',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
           },
         ],
       },
@@ -1395,6 +1408,15 @@ async function main() {
       inheritArgv ?? null,
       envChildBashResult?.message ?? null,
     ]),
+  );
+  const inheritCwdRe = new RegExp(
+    `^exec -e PI_SANDBOX_EXEC_ID=[0-9a-f-]{36} -w ${envWorktree.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} sf-dev-x bash -lc echo inherited-cwd$`,
+  );
+  const inheritCwdArgv = dockerArgvLines().find((l) => inheritCwdRe.test(l));
+  report(
+    "a companion's workflow child without a cwd runs in the companion's worktree, not the main session's",
+    Boolean(inheritCwdArgv),
+    JSON.stringify(dockerArgvLines().filter((l) => l.includes('inherited-cwd'))),
   );
   const writerRecs = childSessions().filter((s) => s.file === compFileFor('writer'));
   report(

@@ -154,7 +154,7 @@ async function writeSuiteSettings(root, opts = {}) {
 function spawnStackProc(spawn, stamp, cmd, args, opts = {}) {
   if (process.env.STUDIO_BOX === 'cockpit') {
     console.error(
-      '[suite-stack] STUDIO_BOX=cockpit — suites belong in a sandbox (use the sandbox tool / env-managed dev box)',
+      '[suite-stack] STUDIO_BOX=cockpit — suites belong in a dev box (the env-management skill creates one; sessions inside it run bash there)',
     );
   }
   return spawn(cmd, args, {

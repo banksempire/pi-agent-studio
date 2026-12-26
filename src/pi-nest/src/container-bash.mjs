@@ -99,7 +99,7 @@ export async function containerState(container, signal) {
     child.stdout.on('data', (d) => {
       out += d;
     });
-    child.on('error', () => finish(null));
+    child.on('error', (e) => finish(e?.code === 'ENOENT' ? 'no-docker' : null));
     child.on('close', (code) => finish(code === 0 ? out.trim() : null));
     if (signal?.aborted) onAbort();
     else signal?.addEventListener('abort', onAbort, { once: true });
@@ -256,7 +256,7 @@ export function buildContainerBashTool({ cwd, container = null } = {}) {
         throw new Error(
           `bash: cannot resolve a dev box from '${execCwd}' — the rule is a session cwd under ${
             envsRoot() ?? '<workspace>/.branch'
-          }/<branch>/… → sf-dev-<branch>; pass container explicitly, or create a dev environment through the env-management skill first`,
+          }/<branch>/… → sf-dev-<branch>; create a dev environment through the env-management skill first`,
         );
       }
       const killSwitch = new AbortController();
@@ -275,6 +275,11 @@ export function buildContainerBashTool({ cwd, container = null } = {}) {
         const state = await containerState(target, killSwitch.signal);
         if (signal?.aborted) throw new Error('aborted');
         if (timedOutBeforeExec) throw new Error(`timeout:${timeoutSec}`);
+        if (state === 'no-docker') {
+          throw new Error(
+            `bash: no docker CLI on this host — the container bash needs docker; run on a docker host, or create a dev environment through the env-management skill first`,
+          );
+        }
         if (state !== 'running') {
           throw new Error(
             `bash ${target} is not running (${state ?? 'absent'}) — create a dev environment through the env-management skill first, or ask the agent that spawned you to`,
@@ -322,7 +327,13 @@ export function buildContainerBashTool({ cwd, container = null } = {}) {
     }
   };
   if (tool.parameters?.properties?.timeout) {
-    tool.parameters.properties.timeout.description = 'Timeout in seconds (default 600)';
+    tool.parameters = {
+      ...tool.parameters,
+      properties: {
+        ...tool.parameters.properties,
+        timeout: { ...tool.parameters.properties.timeout, description: 'Timeout in seconds (default 600)' },
+      },
+    };
   }
   return tool;
 }

@@ -26,7 +26,7 @@ Check the code, the EPs, the conventions and the forum before asking, so every q
 
 ### A debug job
 
-Skip the interview. Hand off the exact symptoms and environment facts in one `ask` naming the `debug` loop and a branch name: the exact failure (error message, stack trace, exit code, wrong output), commit SHA, dependency versions, runtime, config flags, sample payload or seed, and the failing service or suite.
+Skip the interview. Create the environment through the `env-management` skill (`add <branch>` from your host bash), then hand off the exact symptoms and environment facts in one `ask` naming the `debug` loop, the branch name and `env: <branch>`: the exact failure (error message, stack trace, exit code, wrong output), commit SHA, dependency versions, runtime, config flags, sample payload or seed, and the failing service or suite.
 
 ### Merge and teardown (owner-ordered only)
 

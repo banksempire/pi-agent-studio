@@ -5081,6 +5081,7 @@ async function containerBashTests() {
       '#!/bin/sh',
       'case "$1" in',
       '  inspect)',
+      `    if [ -f ${JSON.stringify(DOCKER_STATE)} ] && [ "$(cat ${JSON.stringify(DOCKER_MODE)} 2>/dev/null)" = daemon-down ]; then echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2; exit 1; fi`,
       `    if [ -f ${JSON.stringify(DOCKER_STATE)} ]; then cat ${JSON.stringify(DOCKER_STATE)}; exit 0; fi`,
       '    exit 1',
       '    ;;',
@@ -5275,6 +5276,35 @@ async function containerBashTests() {
         stoppedText.includes('(exited)'),
       stoppedText.slice(0, 160),
     );
+    setDockerMode('daemon-down');
+    appendChildRule({
+      match: 'daemon down probe',
+      behavior: 'call-tool',
+      tool: 'bash',
+      args: { command: 'echo daemon' },
+    });
+    await manager.runWorkflow(boxParentId, {
+      name: 'daemon-down',
+      nodes: [
+        {
+          id: 'd',
+          prompt: 'daemon down probe',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+          mode: 'write',
+          cwd: path.join(BOX_WS, '.branch', 'env-b', 'tasks', 't3'),
+        },
+      ],
+    });
+    const daemonText = String(boxToolResult('d.')?.content?.[0]?.text ?? '');
+    report(
+      'an unreachable docker daemon is named as missing docker, never as an absent container',
+      daemonText.startsWith('[sf-dev-env-b]') &&
+        daemonText.includes('no docker CLI on this host') &&
+        !daemonText.includes('(absent)'),
+      daemonText.slice(0, 160),
+    );
+    setDockerMode(null);
     setDockerState('running');
     setDockerMode('hang');
     appendChildRule({

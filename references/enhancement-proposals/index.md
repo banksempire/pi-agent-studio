@@ -15,12 +15,12 @@ PAEP (pi-agent-studio Enhancement Proposal) is the series for direction changes 
 | 0006 | Serve models from one catalog | accepted | standards |
 | 0007 | Standalone PAS with an embedded pi engine | accepted | standards |
 | 0008 | Agent execution environments: env and sandbox tools | accepted | standards |
-| 0009 | Deployment daemon and single-stack CLI | accepted | standards |
+| 0009 | Deployment daemon and single-stack CLI | wip | standards |
 | 0010 | XDG base directory layout and code root | accepted | standards |
-| 0011 | Publish review ports from dev-branch boxes | accepted | standards |
+| 0011 | Publish review ports from dev-branch boxes | wip | standards |
 | 0012 | Internal URL addressing and url-read | accepted | standards |
-| 0013 | Companion agents and the role team | accepted | standards |
+| 0013 | Companion agents and the role team | wip | standards |
 | 0014 | Roles live in skills | rejected | standards |
-| 0015 | Roles are markdown files; session role | accepted | standards |
+| 0015 | Roles are markdown files; session role | wip | standards |
 | 0016 | LLM request worker pool | accepted | standards |
 | 0017 |instruction-writing; doc-management = EPs| accepted | process |

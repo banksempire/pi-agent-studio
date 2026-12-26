@@ -1292,13 +1292,13 @@ export function createSubagentManager({
         }
         const recordedEnv =
           existed && typeof recorded.env === 'string' && recorded.env.trim() ? recorded.env : null;
-        if (existed && wantedEnv && wantedEnv !== recordedEnv) {
-          throw new Error(`ask failed for ${name}: companion exists; env is only for the first ask`);
-        }
         if (existed && !recordedEnv) {
           throw new Error(
             `ask failed for ${name}: companion recorded before env bindings existed — ask a new name with env (a coordinator resumes from the ledger)`,
           );
+        }
+        if (existed && wantedEnv && wantedEnv !== recordedEnv) {
+          throw new Error(`ask failed for ${name}: companion exists; env is only for the first ask`);
         }
         const binding = existed ? recordedEnv : wantedEnv;
         if (!binding) {

@@ -34,7 +34,8 @@ publishes review ports. Every step rolls back on failure, including a half-creat
   A missing file means no settings; malformed JSON fails loud naming the file.
 - **Container**: created iff a selected repository declares `sandbox.image` (first declaration
   wins; memory from the first declaration, else `8g`; `--image`/`--memory` override). `--no-sandbox`
-  skips the container and every docker call; `--sandbox` forces one (and fails loud without an
+  skips the container and every docker call (such an environment cannot be handed off
+  through `ask`: a companion binds only to a running box); `--sandbox` forces one (and fails loud without an
   image).
 - **The narrowed mount**: the container mounts exactly the branch directory `.branch/<name>/`
   (read-write, same path), each selected repository's `.git` (read-write, same path —
@@ -45,7 +46,8 @@ publishes review ports. Every step rolls back on failure, including a half-creat
   points every git call inside the box at it through a `core.hooksPath` override (`GIT_CONFIG_*`
   container env). It refuses every ref update except `refs/heads/<name>`, `refs/heads/<name>-task-*`,
   top-level pseudo-refs (`HEAD`, `ORIG_HEAD`, …) and the local scratch refs (`refs/stash`, `refs/bisect/*`,
-  `refs/rewritten/*` — `git stash` and `git bisect` stay usable) — a refusal names the ref on stderr — and only
+  `refs/rewritten/*` — `git stash`, `git bisect` and rebase stay usable) — a refusal names the ref on stderr;
+  it sees transactions only, so a rename, a copy or a local push creates its new name unrefused — and only
   inside the workspace's repositories (those whose `.git` lives under the workspace root, outside
   `.branch/`), so test fixtures are untouched. Bypassable by design; not adversary-grade.
 - **Review ports**: one per app named in the selected repositories' `ports` settings, the lowest

@@ -11,6 +11,8 @@ const TERM_GRACE_MS = 500;
 const KILL_ESCALATE_MS = 2000;
 const KILL_CLOSE_BEAT_MS = 150;
 const INSPECT_TIMEOUT_MS = 15_000;
+const DAEMON_UNREACHABLE_RE =
+  /Cannot connect to the Docker daemon|error during connect|Is the docker daemon running|permission denied while trying to connect/i;
 
 const REMOTE_KILL_SCRIPT = [
   'id="$1"',
@@ -75,9 +77,10 @@ function kill9(child) {
 export async function containerState(container, signal) {
   return await new Promise((resolve, reject) => {
     const child = spawn('docker', ['inspect', '-f', '{{.State.Status}}', container], {
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
+    let err = '';
     let settled = false;
     const finish = (value, error) => {
       if (settled) return;
@@ -99,8 +102,13 @@ export async function containerState(container, signal) {
     child.stdout.on('data', (d) => {
       out += d;
     });
+    child.stderr.on('data', (d) => {
+      err += d;
+    });
     child.on('error', () => finish('no-docker'));
-    child.on('close', (code) => finish(code === 0 ? out.trim() : null));
+    child.on('close', (code) =>
+      finish(code === 0 ? out.trim() : DAEMON_UNREACHABLE_RE.test(err) ? 'no-docker' : null),
+    );
     if (signal?.aborted) onAbort();
     else signal?.addEventListener('abort', onAbort, { once: true });
   });

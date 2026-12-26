@@ -37,7 +37,7 @@ async function main() {
       resolveTierConfig: () => ({ high: { model: 'stub/stub-pro', thinking: 'high' } }),
     });
     const byName = new Map();
-    for (const tool of [...manager.toolsFor('parent-1')]) {
+    for (const tool of manager.toolsFor('parent-1')) {
       const { execute, ...def } = tool;
       byName.set(def.name, def);
     }

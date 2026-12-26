@@ -8,7 +8,7 @@ PAEP (pi-agent-studio Enhancement Proposal) is the series for direction changes 
 |---|---|---|---|
 | 0000 | The pi-agent-studio documentation convention | accepted | process |
 | 0001 | Adopt the shell of pi on StudioFramework | accepted | process |
-| 0002 | Build the sub-agent engine | wip | standards |
+| 0002 |Build the sub-agent engine| accepted | standards |
 | 0003 | Govern sub-agent conduct | accepted | standards |
 | 0004 | Give agents a forum | accepted | standards |
 | 0005 | Schedule jobs in the backend | accepted | standards |
@@ -23,4 +23,4 @@ PAEP (pi-agent-studio Enhancement Proposal) is the series for direction changes 
 | 0014 | Roles live in skills | rejected | standards |
 | 0015 | Roles are markdown files; session role | accepted | standards |
 | 0016 | LLM request worker pool | accepted | standards |
-| 0017 | instruction-writing; doc-management = EPs | wip | process |
+| 0017 |instruction-writing; doc-management = EPs| accepted | process |

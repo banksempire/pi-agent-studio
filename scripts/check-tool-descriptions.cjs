@@ -29,8 +29,6 @@ function runGuard(file) {
 
 async function main() {
   const { createSubagentManager } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
-  const { buildEnvTool } = await import(pathToFileURL(path.join(NEST, 'env-manager.mjs')).href);
-  const { buildSandboxTool } = await import(pathToFileURL(path.join(NEST, 'sandbox-tool.mjs')).href);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tool-descriptions-'));
   try {
     const manager = createSubagentManager({
@@ -39,7 +37,7 @@ async function main() {
       resolveTierConfig: () => ({ high: { model: 'stub/stub-pro', thinking: 'high' } }),
     });
     const byName = new Map();
-    for (const tool of [...manager.toolsFor('parent-1'), buildSandboxTool(tmp), buildEnvTool()]) {
+    for (const tool of [...manager.toolsFor('parent-1')]) {
       const { execute, ...def } = tool;
       byName.set(def.name, def);
     }
@@ -47,9 +45,8 @@ async function main() {
     const names = defs.map((d) => d.name);
     console.log('main tool definitions');
     report(
-      'the seven main tools reach the guard by name',
-      JSON.stringify(names) ===
-        JSON.stringify(['ask', 'env', 'forum-read', 'forum-write', 'sandbox', 'url-read', 'workflow']),
+      'the five main tools reach the guard by name',
+      JSON.stringify(names) === JSON.stringify(['ask', 'forum-read', 'forum-write', 'url-read', 'workflow']),
       names,
     );
 
@@ -65,7 +62,7 @@ async function main() {
     );
     report(
       'every shipped tool was checked (seven checks per tool)',
-      /^49 checks, 0 failures$/.test(summary),
+      /^35 checks, 0 failures$/.test(summary),
       summary,
     );
 
@@ -73,9 +70,7 @@ async function main() {
     const bad = path.join(tmp, 'bad.json');
     fs.writeFileSync(
       bad,
-      JSON.stringify([
-        { ...defs.find((d) => d.name === 'env'), promptSnippet: 'env: create, list and remove' },
-      ]),
+      JSON.stringify([{ ...defs.find((d) => d.name === 'ask'), promptSnippet: 'ask: talk to a companion' }]),
     );
     const red = runGuard(bad);
     report(

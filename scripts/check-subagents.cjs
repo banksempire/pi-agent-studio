@@ -964,9 +964,9 @@ async function managerTests() {
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
   report('SUBAGENTS_DIRNAME', SUBAGENTS_DIRNAME === '_subagents');
   report(
-    'CHILD_TOOLS carries forum-read and sandbox without forum-write; write tools derive from it',
-    CHILD_TOOLS.join(',') === 'read,grep,find,ls,forum-read,sandbox' &&
-      CHILD_TOOLS_WRITE.join(',') === 'read,grep,find,ls,forum-read,sandbox,edit,write,bash',
+    'CHILD_TOOLS carries forum-read and bash without forum-write; write tools derive from it',
+    CHILD_TOOLS.join(',') === 'read,grep,find,ls,forum-read,bash' &&
+      CHILD_TOOLS_WRITE.join(',') === 'read,grep,find,ls,forum-read,bash,edit,write',
     `${CHILD_TOOLS.join(',')} | ${CHILD_TOOLS_WRITE.join(',')}`,
   );
 
@@ -1101,7 +1101,7 @@ async function managerTests() {
   const runBooks = () =>
     readChildRuns('parent-1').map((r) => ({ run: r, book: transcriptEntries(r.transcript)[1] ?? null }));
   report(
-    'the second entry of each transcript is the subagent-run bookkeeping carrying all 13 fields',
+    'the second entry of each transcript is the subagent-run bookkeeping carrying all 14 fields',
     runBooks().every(
       ({ book }) =>
         book?.type === 'custom' &&
@@ -1109,6 +1109,7 @@ async function managerTests() {
         JSON.stringify(Object.keys(book.data).sort()) ===
           JSON.stringify([
             'branch',
+            'container',
             'item',
             'kind',
             'label',
@@ -1510,14 +1511,13 @@ async function managerTests() {
   const wfRec = childSessionRecords().at(-1);
   report(
     'write child receives hands tools',
-    Array.isArray(wfRec?.tools) &&
-      wfRec.tools.join(',') === 'read,grep,find,ls,forum-read,sandbox,edit,write,bash',
+    Array.isArray(wfRec?.tools) && wfRec.tools.join(',') === 'read,grep,find,ls,forum-read,bash,edit,write',
     JSON.stringify(wfRec?.tools),
   );
   report(
-    'read child allowlist carries forum-read and never forum-write',
+    'read child allowlist carries forum-read and bash and never forum-write',
     childSessionRecords().some(
-      (s) => Array.isArray(s.tools) && s.tools.join(',') === 'read,grep,find,ls,forum-read,sandbox',
+      (s) => Array.isArray(s.tools) && s.tools.join(',') === 'read,grep,find,ls,forum-read,bash',
     ),
     JSON.stringify(childSessionRecords().map((s) => s.tools)),
   );
@@ -3960,24 +3960,32 @@ async function managerTests() {
     const childCustomTools = () =>
       childSessionRecords().filter((s) => Array.isArray(s.customTools) && s.customTools.length > 0);
     report(
-      'store-backed children receive exactly the main-shaped forum-read as their only custom tool',
+      'store-backed children receive exactly the main-shaped forum-read and the container bash as custom tools',
       childCustomTools().length > 0 &&
-        childCustomTools().every((s) => s.customTools.map((t) => t.name).join(',') === 'forum-read'),
+        childCustomTools().every((s) => s.customTools.some((t) => t.name === 'bash')) &&
+        childCustomTools()
+          .filter((s) => s.customTools.some((t) => t.name === 'forum-read'))
+          .every((s) => s.customTools.map((t) => t.name).join(',') === 'forum-read,bash'),
       JSON.stringify(childCustomTools().map((s) => s.customTools.map((t) => t.name))),
     );
     report(
       'child forum-read is the main-shaped board tool (no run-thread params)',
-      childCustomTools().every((s) => commandUnion(s.customTools[0]) === 'topics,show,search,digest,tags'),
+      childCustomTools()
+        .filter((s) => s.customTools[0]?.name === 'forum-read')
+        .every((s) => commandUnion(s.customTools[0]) === 'topics,show,search,digest,tags'),
       JSON.stringify(childCustomTools().map((s) => commandUnion(s.customTools[0]))),
     );
     report(
-      'write-mode child without a store carries no custom tools',
+      'write-mode child without a store carries exactly the container bash as its custom tool',
       childSessionRecords().some(
         (s) =>
           Array.isArray(s.tools) &&
-          s.tools.join(',') === 'read,grep,find,ls,forum-read,sandbox,edit,write,bash' &&
+          s.tools.join(',') === 'read,grep,find,ls,forum-read,bash,edit,write' &&
           Array.isArray(s.customTools) &&
-          s.customTools.length === 0,
+          s.customTools.length === 1 &&
+          s.customTools[0]?.name === 'bash' &&
+          s.customTools[0]?.parameters?.properties?.timeout?.description ===
+            'Timeout in seconds (default 600)',
       ),
     );
     const reportTranscripts = readChildRuns('parent-1').map((r) =>
@@ -5048,11 +5056,326 @@ async function httpTests() {
   }
 }
 
+async function containerBashTests() {
+  console.log('container bash (fake docker on PATH)');
+  const { createSubagentManager } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
+  const { setEnvWorkspaceRoot } = await import(pathToFileURL(path.join(NEST, 'workspace-root.mjs')).href);
+  const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
+  const prevPath = process.env.PATH;
+  const BIN_DIR = path.join(TMP, 'box-bins');
+  const BASH_LOG = path.join(STUB_STATE_DIR, 'host-bash.log');
+  const DOCKER_STATE = path.join(STUB_STATE_DIR, 'box-docker-state');
+  const DOCKER_ARGV_LOG = path.join(STUB_STATE_DIR, 'box-docker-argv.log');
+  const DOCKER_MODE = path.join(STUB_STATE_DIR, 'box-docker-mode');
+  fs.rmSync(BASH_LOG, { force: true });
+  fs.rmSync(DOCKER_ARGV_LOG, { force: true });
+  fs.mkdirSync(BIN_DIR, { recursive: true });
+  fs.writeFileSync(
+    path.join(BIN_DIR, 'bash'),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(BASH_LOG)}\nexit 127\n`,
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(
+    path.join(BIN_DIR, 'docker'),
+    [
+      '#!/bin/sh',
+      'case "$1" in',
+      '  inspect)',
+      `    if [ -f ${JSON.stringify(DOCKER_STATE)} ]; then cat ${JSON.stringify(DOCKER_STATE)}; exit 0; fi`,
+      '    exit 1',
+      '    ;;',
+      '  exec)',
+      `    printf '%s\\n' "$*" >> ${JSON.stringify(DOCKER_ARGV_LOG)}`,
+      `    case "$(cat ${JSON.stringify(DOCKER_MODE)} 2>/dev/null)" in`,
+      '      hang) echo streaming; sleep 30 ;;',
+      '      fail) echo boom; exit 1 ;;',
+      '      *) echo box-output; exit 0 ;;',
+      '    esac',
+      '    ;;',
+      '  *) exit 0 ;;',
+      'esac',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  process.env.PATH = `${BIN_DIR}:${prevPath}`;
+  const setDockerState = (state) => {
+    if (state === null) fs.rmSync(DOCKER_STATE, { force: true });
+    else fs.writeFileSync(DOCKER_STATE, `${state}\n`);
+  };
+  const setDockerMode = (mode) => {
+    if (mode === null) fs.rmSync(DOCKER_MODE, { force: true });
+    else fs.writeFileSync(DOCKER_MODE, `${mode}\n`);
+  };
+  const dockerArgvLines = () =>
+    fs.existsSync(DOCKER_ARGV_LOG)
+      ? fs.readFileSync(DOCKER_ARGV_LOG, 'utf8').split('\n').filter(Boolean)
+      : [];
+  const BOX_WS = path.join(TMP, 'box-ws');
+  fs.mkdirSync(path.join(BOX_WS, 'pi-agent-studio', '.git'), { recursive: true });
+  fs.mkdirSync(path.join(BOX_WS, 'StudioFramework', '.git'), { recursive: true });
+  fs.mkdirSync(path.join(BOX_WS, '.branch'), { recursive: true });
+  setEnvWorkspaceRoot(BOX_WS);
+  const boxParentId = path.join(SESSIONS_ROOT, '--tmp--', 'box-parent.jsonl');
+  const boxDir = path.join(SESSIONS_ROOT, '_subagents', 'box-parent');
+  const parentSession = {
+    model: stub.STUB_RUNTIME_MODELS[0],
+    thinkingLevel: 'low',
+    modelRuntime: {
+      getAvailableSnapshot: () => stub.STUB_RUNTIME_MODELS,
+      getAvailable: async () => stub.STUB_RUNTIME_MODELS,
+    },
+    sessionManager: { getCwd: () => BOX_WS },
+  };
+  const manager = createSubagentManager({
+    sessionsRoot: SESSIONS_ROOT,
+    getSession: (id) => (id === boxParentId ? parentSession : null),
+    resolveTierConfig: () => ({
+      high: { model: 'stub/stub-pro', thinking: 'high' },
+      mid: { model: 'stub/stub-mini', thinking: 'off' },
+      low: { model: 'stub/stub-flash', thinking: 'low' },
+    }),
+  });
+  const boxChildRecords = () =>
+    fs
+      .readFileSync(path.join(STUB_STATE_DIR, 'subagent-sessions.jsonl'), 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l))
+      .filter((s) => String(s.file ?? '').startsWith(`${boxDir}${path.sep}`));
+  const boxToolResult = (stemFragment) => {
+    const file = fs
+      .readdirSync(boxDir)
+      .filter((f) => f.startsWith(`work.${stemFragment}`) && f.endsWith('.jsonl'))
+      .map((f) => path.join(boxDir, f))
+      .sort()
+      .at(-1);
+    if (!file) return null;
+    return (
+      fs
+        .readFileSync(file, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => {
+          try {
+            return JSON.parse(l);
+          } catch {
+            return null;
+          }
+        })
+        .find((e) => e?.message?.role === 'toolResult' && e?.message?.toolName === 'bash')?.message ?? null
+    );
+  };
+  const execArgvFor = (pattern) => dockerArgvLines().find((l) => pattern.test(l));
+  try {
+    setDockerState('running');
+    setDockerMode('log');
+    appendChildRule({
+      match: 'box bash probe',
+      behavior: 'call-tool',
+      tool: 'bash',
+      args: { command: 'echo hi' },
+    });
+    const nodeCwd = path.join(BOX_WS, '.branch', 'env-a', 'tasks', 't1');
+    const boxWf = await manager.runWorkflow(boxParentId, {
+      name: 'boxbash',
+      nodes: [
+        {
+          id: 'b',
+          prompt: 'box bash probe',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+          mode: 'write',
+          cwd: nodeCwd,
+        },
+      ],
+    });
+    report('a write node under an env dir completes with its bash call', boxWf.ok, boxWf.error);
+    const bashResult = boxToolResult('b.');
+    const boxArgv = execArgvFor(
+      /^exec -e PI_SANDBOX_EXEC_ID=[0-9a-f-]{36} -w .+ sf-dev-env-a bash -lc echo hi$/,
+    );
+    report(
+      "a write child's bash lands in the container: the result names sf-dev-env-a and docker exec carried the command",
+      String(bashResult?.content?.[0]?.text ?? '').startsWith('[sf-dev-env-a]') &&
+        String(bashResult?.content?.[0]?.text ?? '').includes('box-output') &&
+        Boolean(boxArgv) &&
+        boxArgv.includes(` -w ${nodeCwd} `),
+      JSON.stringify([bashResult?.content?.[0]?.text ?? null, boxArgv ?? null]),
+    );
+    report(
+      'the host never spawned the command: the fake bash first on PATH was never invoked',
+      !fs.existsSync(BASH_LOG),
+      fs.existsSync(BASH_LOG) ? fs.readFileSync(BASH_LOG, 'utf8').trim() : 'no log',
+    );
+    appendChildRule({ match: 'box read probe', behavior: 'reply', reply: 'read done' });
+    const boxReadWf = await manager.runWorkflow(boxParentId, {
+      name: 'boxread',
+      nodes: [{ id: 'r', prompt: 'box read probe', model: 'stub/stub-pro', thinking: 'off' }],
+    });
+    report('a read node completes', boxReadWf.ok, boxReadWf.error);
+    const readRec = boxChildRecords().find((s) => String(s.file ?? '').includes(`${path.sep}work.r.`));
+    report(
+      'a read child carries bash in tools and the container bash as its custom tool',
+      readRec?.tools?.join(',') === 'read,grep,find,ls,forum-read,bash' &&
+        JSON.stringify((readRec?.customTools ?? []).map((t) => t.name)) === '["bash"]',
+      JSON.stringify([readRec?.tools, (readRec?.customTools ?? []).map((t) => t.name)]),
+    );
+    appendChildRule({
+      match: 'box unresolved probe',
+      behavior: 'call-tool',
+      tool: 'bash',
+      args: { command: 'echo nope' },
+    });
+    await manager.runWorkflow(boxParentId, {
+      name: 'unresolved',
+      nodes: [
+        {
+          id: 'u',
+          prompt: 'box unresolved probe',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+          mode: 'write',
+          cwd: path.join(TMP, 'elsewhere'),
+        },
+      ],
+    });
+    const unresolvedText = String(boxToolResult('u.')?.content?.[0]?.text ?? '');
+    report(
+      'a child whose cwd resolves no box fails with the cannot-resolve error',
+      unresolvedText.includes('cannot resolve a dev box') &&
+        unresolvedText.includes(path.join(TMP, 'elsewhere')),
+      unresolvedText.slice(0, 160),
+    );
+    setDockerState('exited');
+    appendChildRule({
+      match: 'box stopped probe',
+      behavior: 'call-tool',
+      tool: 'bash',
+      args: { command: 'echo stopped' },
+    });
+    await manager.runWorkflow(boxParentId, {
+      name: 'stopped',
+      nodes: [
+        {
+          id: 's',
+          prompt: 'box stopped probe',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+          mode: 'write',
+          cwd: path.join(BOX_WS, '.branch', 'env-b', 'tasks', 't3'),
+        },
+      ],
+    });
+    const stoppedText = String(boxToolResult('s.')?.content?.[0]?.text ?? '');
+    report(
+      'a not-running box fails the bash call naming the container and state',
+      stoppedText.startsWith('[sf-dev-env-b]') &&
+        stoppedText.includes('is not running') &&
+        stoppedText.includes('(exited)'),
+      stoppedText.slice(0, 160),
+    );
+    setDockerState('running');
+    setDockerMode('hang');
+    appendChildRule({
+      match: 'box hang probe',
+      behavior: 'call-tool',
+      tool: 'bash',
+      args: { command: 'echo hang', timeout: 1 },
+    });
+    await manager.runWorkflow(boxParentId, {
+      name: 'boxhang',
+      nodes: [
+        {
+          id: 'h',
+          prompt: 'box hang probe',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+          mode: 'write',
+          cwd: path.join(BOX_WS, '.branch', 'env-c', 'tasks', 't4'),
+        },
+      ],
+    });
+    const hangText = String(boxToolResult('h.')?.content?.[0]?.text ?? '');
+    report(
+      'a hanging docker exec rejects with the wrapper timeout message after the model timeout',
+      hangText.startsWith('[sf-dev-env-c]') && hangText.includes('Command timed out after 1 seconds'),
+      hangText.slice(0, 160),
+    );
+    appendChildRule({
+      match: 'box abort probe',
+      behavior: 'call-tool',
+      tool: 'bash',
+      args: { command: 'echo abortme' },
+    });
+    const abortWf = manager.runWorkflow(boxParentId, {
+      name: 'boxabort',
+      nodes: [
+        {
+          id: 'a',
+          prompt: 'box abort probe',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+          mode: 'write',
+          cwd: path.join(BOX_WS, '.branch', 'env-d', 'tasks', 't5'),
+        },
+      ],
+    });
+    abortWf.catch(() => {});
+    await delay(400);
+    report(
+      'abortForParent reaches the running box bash',
+      manager.abortForParent(boxParentId) === 1,
+      String(manager.list({ session: boxParentId }).map((r) => [r.id, r.status])),
+    );
+    await abortWf.catch(() => {});
+    const abortText = String(boxToolResult('a.')?.content?.[0]?.text ?? '');
+    report(
+      'an aborted caller rejects the box bash with the wrapper abort message',
+      abortText.startsWith('[sf-dev-env-d]') && abortText.includes('Command aborted'),
+      abortText.slice(0, 160),
+    );
+    setDockerMode('fail');
+    appendChildRule({
+      match: 'box fail probe',
+      behavior: 'call-tool',
+      tool: 'bash',
+      args: { command: 'echo failing' },
+    });
+    await manager.runWorkflow(boxParentId, {
+      name: 'boxfail',
+      nodes: [
+        {
+          id: 'f',
+          prompt: 'box fail probe',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+          mode: 'write',
+          cwd: path.join(BOX_WS, '.branch', 'env-e', 'tasks', 't6'),
+        },
+      ],
+    });
+    const failText = String(boxToolResult('f.')?.content?.[0]?.text ?? '');
+    report(
+      'a non-zero container exit is reported as an exit line on the result',
+      failText.startsWith('[sf-dev-env-e]') &&
+        failText.includes('Command exited with code 1') &&
+        /\nexit 1$/.test(failText),
+      failText.slice(0, 200),
+    );
+  } finally {
+    setDockerMode(null);
+    process.env.PATH = prevPath;
+    fs.rmSync(boxDir, { recursive: true, force: true });
+  }
+}
+
 (async () => {
   console.log('check:subagents');
   await engineTests();
   await compatTests();
   await managerTests();
+  await containerBashTests();
   await cliGcTests();
   await httpTests();
   if (failed) console.log('check:subagents FAILED');

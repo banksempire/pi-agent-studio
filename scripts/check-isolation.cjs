@@ -282,7 +282,7 @@ function writeProbes() {
       `const { buildSessionResourceLoader } = await import(${JSON.stringify(SKILLS_INJECTION)});`,
       'const loader = await buildSessionResourceLoader(process.env.PROJ_CWD);',
       'const { skills, diagnostics } = loader.getSkills();',
-      `const wanted = ['development-pipeline', 'instruction-writing', 'pi-studio-services', 'forum'];`,
+      `const wanted = ['development-pipeline', 'instruction-writing', 'pi-studio-services', 'forum', 'env-management'];`,
       'console.log(JSON.stringify({',
       '  names: skills.map((s) => s.name),',
       '  hits: Object.fromEntries(wanted.map((w) => {',
@@ -313,7 +313,7 @@ function writeProbes() {
       '  noContextFiles: loader.noContextFiles,',
       '  appendSystemPrompt: loader.getAppendSystemPrompt(),',
       '  overrideIsContract: loader.appendSystemPromptOverride === contract,',
-      "  productSkills: ['development-pipeline', 'instruction-writing', 'pi-studio-services', 'forum'].filter(",
+      "  productSkills: ['development-pipeline', 'instruction-writing', 'pi-studio-services', 'forum', 'env-management'].filter(",
       '    (n) => skills.some((s) => s.name === n),',
       '  ),',
       '}));',
@@ -609,10 +609,10 @@ async function main() {
     (name) => skills.json?.hits?.[name]?.filePath === path.join(PRODUCT_ROOT, 'skills', name, 'SKILL.md'),
   );
   report(
-    'product skills: getSkills() includes development-pipeline, instruction-writing, pi-studio-services, forum, and pi-studio-services/forum/instruction-writing resolve to the package skills dir',
+    'product skills: getSkills() includes the five product skills (development-pipeline, instruction-writing, pi-studio-services, forum, env-management), and pi-studio-services/forum/instruction-writing resolve to the package skills dir',
     Array.isArray(skills.json?.names) &&
-      ['development-pipeline', 'instruction-writing', 'pi-studio-services', 'forum'].every((n) =>
-        skills.json.names.includes(n),
+      ['development-pipeline', 'instruction-writing', 'pi-studio-services', 'forum', 'env-management'].every(
+        (n) => skills.json.names.includes(n),
       ) &&
       productHits,
     `hits=${JSON.stringify(skills.json?.hits ?? null)}`,
@@ -662,8 +662,8 @@ async function main() {
   report(
     'child loader: the product skills are present in the child loader',
     Array.isArray(cl.productSkills) &&
-      ['development-pipeline', 'instruction-writing', 'pi-studio-services', 'forum'].every((n) =>
-        cl.productSkills.includes(n),
+      ['development-pipeline', 'instruction-writing', 'pi-studio-services', 'forum', 'env-management'].every(
+        (n) => cl.productSkills.includes(n),
       ),
     `productSkills=${JSON.stringify(cl.productSkills ?? null)}`,
   );

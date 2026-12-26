@@ -1492,14 +1492,18 @@ async function main() {
       .join('\n')}\n`,
   );
   const preChangeShow = textOf(await askTool.execute('env8', { command: 'show', companion: 'cached' }));
-  const preChangeReply = await askTool.execute('env9', { companion: 'cached', message: 'pre-change probe' });
+  const preChangeErr = await errorOf(
+    askTool.execute('env9', { companion: 'cached', message: 'pre-change probe' }),
+  );
   report(
-    'a pre-change record without env is treated as main-bound',
-    preChangeShow.split('\n').includes('env: main (host bash)') &&
-      textOf(preChangeReply).startsWith('stub sub-agent result:'),
+    'a pre-change record without env cannot be resumed: the ask fails naming the remedy, and show says so',
+    preChangeShow
+      .split('\n')
+      .includes('env: - (recorded before env bindings existed; ask a new name with env)') &&
+      /recorded before env bindings existed — ask a new name with env/.test(preChangeErr ?? ''),
     JSON.stringify([
       preChangeShow.split('\n').find((l) => l.startsWith('env:')) ?? 'missing',
-      textOf(preChangeReply).slice(0, 40),
+      preChangeErr ?? 'no throw',
     ]),
   );
   process.env.PATH = prevPath;

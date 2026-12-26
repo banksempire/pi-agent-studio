@@ -99,7 +99,7 @@ export async function containerState(container, signal) {
     child.stdout.on('data', (d) => {
       out += d;
     });
-    child.on('error', (e) => finish(e?.code === 'ENOENT' ? 'no-docker' : null));
+    child.on('error', () => finish('no-docker'));
     child.on('close', (code) => finish(code === 0 ? out.trim() : null));
     if (signal?.aborted) onAbort();
     else signal?.addEventListener('abort', onAbort, { once: true });
@@ -272,12 +272,14 @@ export function buildContainerBashTool({ cwd, container = null } = {}) {
       const onCallerAbort = () => killSwitch.abort();
       signal?.addEventListener('abort', onCallerAbort, { once: true });
       try {
+        if (signal?.aborted) throw new Error('aborted');
+        if (timedOutBeforeExec) throw new Error(`timeout:${timeoutSec}`);
         const state = await containerState(target, killSwitch.signal);
         if (signal?.aborted) throw new Error('aborted');
         if (timedOutBeforeExec) throw new Error(`timeout:${timeoutSec}`);
         if (state === 'no-docker') {
           throw new Error(
-            `bash: no docker CLI on this host — the container bash needs docker; run on a docker host, or create a dev environment through the env-management skill first`,
+            `bash: no docker CLI on this host — the container bash needs docker; run on a docker host`,
           );
         }
         if (state !== 'running') {

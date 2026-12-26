@@ -104,6 +104,7 @@ async function main() {
 
   console.log('container bash: live exec semantics (timeout, abort, not running)');
   const { buildContainerBashTool } = await import(pathToFileURL(path.join(NEST, 'container-bash.mjs')).href);
+  const { findWorkspaceRoot } = await import(pathToFileURL(path.join(NEST, 'workspace-root.mjs')).href);
   const fixture = liveFixtureRoot(findWorkspaceRoot(process.cwd()) ?? '/workspace');
   const name = `envtools-bash-${Date.now()}`;
   const container = `sf-dev-${name}`;
@@ -273,20 +274,6 @@ async function main() {
   }
   console.log(fail === 0 ? `check:envtools PASSED (${pass} ✓)` : `check:envtools FAILED (${fail} ✗)`);
   process.exit(fail === 0 ? 0 : 1);
-}
-
-function findWorkspaceRoot(start) {
-  let dir = path.resolve(start);
-  while (path.dirname(dir) !== dir) {
-    if (
-      fs.existsSync(path.join(dir, 'pi-agent-studio')) &&
-      fs.existsSync(path.join(dir, 'StudioFramework')) &&
-      fs.existsSync(path.join(dir, '.branch'))
-    )
-      return dir;
-    dir = path.dirname(dir);
-  }
-  return undefined;
 }
 
 main().catch((err) => {

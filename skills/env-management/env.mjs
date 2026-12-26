@@ -330,9 +330,9 @@ export function hookScript(name, ws) {
     'case "$common" in "$ws"/.branch/*) exit 0 ;; "$ws"/*) ;; *) exit 0 ;; esac',
     'while read -r old new ref; do',
     '  [ -n "$ref" ] || continue',
-    '  case "$ref" in refs/heads/"$branch" | refs/heads/"$branch"-task-*) continue ;; esac',
+    '  case "$ref" in refs/heads/"$branch" | refs/heads/"$branch"-task-* | refs/stash | refs/bisect/* | refs/rewritten/*) continue ;; esac',
     '  case "$ref" in */*) ;; *) continue ;; esac',
-    "  echo \"refused: $ref — inside this dev container only '$branch' and '$branch'-task-* refs may change\" >&2",
+    "  echo \"refused: $ref — inside this dev container only '$branch', '$branch'-task-* and local scratch refs (stash, bisect) may change\" >&2",
     '  exit 1',
     'done',
     'exit 0',
@@ -1786,7 +1786,22 @@ async function selfTest() {
           `0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 ORIG_HEAD`,
         ).status === 0,
     );
-    for (const ref of ['refs/heads/main', 'refs/heads/other', 'refs/remotes/o/m', 'refs/tags/v']) {
+    for (const ref of ['refs/stash', 'refs/bisect/start', 'refs/bisect/good-abcdef', 'refs/rewritten/onto']) {
+      report(
+        `hook: the local scratch ref ${ref} passes (git stash and git bisect stay usable in the box)`,
+        hookRun(
+          worktree,
+          `0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 ${ref}`,
+        ).status === 0,
+      );
+    }
+    for (const ref of [
+      'refs/heads/main',
+      'refs/heads/other',
+      'refs/remotes/o/m',
+      'refs/tags/v',
+      'refs/heads/other-task-x',
+    ]) {
       const r = hookRun(
         worktree,
         `0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 ${ref}`,

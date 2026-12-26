@@ -5363,6 +5363,44 @@ async function containerBashTests() {
         /\nexit 1$/.test(failText),
       failText.slice(0, 200),
     );
+    const wsRootMod = await import(pathToFileURL(path.join(NEST, 'workspace-root.mjs')).href);
+    const { resolveContainerFor, buildContainerBashTool } = await import(
+      pathToFileURL(path.join(NEST, 'container-bash.mjs')).href
+    );
+    const buildToolFor = (env) =>
+      buildContainerBashTool({
+        cwd: path.join(wsRootMod.envsRoot(), env, 'tasks', 't1'),
+        container: `sf-dev-${env}`,
+      });
+    const rootBefore = wsRootMod.envsRoot();
+    wsRootMod.setEnvWorkspaceRoot(os.tmpdir());
+    report(
+      'setEnvWorkspaceRoot ignores a directory that is not a workspace root (the previous root stands)',
+      rootBefore !== null && wsRootMod.envsRoot() === rootBefore,
+      JSON.stringify([rootBefore, wsRootMod.envsRoot()]),
+    );
+    report(
+      'the workspace root itself and an environment directory resolve no container',
+      resolveContainerFor(wsRootMod.envsRoot()) === null &&
+        resolveContainerFor(path.join(wsRootMod.envsRoot(), 'env-a')) === null &&
+        resolveContainerFor(path.join(wsRootMod.envsRoot(), 'env-a', 'tasks', 't1')) === 'sf-dev-env-a',
+    );
+    const argvBefore = fs.existsSync(DOCKER_ARGV_LOG)
+      ? fs.readFileSync(DOCKER_ARGV_LOG, 'utf8').split('\n').filter(Boolean).length
+      : 0;
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preAbortedError = await buildToolFor('env-a')
+      .execute('pre-aborted', { command: 'echo hi' }, preAborted.signal)
+      .catch((e) => e.message);
+    const argvAfter = fs.existsSync(DOCKER_ARGV_LOG)
+      ? fs.readFileSync(DOCKER_ARGV_LOG, 'utf8').split('\n').filter(Boolean).length
+      : 0;
+    report(
+      'a pre-aborted caller signal rejects with Command aborted before any docker call',
+      /Command aborted/.test(String(preAbortedError)) && argvAfter === argvBefore,
+      JSON.stringify([String(preAbortedError), argvBefore, argvAfter]),
+    );
     const freshHost = stub.createBashTool(BOX_WS, {
       operations: { exec: async () => ({ exitCode: 0 }) },
     });

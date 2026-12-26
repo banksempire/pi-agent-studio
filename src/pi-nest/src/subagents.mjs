@@ -1291,11 +1291,16 @@ export function createSubagentManager({
           );
         }
         const recordedEnv =
-          existed && typeof recorded.env === 'string' && recorded.env.trim() ? recorded.env : 'main';
+          existed && typeof recorded.env === 'string' && recorded.env.trim() ? recorded.env : null;
         if (existed && wantedEnv && wantedEnv !== recordedEnv) {
           throw new Error(`ask failed for ${name}: companion exists; env is only for the first ask`);
         }
-        const binding = existed ? recordedEnv : (wantedEnv ?? null);
+        if (existed && !recordedEnv) {
+          throw new Error(
+            `ask failed for ${name}: companion recorded before env bindings existed — ask a new name with env (a coordinator resumes from the ledger)`,
+          );
+        }
+        const binding = existed ? recordedEnv : wantedEnv;
         if (!binding) {
           throw new Error(
             `ask failed for ${name}: a new companion needs env (first ask) — 'main' for the main checkouts, or a running dev environment's name`,
@@ -1529,7 +1534,9 @@ export function createSubagentManager({
     });
   }
 
-  function toolsFor(agentId) {
+  function toolsFor(agentId, { capability = null, cwd = null } = {}) {
+    void capability;
+    void cwd;
     const workflowTool = buildWorkflowTool(agentId);
     return [
       workflowTool,
@@ -1813,7 +1820,7 @@ export function createSubagentManager({
     const window = contextWindowFor(parent, s.model);
     const recorded = s.recorded ?? null;
     const grants = Array.isArray(recorded?.tools) ? recorded.tools : [];
-    const binding = typeof recorded?.env === 'string' && recorded.env.trim() ? recorded.env : 'main';
+    const binding = typeof recorded?.env === 'string' && recorded.env.trim() ? recorded.env : null;
     let contextUsed = '- (no turn yet)';
     if (s.contextTokens != null) {
       if (window == null) {
@@ -1830,7 +1837,13 @@ export function createSubagentManager({
       `model: ${s.model || '-'}`,
       `thinking: ${recorded?.thinking || '-'}`,
       `mode: ${recorded?.mode || '?'}`,
-      `env: ${binding === 'main' ? 'main (host bash)' : `${binding} (${containerOf(binding)})`}`,
+      `env: ${
+        binding === null
+          ? '- (recorded before env bindings existed; ask a new name with env)'
+          : binding === 'main'
+            ? 'main (host bash)'
+            : `${binding} (${containerOf(binding)})`
+      }`,
       `granted tools: ${grants.length > 0 ? grants.join(', ') : '-'}`,
       `created: ${s.created || '-'}`,
       `asks: ${s.asks}`,

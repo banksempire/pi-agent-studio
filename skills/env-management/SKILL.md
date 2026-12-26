@@ -43,8 +43,9 @@ publishes review ports. Every step rolls back on failure, including a half-creat
   visible in the box.
 - **The hook**: `add` writes `.branch/<name>/.hooks/reference-transaction` (bash, executable) and
   points every git call inside the box at it through a `core.hooksPath` override (`GIT_CONFIG_*`
-  container env). It refuses every ref update except `refs/heads/<name>`, `refs/heads/<name>-task-*`
-  and top-level pseudo-refs (`HEAD`, `ORIG_HEAD`, …) — a refusal names the ref on stderr — and only
+  container env). It refuses every ref update except `refs/heads/<name>`, `refs/heads/<name>-task-*`,
+  top-level pseudo-refs (`HEAD`, `ORIG_HEAD`, …) and the local scratch refs (`refs/stash`, `refs/bisect/*`,
+  `refs/rewritten/*` — `git stash` and `git bisect` stay usable) — a refusal names the ref on stderr — and only
   inside the workspace's repositories (those whose `.git` lives under the workspace root, outside
   `.branch/`), so test fixtures are untouched. Bypassable by design; not adversary-grade.
 - **Review ports**: one per app named in the selected repositories' `ports` settings, the lowest

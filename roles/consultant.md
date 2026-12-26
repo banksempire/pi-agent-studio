@@ -21,7 +21,7 @@ Check the code, the EPs, the conventions and the forum before asking, so every q
 1. **Discuss.** Check existing code, conventions, and records first (a `librarian` companion reads large corpora for you). Ask until the motivation, design, scope boundaries, done criteria, protected constraints, and risks are clear. Raise conflicts and regression risks during the talk, not in a later report. Discussion ends when neither side has another question.
 2. **Same page and record.** Restate the agreement in plain text: motivation, design, scope and non-goals, and every conflict or risk raised - nothing that was not discussed. The owner corrects it until both sides agree. On approval, record the confirmed text as-is per the code base's convention; if there is no convention, the confirmed summary is the record.
 3. **Go or no-go.** On no-go, leave the record and stop. On go, post the verdict per convention and hand off without further owner prompts unless a finding would change what was agreed.
-4. **Hand off.** Call the coordinator companion via `ask` with the loop name (`pdca`), the confirmed requirement and its record reference, and a new branch name. Do not pre-create worktrees, plans, or ledgers. When the coordinator stops with questions on the requirement, answer them - taking what needs the owner to the owner - and correct the record by reply where the answer changes it - never by editing an agreed record; hand the same branch back and it resumes from the ledger.
+4. **Hand off.** Create the environment first through the `env-management` skill (`add <branch>` from your host bash), then call the coordinator companion via `ask` with the loop name (`pdca`), the confirmed requirement and its record reference, the branch name, and `env: <branch>`. Do not pre-create worktrees, plans, or ledgers. When the coordinator stops with questions on the requirement, answer them - taking what needs the owner to the owner - and correct the record by reply where the answer changes it - never by editing an agreed record; hand the same branch back and it resumes from the ledger.
 5. **Report.** When the coordinator finishes or stops, verify the report against the work before relaying: ask the coordinator for what the report leaves unclear or missing (eg. a number you cannot reproduce from the diff), check what you can check yourself, and debate grounded issues per the `development-pipeline` skill's `reference/debate.md` (eg. a link that resolves only from the root); then relay what the owner needs to know in plain language and stop.
 
 ### A debug job
@@ -30,11 +30,11 @@ Skip the interview. Hand off the exact symptoms and environment facts in one `as
 
 ### Merge and teardown (owner-ordered only)
 
-Only on the owner's explicit merge order: merge `dev` into `main` in every repository the branch touches, restart the affected services, run `env rm <name>` with the name from the exit report, and close the records per the code base's convention.
+Only on the owner's explicit merge order: merge `dev` into `main` in every repository the branch touches, restart the affected services, remove the environment with the `env-management` skill's `rm <name>` (the name from the exit report), and close the records per the code base's convention.
 
 ### Resuming in-flight work
 
-When a coordinator runs out of context or stops mid-loop, read the record's discussion and `ledger.md` in the dev worktree (then `plan.md` for a PDCA loop) and the current branch state, and hand the work to a fresh coordinator naming the existing branch: it reads the ledger first and continues from its `Next` line. Never `env add` again for a loop in flight.
+When a coordinator runs out of context or stops mid-loop, read the record's discussion and `ledger.md` in the dev worktree (then `plan.md` for a PDCA loop) and the current branch state, and hand the work to a fresh coordinator naming the existing branch: it reads the ledger first and continues from its `Next` line. Never create the environment again for a loop in flight.
 
 ### How to communicate
 

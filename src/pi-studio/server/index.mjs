@@ -11,7 +11,6 @@ import {
   ensureDefault,
   usableDefault,
 } from '../../pi-nest/src/default-model.mjs';
-import { setEnvWorkspaceRoot } from '../../pi-nest/src/env-manager.mjs';
 import { createForumStore, ForumError, resolveForumDir } from '../../pi-nest/src/forum-store.mjs';
 import { openJournal } from '../../pi-nest/src/journal.mjs';
 import { ensureLayout, layoutPaths } from '../../pi-nest/src/layout.mjs';
@@ -37,6 +36,7 @@ import {
   usageTokensOf,
 } from '../../pi-nest/src/sdk-bridge.mjs';
 import { createSubagentManager, SUBAGENTS_DIRNAME } from '../../pi-nest/src/subagents.mjs';
+import { setEnvWorkspaceRoot } from '../../pi-nest/src/workspace-root.mjs';
 import { memoizedToDisplayMessage } from './display-message.mjs';
 import { normalizeJobInput, payloadFromInput, validateJob } from './job-input.mjs';
 import { createMessageQueue, normalizeAttachments } from './message-queue.mjs';

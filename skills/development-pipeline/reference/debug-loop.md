@@ -1,6 +1,6 @@
 # The debug loop
 
-Run by the coordinator from hand-off to exit report. Five phases: Observe, Hypothesis, Test, Fix, Verify. The unit of progress is one loop turn that eliminates uncertainty. **Ledger first:** after every result and before the next dispatch, update `ledger.md` (the file contract in `SKILL.md`) - its `Next` line is where a fresh coordinator starts.
+Run by the coordinator from hand-off to exit report. Five phases: Observe, Hypothesis, Test, Fix, Verify. The unit of progress is one loop turn that eliminates uncertainty. **Ledger first:** after every result and before the next dispatch, update `ledger.md` in `.branch/<branch>/.branch-state/` (the file contract in `SKILL.md`) - its `Next` line is where a fresh coordinator starts.
 
 ## Branch first
 

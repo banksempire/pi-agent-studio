@@ -6,7 +6,10 @@ from a host shell — the consultant's — never inside a dev container, which h
 **Workspace root.** Every command takes `[--workspace <root>]`; without it the root is found by
 walking up from the cwd to a directory holding the two product repositories (`pi-agent-studio/`
 and the UI framework checkout) and `.branch/`. Running from a checkout inside the workspace
-resolves the same root. Without any root the command fails loud.
+resolves the same root. Without any root the command fails loud. The root resolves to its
+physical path — symlinks resolved — so the worktrees, the mounts and the hook agree on it (git
+writes real paths into worktree pointers). `rm` and the real `apply` refuse inside a dev
+container, naming the host shell they belong to; `--self-test` and `apply --dry-run` run anywhere.
 
 ## add
 
@@ -39,12 +42,15 @@ publishes review ports. Every step rolls back on failure, including a half-creat
   visible in the box.
 - **The hook**: `add` writes `.branch/<name>/.hooks/reference-transaction` (bash, executable) and
   points every git call inside the box at it through a `core.hooksPath` override (`GIT_CONFIG_*`
-  container env). It refuses every ref update except `refs/heads/<name>`, `refs/heads/<name>-task-*`,
-  top-level pseudo-refs (`HEAD`, `ORIG_HEAD`, …) and the local scratch refs (`refs/stash`, `refs/bisect/*`,
-  `refs/rewritten/*` — `git stash`, `git bisect` and rebase stay usable) — the deletion of `refs/heads/<name>` itself (what a rename of the branch presents) is refused too — a refusal names the ref on stderr;
-  the hook sees transactions only, so a copy, a rename or a local push creates its new name unrefused — and only
-  inside the workspace's repositories (those whose `.git` lives under the workspace root, outside
-  `.branch/`), so test fixtures are untouched. Bypassable by design; not adversary-grade.
+  container env). Its scope is the workspace's repositories — those whose `.git` lives under the
+  workspace root, outside `.branch/` — so test fixtures are untouched; the root is baked in as
+  its physical path, quoted, the form `pwd -P` yields for those `.git` directories inside the box.
+  Inside that scope it refuses every ref update except `refs/heads/<name>`, `refs/heads/<name>-task-*`,
+  the top-level pseudo-refs (`HEAD`, `ORIG_HEAD`, …) and the local scratch refs (`refs/stash`,
+  `refs/bisect/*`, `refs/rewritten/*` — `git stash`, `git bisect` and rebase stay usable). Deleting
+  `refs/heads/<name>` itself — what a rename of the branch presents — is refused too; a refusal
+  names the ref on stderr. The hook sees ref transactions only, so a copy, a rename or a local
+  push creates its new name unrefused. Bypassable by design; not adversary-grade.
 - **Review ports**: one per app named in the selected repositories' `ports` settings, the lowest
   port of its range docker accepts (`-p <p>:<p>`, the same number inside and outside); duplicate
   app names across repositories are an error. `--no-publish` publishes nothing. Both the add result
@@ -62,10 +68,30 @@ the list.
 
 ## rm
 
-`env.mjs rm <name> [--workspace <root>]` — destroys the container, the worktrees and the branch
-ref (`git branch -d`; an unmerged ref is refused and reported as a note, everything else still
-goes). The env directory is removed when nothing but `.hooks` is left in it and kept — with the
-leftovers named — otherwise.
+`env.mjs rm <name> [--workspace <root>]` — destroys the container, then per repository the
+worktree and the branch ref, then the branch directory `.branch/<name>/` itself — the loop's
+`.branch-state/`, `APPLY.md`, the staged root files and `.hooks/` go with it — and reports what it
+removed (`removed`, `kept`, `notes`). One guard: a repository whose branch ref `git branch -d`
+refuses as unmerged keeps its worktree and the folder so the branch can be finished — the worktree
+is detached for the deletion attempt and put back on the branch it sat on, uncommitted changes
+intact, git's refusal recorded under `kept`. Inside a dev container `rm` refuses before touching
+anything: it needs the docker socket, so it belongs to the host shell.
+
+## apply
+
+`env.mjs apply <name> [--dry-run] [--workspace <root>]` — copies the root files staged on the
+branch to the live root. A root file without a repository that the branch changes (`AGENTS.md`,
+`hooks/pre-commit`, `.agents/skills/<skill>/SKILL.md`, `references/agents/<theme>.md`) is written
+at its mirror path under the branch directory — `.branch/<name>/AGENTS.md`,
+`.branch/<name>/hooks/pre-commit` — so the branch directory mirrors the workspace root, the
+worktrees standing in for the repositories and relative links reading the same; `APPLY.md` at the
+branch root lists them. `apply` takes every file under the branch directory outside the
+worktrees, `tasks/`, `.hooks/`, `.branch-state/` and `APPLY.md` itself, and copies each to
+`<root>/<relative path>`, printing one line per file (`new`, `exists, identical`, `exists,
+differs`; `--dry-run` prints the same lines and copies nothing). A target inside a repository or
+a worktree is refused — root files only, repositories merge. Inside a dev container the copy is
+refused (the live root is not mounted there); `--dry-run` works. The merge act runs `apply` on
+the host — a staged hook before the merge, the rest after it — and `rm` last.
 
 ## Self-test and live verification
 

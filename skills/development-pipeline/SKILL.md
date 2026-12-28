@@ -13,7 +13,7 @@ The loop's files, so that a coordinator who runs out of context can be replaced 
 
 | File | Where | Written by | Read by | Lives |
 |---|---|---|---|---|
-| `ledger.md` | the dev worktree of the main repository, uncommitted | the coordinator, after every result | a fresh coordinator, first of all; the `reviewer` of a fix | until the environment is removed |
+| `ledger.md` | `.branch/<branch>/.branch-state/`, uncommitted — inside the mount, writable from the box | the coordinator, after every result | a fresh coordinator, first of all; the `reviewer` of a fix | until the environment is removed — it dies with `rm` |
 | `plan.md` (PDCA) | the same place, uncommitted | the coordinator, once in Plan | each `coder` (its prompt names the file); the `reviewer` | until the environment is removed |
 | formal documents | on the branch, committed, per the code base's convention | the coordinator | the `reviewer`, the owner | permanent |
 | the record | per the code base's convention | the consultant | everyone | permanent |
@@ -48,4 +48,4 @@ Read on demand; a line's keywords name when.
 - **`reference/verification.md`** — before a mutation check on a small direct fix, before dispatching a fix reviewer, before reporting small work that amends an EP or deletes content
 - **`reference/forum-record.md`** — the record is a forum topic: anatomy, status tags, go verdict, the coordinator's posts, merge and flip post
 - **`reference/debate.md`** — a report leaves doubts, a plan shows a flaw, a finding needs a decision
-- **`reference/env-management.md`** — dev environments: `env.mjs add | ls | rm` (branch + worktrees + the narrowed dev box + the reference-transaction hook + review ports, `.pas/env-tool.json` settings, `--self-test`, `--live`), the consultant before a loop's first `ask` and at the merge act
+- **`reference/env-management.md`** — dev environments: `env.mjs add | ls | rm | apply` (branch + worktrees + the narrowed dev box + the reference-transaction hook + review ports, `.pas/env-tool.json` settings, `--self-test`, `--live`; root files staged at their mirror path and applied to the live root; `rm` removes the whole folder), the consultant before a loop's first `ask` and at the merge act

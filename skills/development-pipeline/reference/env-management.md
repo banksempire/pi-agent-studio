@@ -40,13 +40,13 @@ publishes review ports. Every step rolls back on failure, including a half-creat
   `git worktree` requires it), and the UI framework checkout's source (read-only — the `@sf` alias
   resolves through it; always mounted, even when unselected). Nothing else of the workspace is
   visible in the box.
-- **The framework sibling**: when the UI framework is not a selected repository (a `pas`-only box),
+- **The framework sibling**: when the UI framework is not a selected repository (e.g. a `pas`-only box),
   `add` symlinks `<root>/.branch/<name>/StudioFramework → <root>/StudioFramework` beside the worktrees
   once they exist — the root's physical path, the same inside and outside the box, so `@sf/*`
   (`../StudioFramework/src/*` in `tsconfig.json`) resolves from the primary worktree through the
   read-only mount — while with `pair`/`sf` its worktree stands there and no link is made; the link is a
-  file of the branch directory, so `apply` skips it, a rollback removes it with everything else and
-  `rm` takes it with the folder without following it.
+  file of the branch directory — `apply` skips it as a symlink (§apply), a rollback removes it with
+  everything else and `rm` takes it with the folder without following it.
 - **The hook**: `add` writes `.branch/<name>/.hooks/reference-transaction` (bash, executable) and
   points every git call inside the box at it through a `core.hooksPath` override (`GIT_CONFIG_*`
   container env). Its scope is the workspace's repositories — those whose `.git` lives under the

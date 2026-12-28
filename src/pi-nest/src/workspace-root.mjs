@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverRepositories } from './repositories.mjs';
@@ -52,7 +52,10 @@ export function primaryWorktreeFor(env) {
   if (!root) return null;
   const branchDir = path.join(root, '.branch', env);
   const discovered = discoverRepositories(root);
-  const present = discovered.filter((name) => existsSync(path.join(branchDir, name)));
+  const present = discovered.filter((name) => {
+    const worktree = path.join(branchDir, name);
+    return existsSync(worktree) && !lstatSync(worktree).isSymbolicLink();
+  });
   if (present.includes('pi-agent-studio')) return path.join(branchDir, 'pi-agent-studio');
   return present.length > 0 ? path.join(branchDir, present[0]) : null;
 }

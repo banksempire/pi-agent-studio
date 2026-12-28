@@ -46,8 +46,8 @@ publishes review ports. Every step rolls back on failure, including a half-creat
   points every git call inside the box at it through a `core.hooksPath` override (`GIT_CONFIG_*`
   container env). It refuses every ref update except `refs/heads/<name>`, `refs/heads/<name>-task-*`,
   top-level pseudo-refs (`HEAD`, `ORIG_HEAD`, …) and the local scratch refs (`refs/stash`, `refs/bisect/*`,
-  `refs/rewritten/*` — `git stash`, `git bisect` and rebase stay usable) — a refusal names the ref on stderr;
-  it sees transactions only, so a rename, a copy or a local push creates its new name unrefused — and only
+  `refs/rewritten/*` — `git stash`, `git bisect` and rebase stay usable) — the deletion of `refs/heads/<name>` itself (what a rename of the branch presents) is refused too — a refusal names the ref on stderr;
+  the hook sees transactions only, so a copy, a rename or a local push creates its new name unrefused — and only
   inside the workspace's repositories (those whose `.git` lives under the workspace root, outside
   `.branch/`), so test fixtures are untouched. Bypassable by design; not adversary-grade.
 - **Review ports**: one per app named in the selected repositories' `ports` settings, the lowest

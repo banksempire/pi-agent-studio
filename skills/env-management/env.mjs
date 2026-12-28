@@ -330,6 +330,7 @@ export function hookScript(name, ws) {
     'case "$common" in "$ws"/.branch/*) exit 0 ;; "$ws"/*) ;; *) exit 0 ;; esac',
     'while read -r old new ref; do',
     '  [ -n "$ref" ] || continue',
+    '  case "$ref" in refs/heads/"$branch") case "$new" in *[!0]*) ;; *) echo "refused: $ref — the branch itself cannot be deleted or renamed inside this dev container" >&2; exit 1 ;; esac ;; esac',
     '  case "$ref" in refs/heads/"$branch" | refs/heads/"$branch"-task-* | refs/stash | refs/bisect/* | refs/rewritten/*) continue ;; esac',
     '  case "$ref" in */*) ;; *) continue ;; esac',
     "  echo \"refused: $ref — inside this dev container only '$branch', '$branch'-task-* and local scratch refs (stash, bisect) may change\" >&2",
@@ -1795,6 +1796,26 @@ async function selfTest() {
         ).status === 0,
       );
     }
+    const deletion = hookRun(
+      worktree,
+      `1111111111111111111111111111111111111111 0000000000000000000000000000000000000000 refs/heads/${mountName}`,
+    );
+    report(
+      'hook: deleting refs/heads/<branch> (new oid all zeros — what a rename of the branch presents) is refused with the ref named',
+      deletion.status === 1 &&
+        deletion.stderr.includes(`refused: refs/heads/${mountName}`) &&
+        deletion.stderr.includes('cannot be deleted or renamed'),
+      `${deletion.status} ${deletion.stderr.trim().split('\n')[0]}`,
+    );
+    const taskDeletion = hookRun(
+      worktree,
+      `1111111111111111111111111111111111111111 0000000000000000000000000000000000000000 refs/heads/${mountName}-task-x`,
+    );
+    report(
+      'hook: deleting a task branch refs/heads/<branch>-task-* still passes (task worktrees are the coordinator to remove)',
+      taskDeletion.status === 0,
+      `${taskDeletion.status} ${taskDeletion.stderr.trim().split('\n')[0]}`,
+    );
     for (const ref of [
       'refs/heads/main',
       'refs/heads/other',

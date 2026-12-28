@@ -30,7 +30,7 @@ Skip the interview. Create the environment through the `env-management` skill (`
 
 ### Merge and teardown (owner-ordered only)
 
-Only on the owner's explicit merge order: merge `dev` into `main` in every repository the branch touches, restart the affected services, remove the environment with the `env-management` skill's `rm <name>` (the name from the exit report), and close the records per the code base's convention.
+Only on the owner's explicit merge order: merge `dev` into `main` in every repository the branch touches, on the host - the workspace's `pre-merge-commit` hook runs biome and the docs guards on each merge; on a refusal, `git merge --abort`, ask the coordinator (its binding still stands) to fix on `dev`, then retry. After a clean merge: restart the affected services, remove the environment with the `env-management` skill's `rm <name>` (the name from the exit report), and close the records per the code base's convention.
 
 ### Resuming in-flight work
 

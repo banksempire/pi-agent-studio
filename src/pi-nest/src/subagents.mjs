@@ -1124,7 +1124,7 @@ export function createSubagentManager({
       promptGuidelines: [
         'For multi-step plans with dependencies, prefer this tool - it is deterministic and every node result comes back inline and in full.',
         'The call blocks until the run completes - never plan to keep working while it runs.',
-        'Choose each node mode yourself: read by default, write only for nodes that must edit files or run commands, each in its own task-worktree cwd; you own version control and merge task branches yourself.',
+        'Choose each node mode yourself: read by default, write only for nodes that must edit files or run commands, each in its own task-worktree cwd; you own version control and merge task branches yourself, or hand the merge of a fan-out to one integrator write node that needs every task of the group.',
         "A node with a role takes the role alone - omit tier, model and thinking; override a role's tier, model or thinking only when the user explicitly asks, as a node-level override.",
         'Set spec.tier or a node tier to high, mid or low to run on the Model Configs tiers; an explicit node model (provider-qualified) plus thinking overrides a tier.',
         'If this tool fails, confuses you, or forces a workaround, file grounded feedback on the forum under tool:workflow, quoting the failing call; check that topic for known issues before heavy use.',

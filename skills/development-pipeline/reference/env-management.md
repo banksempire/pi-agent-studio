@@ -70,12 +70,13 @@ the list.
 
 `env.mjs rm <name> [--workspace <root>]` — destroys the container, then per repository the
 worktree and the branch ref, then the branch directory `.branch/<name>/` itself — the loop's
-`.branch-state/`, `APPLY.md`, the staged root files and `.hooks/` go with it — and reports what it
-removed (`removed`, `kept`, `notes`). One guard: a repository whose branch ref `git branch -d`
-refuses as unmerged keeps its worktree and the folder so the branch can be finished — the worktree
-is detached for the deletion attempt and put back on the branch it sat on, uncommitted changes
-intact, git's refusal recorded under `kept`. Inside a dev container `rm` refuses before touching
-anything: it needs the docker socket, so it belongs to the host shell.
+`.branch-state/`, `APPLY.md`, the staged root files and `.hooks/` go with it, and every
+repository's worktree list is pruned of the task and review worktrees that lived there — and
+reports what it removed (`removed`, `kept`, `notes`). One guard: a repository whose branch ref
+`git branch -d` refuses as unmerged keeps its worktree and the folder so the branch can be
+finished — the worktree is detached for the deletion attempt and put back on the branch it sat
+on, uncommitted changes intact, git's refusal recorded under `kept`. Inside a dev container `rm`
+refuses before touching anything: it needs the docker socket, so it belongs to the host shell.
 
 ## apply
 
@@ -86,12 +87,14 @@ at its mirror path under the branch directory — `.branch/<name>/AGENTS.md`,
 `.branch/<name>/hooks/pre-commit` — so the branch directory mirrors the workspace root, the
 worktrees standing in for the repositories and relative links reading the same; `APPLY.md` at the
 branch root lists them. `apply` takes every file under the branch directory outside the
-worktrees, `tasks/`, `.hooks/`, `.branch-state/` and `APPLY.md` itself, and copies each to
-`<root>/<relative path>`, printing one line per file (`new`, `exists, identical`, `exists,
-differs`; `--dry-run` prints the same lines and copies nothing). A target inside a repository or
-a worktree is refused — root files only, repositories merge. Inside a dev container the copy is
-refused (the live root is not mounted there); `--dry-run` works. The merge act runs `apply` on
-the host — a staged hook before the merge, the rest after it — and `rm` last.
+worktrees (the repositories and any worktree at the branch root), `tasks/`, `.hooks/`,
+`.branch-state/` and `APPLY.md` itself, and copies each to `<root>/<relative path>`, printing one
+line per file (`new`, `exists, identical`, `exists, differs`; `--dry-run` prints the same lines and
+copies nothing). A target inside a repository or a worktree is refused — root files only,
+repositories merge. Inside a dev container the copy is refused (the live root is not mounted
+there); `--dry-run` works. One run lands every staged file: the merge act runs it on the host
+before the merge when the branch stages a hook (the `pre-merge-commit` must be there), otherwise
+after it — and `rm` last.
 
 ## Self-test and live verification
 

@@ -13,8 +13,8 @@ The loop's files, so that a coordinator who runs out of context can be replaced 
 
 | File | Where | Written by | Read by | Lives |
 |---|---|---|---|---|
-| `ledger.md` | `.branch/<branch>/.branch-state/`, uncommitted — inside the mount, writable from the box | the coordinator, after every result | a fresh coordinator, first of all; the `reviewer` of a fix | until the environment is removed — it dies with `rm` |
-| `plan.md` (PDCA) | the same place, uncommitted | the coordinator, once in Plan | each `coder` (its prompt names the file); the `reviewer` | until the environment is removed |
+| `ledger.md` | `.branch/<branch>/.branch-state/` — no repository holds it | the coordinator, after every result | a fresh coordinator, first of all; the `reviewer` of a fix | until the environment is removed — it dies with `rm` |
+| `plan.md` (PDCA) | the same place | the coordinator, once in Plan | each `coder` (its prompt names the file); the `reviewer` | until the environment is removed |
 | formal documents | on the branch, committed, per the code base's convention | the coordinator | the `reviewer`, the owner | permanent |
 | the record | per the code base's convention | the consultant | everyone | permanent |
 | progress replies | under the record | the coordinator | the consultant, a fresh coordinator | permanent |

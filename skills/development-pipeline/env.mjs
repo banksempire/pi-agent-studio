@@ -222,10 +222,14 @@ function plannedPorts(selected, settingsByRepo, publish) {
   return ports;
 }
 
-export function planEnvAdd({ name, repo = 'pair', sandbox, memory, image, publish = true, root }) {
+export function assertEnvName(name) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name || '')) {
     throw new Error(`env name '${name}' is invalid (letters, digits, - and _)`);
   }
+}
+
+export function planEnvAdd({ name, repo = 'pair', sandbox, memory, image, publish = true, root }) {
+  assertEnvName(name);
   if (!root) throw new Error(NO_WORKSPACE_ERROR);
   root = realpathSync(root);
   const selected = resolveRepoSelection(repo, discoverRepositories(root));
@@ -281,6 +285,7 @@ export function planEnvAdd({ name, repo = 'pair', sandbox, memory, image, publis
 }
 
 export function planEnvRm(name, root) {
+  assertEnvName(name);
   if (!root) throw new Error(NO_WORKSPACE_ERROR);
   root = realpathSync(root);
   const repos = discoverRepositories(root).map((dir) => ({
@@ -504,7 +509,7 @@ export function executeEnvAdd(plan) {
     for (const step of [...done].reverse()) {
       try {
         if (step.kind === 'worktree')
-          run('git', ['-C', step.sourceRepo, 'worktree', 'remove', '--force', step.path]);
+          run('git', ['-C', step.sourceRepo, 'worktree', 'remove', '--force', '--force', step.path]);
         else if (step.kind === 'branch') run('git', ['-C', step.sourceRepo, 'branch', '-D', plan.name]);
       } catch {}
     }
@@ -515,7 +520,7 @@ export function executeEnvAdd(plan) {
 
 function removeWorktree(w, removed, notes) {
   try {
-    run('git', ['-C', w.sourceRepo, 'worktree', 'remove', '--force', w.worktree]);
+    run('git', ['-C', w.sourceRepo, 'worktree', 'remove', '--force', '--force', w.worktree]);
     removed.push(w.worktree);
   } catch (e) {
     notes.push(`worktree ${w.worktree} removal failed: ${e?.message ?? e}`);
@@ -580,7 +585,12 @@ export function executeEnvRm(plan) {
     }
   }
   if (kept.length > 0) {
-    notes.push(`env dir kept: ${kept.map((k) => k.repo).join(', ')} keeps its branch`);
+    const who = kept.map((k) => k.repo);
+    notes.push(
+      who.length === 1
+        ? `env dir kept: ${who[0]} keeps its branch`
+        : `env dir kept: ${who.join(', ')} keep their branches`,
+    );
     return { name: plan.name, removed, kept, notes };
   }
   if (plan.root) {
@@ -590,6 +600,13 @@ export function executeEnvRm(plan) {
       rmSync(envDir, { recursive: true, force: true });
       removed.push(envDir);
       if (took.length > 0) notes.push(`env dir removed with: ${took.join(', ')}`);
+    }
+    for (const w of plan.repos) {
+      try {
+        run('git', ['-C', w.sourceRepo, 'worktree', 'prune']);
+      } catch (e) {
+        notes.push(`${w.repo} worktree prune: ${(e?.message ?? e).trim()}`);
+      }
     }
   }
   return { name: plan.name, removed, kept, notes };
@@ -607,27 +624,22 @@ function repositoryAbove(target, root) {
 }
 
 function listStagedRootFiles(envDir, discovered) {
-  const skip = new Set([...discovered, 'tasks', '.hooks', '.branch-state', 'APPLY.md']);
+  const skip = new Set(['tasks', '.hooks', '.branch-state', 'APPLY.md', ...discovered]);
   const files = [];
-  const walk = (dir, rel) => {
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (rel === '' && skip.has(entry.name)) continue;
+  const walk = (dir, rel, top) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (top && (skip.has(entry.name) || existsSync(path.join(dir, entry.name, '.git')))) continue;
       const childRel = rel ? path.join(rel, entry.name) : entry.name;
-      if (entry.isDirectory()) walk(path.join(dir, entry.name), childRel);
+      if (entry.isDirectory()) walk(path.join(dir, entry.name), childRel, false);
       else if (entry.isFile()) files.push({ staged: childRel, source: path.join(dir, entry.name) });
     }
   };
-  walk(envDir, '');
+  walk(envDir, '', true);
   return files;
 }
 
 export function planEnvApply(name, root) {
+  assertEnvName(name);
   if (!root) throw new Error(NO_WORKSPACE_ERROR);
   const physical = realpathSync(root);
   const envDir = path.join(physical, '.branch', name);
@@ -636,11 +648,6 @@ export function planEnvApply(name, root) {
 }
 
 export function executeEnvApply(plan, { dryRun = false } = {}) {
-  if (!dryRun && process.env.STUDIO_BOX === 'devbox') {
-    throw new Error(
-      'apply runs from a host shell — the live root is not mounted in the dev container; --dry-run works here',
-    );
-  }
   const staged = listStagedRootFiles(plan.envDir, discoverRepositories(plan.root));
   if (staged.length === 0) {
     return { name: plan.name, envDir: plan.envDir, lines: [`nothing staged under ${plan.envDir}`] };
@@ -889,7 +896,13 @@ function runCli(argv) {
     if (args.command === 'apply') {
       if (!args.name) throw new Error('apply requires a name');
       const root = resolveWorkspaceRoot(args.workspace);
-      const result = executeEnvApply(planEnvApply(args.name, root), { dryRun: args.dryRun === true });
+      const dryRun = args.dryRun === true;
+      if (!dryRun && process.env.STUDIO_BOX === 'devbox') {
+        throw new Error(
+          'apply runs from a host shell — the live root is not mounted in the dev container; --dry-run works here',
+        );
+      }
+      const result = executeEnvApply(planEnvApply(args.name, root), { dryRun });
       for (const line of result.lines) console.log(line);
       return;
     }
@@ -946,6 +959,10 @@ function fixtureGit(args, cwd) {
   });
 }
 
+function tmpDir(prefix) {
+  return realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
 function makeReporter() {
   const t = { pass: 0, fail: 0 };
   t.report = (label, ok, detail = '') => {
@@ -961,7 +978,12 @@ async function selfTest() {
   const { report } = t;
 
   console.log('env-management: repository discovery');
-  const fixtureRoot = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-ws-'));
+  const fixtureRoot = tmpDir('env-mgmt-ws-');
+  process.on('exit', () => {
+    try {
+      rmSync(fixtureRoot, { recursive: true, force: true });
+    } catch {}
+  });
   const fixtureRepo = (dir, gitFile = false) => {
     mkdirSync(path.join(fixtureRoot, dir), { recursive: true });
     if (gitFile) writeFileSync(path.join(fixtureRoot, dir, '.git'), '');
@@ -1161,7 +1183,7 @@ async function selfTest() {
     threw = e.message.includes("unknown repo 'nope'");
   }
   report('plain unknown names among valid ones are still rejected as unknown repo', threw);
-  const cliFixture = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-cli-'));
+  const cliFixture = tmpDir('env-mgmt-cli-');
   const hostChildEnv = { ...process.env };
   delete hostChildEnv.STUDIO_BOX;
   try {
@@ -1332,7 +1354,7 @@ async function selfTest() {
   }
 
   console.log('env-management: apply staged root files through the CLI');
-  const applyFixture = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-apply-'));
+  const applyFixture = tmpDir('env-mgmt-apply-');
   try {
     const applyName = `apply-${Date.now()}`;
     const refuseName = `apply-refuse-${Date.now()}`;
@@ -1351,6 +1373,13 @@ async function selfTest() {
     writeFileSync(path.join(applyEnvDir, 'tasks', 'plan.md'), 'plan\n');
     writeFileSync(path.join(applyEnvDir, '.hooks', 'reference-transaction'), 'hook\n');
     writeFileSync(path.join(applyEnvDir, 'pi-agent-studio', 'README.md'), 'worktree\n');
+    mkdirSync(path.join(applyEnvDir, 'review-1', 'node_modules'), { recursive: true });
+    writeFileSync(
+      path.join(applyEnvDir, 'review-1', '.git'),
+      'gitdir: ../pi-agent-studio/.git/worktrees/review-1\n',
+    );
+    writeFileSync(path.join(applyEnvDir, 'review-1', 'README.md'), 'review worktree\n');
+    writeFileSync(path.join(applyEnvDir, 'review-1', 'node_modules', 'x.js'), '');
     writeFileSync(
       path.join(applyEnvDir, 'references', 'agents', 'git-and-root-files.md'),
       'staged reference\n',
@@ -1398,6 +1427,11 @@ async function selfTest() {
         !existsSync(path.join(applyFixture, 'pi-agent-studio', 'README.md')),
       JSON.stringify(dryLines),
     );
+    report(
+      'a review or task worktree at the branch root (a .git file, not a discovered repository name) is never staged',
+      dryLines.every((l) => !l.startsWith('review-1/')),
+      JSON.stringify(dryLines.filter((l) => l.includes('review-1'))),
+    );
     const realApply = spawnSync(process.execPath, [SELF, 'apply', applyName, '--workspace', applyFixture], {
       encoding: 'utf8',
       env: hostChildEnv,
@@ -1413,7 +1447,8 @@ async function selfTest() {
       ) &&
       readFileSync(path.join(applyFixture, 'AGENTS.md'), 'utf8') === 'staged agents\n' &&
       readFileSync(path.join(applyFixture, 'references', 'agents', 'git-and-root-files.md'), 'utf8') ===
-        'staged reference\n';
+        'staged reference\n' &&
+      !existsSync(path.join(applyFixture, 'review-1'));
     const secondApply = spawnSync(process.execPath, [SELF, 'apply', applyName, '--workspace', applyFixture], {
       encoding: 'utf8',
       env: hostChildEnv,
@@ -1691,8 +1726,8 @@ async function selfTest() {
   );
 
   console.log('env-management: sandbox-less add and the orphan worktree (failing docker stub on PATH)');
-  const orphanRoot = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-orphan-'));
-  const orphanStub = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-orphan-stub-'));
+  const orphanRoot = tmpDir('env-mgmt-orphan-');
+  const orphanStub = tmpDir('env-mgmt-orphan-stub-');
   const orphanLog = path.join(orphanStub, 'fail', 'argv.log');
   const savedOrphanPath = process.env.PATH;
   try {
@@ -1759,8 +1794,8 @@ async function selfTest() {
   }
 
   console.log('env-management: rm and ls over a generic repository worktree (docker stub)');
-  const manualRoot = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-manual-'));
-  const manualStub = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-manual-stub-'));
+  const manualRoot = tmpDir('env-mgmt-manual-');
+  const manualStub = tmpDir('env-mgmt-manual-stub-');
   const manualLog = path.join(manualStub, 'rec', 'argv.log');
   const savedManualPath = process.env.PATH;
   try {
@@ -1813,7 +1848,7 @@ async function selfTest() {
   }
 
   console.log('env-management: mount-source resolver (fake docker on PATH)');
-  const stubRoot = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-docker-stub-'));
+  const stubRoot = tmpDir('env-mgmt-docker-stub-');
   const savedPath = process.env.PATH;
   const savedWsDir = process.env.WORKSPACE_HOST_DIR;
   try {
@@ -1902,7 +1937,7 @@ async function selfTest() {
   }
 
   console.log('env-management: workspace root resolution');
-  const fakeWs = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-root-'));
+  const fakeWs = tmpDir('env-mgmt-root-');
   for (const d of ['pi-agent-studio', 'StudioFramework', '.branch']) {
     mkdirSync(path.join(fakeWs, d), { recursive: true });
   }
@@ -1946,7 +1981,7 @@ async function selfTest() {
   report('an explicit --workspace that is not a workspace root fails loud', threw);
 
   console.log('env-management: root-less add fails loud (code outside any workspace)');
-  const alienRoot = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-alien-'));
+  const alienRoot = tmpDir('env-mgmt-alien-');
   try {
     report(
       'code outside any workspace resolves no root (no silent wrong fallback)',
@@ -1984,8 +2019,8 @@ async function selfTest() {
     findWorkspaceRoot(process.cwd()) ?? '/workspace',
     `.env-mgmt-selftest-${stamp}`,
   );
-  const runStub = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-run-stub-'));
-  const ghostStub = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-ghost-stub-'));
+  const runStub = tmpDir('env-mgmt-run-stub-');
+  const ghostStub = tmpDir('env-mgmt-ghost-stub-');
   const savedMountPath = process.env.PATH;
   const savedMountWsDir = process.env.WORKSPACE_HOST_DIR;
   const DEFAULT_IMAGE = productSettings().sandbox?.image ?? 'sf-pas-dev:latest';
@@ -2207,7 +2242,7 @@ async function selfTest() {
         `0000000000000000000000000000000000000000 1111111111111111111111111111111111111111 refs/heads/main`,
       ).status === 1,
     );
-    const outsideRepo = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-hook-outside-'));
+    const outsideRepo = tmpDir('env-mgmt-hook-outside-');
     try {
       fixtureGit(['init', '-q'], outsideRepo);
       fixtureGit(['commit', '--allow-empty', '-q', '-m', 'init'], outsideRepo);
@@ -2378,6 +2413,7 @@ async function selfTest() {
     const kWorktree = path.join(guardEnvDir, 'k');
     fixtureGit(['worktree', 'add', gWorktree, guardName], gRepo);
     fixtureGit(['worktree', 'add', hWorktree, guardName], hRepo);
+    fixtureGit(['worktree', 'lock', hWorktree], hRepo);
     fixtureGit(['worktree', 'add', kWorktree, 'other'], kRepo);
     const dirtyFile = path.join(gWorktree, 'dirty.txt');
     writeFileSync(dirtyFile, 'uncommitted\n');
@@ -2393,7 +2429,7 @@ async function selfTest() {
         existsSync(dirtyFile) &&
         readFileSync(dirtyFile, 'utf8') === 'uncommitted\n' &&
         existsSync(guardEnvDir) &&
-        guardRm.notes.some((n) => n === 'env dir kept: g, k keeps its branch'),
+        guardRm.notes.some((n) => n === 'env dir kept: g, k keep their branches'),
       JSON.stringify({ kept: guardRm.kept, removed: guardRm.removed, notes: guardRm.notes }),
     );
     report(
@@ -2407,26 +2443,59 @@ async function selfTest() {
       }),
     );
     report(
-      'rm removes a merged sibling worktree and its ref in the same pass',
+      'rm removes a merged sibling worktree and its ref in the same pass — a locked worktree too, with no stale entry left behind',
       guardRm.removed.includes(hWorktree) &&
         guardRm.removed.includes(`h:${guardName}`) &&
         !guardRm.removed.includes(gWorktree) &&
+        !existsSync(hWorktree) &&
+        !fixtureGit(['worktree', 'list', '--porcelain'], hRepo).stdout.includes(hWorktree) &&
         fixtureGit(['rev-parse', '-q', '--verify', `refs/heads/${guardName}`], hRepo).status !== 0,
-      JSON.stringify(guardRm.removed),
+      JSON.stringify({
+        removed: guardRm.removed,
+        hWorktrees: fixtureGit(['worktree', 'list', '--porcelain'], hRepo).stdout,
+      }),
     );
     fixtureGit(['checkout', '--detach', '-q'], gWorktree);
     fixtureGit(['branch', '-D', guardName], gRepo);
     fixtureGit(['checkout', '-q', '--detach'], kWorktree);
     fixtureGit(['branch', '-D', guardName], kRepo);
+    const taskWorktree = path.join(guardEnvDir, 'tasks', 't1');
+    fixtureGit(['worktree', 'add', '-q', '-b', 'task-t1', taskWorktree], gRepo);
     const finishedRm = executeEnvRm(planEnvRm(guardName, rmGuardWs));
     report(
-      'rm clears the folder once every kept branch is finished',
+      'rm clears the folder once every kept branch is finished, and prunes the task worktrees that lived in it',
       finishedRm.kept.length === 0 &&
         finishedRm.removed.includes(gWorktree) &&
         finishedRm.removed.includes(kWorktree) &&
         finishedRm.notes.some((n) => n.includes('has no ref')) &&
-        !existsSync(guardEnvDir),
-      JSON.stringify({ kept: finishedRm.kept, removed: finishedRm.removed, notes: finishedRm.notes }),
+        !existsSync(guardEnvDir) &&
+        !fixtureGit(['worktree', 'list', '--porcelain'], gRepo).stdout.includes(`${taskWorktree}\n`) &&
+        !fixtureGit(['worktree', 'list', '--porcelain'], kRepo).stdout.includes(`${kWorktree}\n`),
+      JSON.stringify({
+        kept: finishedRm.kept,
+        removed: finishedRm.removed,
+        notes: finishedRm.notes,
+        gWorktrees: fixtureGit(['worktree', 'list', '--porcelain'], gRepo).stdout,
+      }),
+    );
+    fixtureGit(['branch', '-D', 'task-t1'], gRepo);
+    let badNameError = '';
+    try {
+      planEnvRm('bad name!', rmGuardWs);
+    } catch (e) {
+      badNameError = String(e);
+    }
+    let badApplyError = '';
+    try {
+      planEnvApply('bad name!', rmGuardWs);
+    } catch (e) {
+      badApplyError = String(e);
+    }
+    report(
+      'rm and apply validate the env name as add does',
+      badNameError.includes("env name 'bad name!' is invalid") &&
+        badApplyError.includes("env name 'bad name!' is invalid"),
+      JSON.stringify([badNameError, badApplyError]),
     );
     const wholeName = `whole-${Date.now()}`;
     const wholeDir = path.join(rmGuardWs, '.branch', wholeName);
@@ -2494,8 +2563,8 @@ function dockerExec(container, { workdir = null, command }) {
 }
 
 function scratchRoot(ws, label) {
-  const branchBase = path.join(ws, '.branch');
-  const rel = path.relative(branchBase, process.cwd());
+  const branchBase = realpathSync(path.join(ws, '.branch'));
+  const rel = path.relative(branchBase, realpathSync(process.cwd()));
   const inside = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
   if (inside) {
     const branch = rel.split(path.sep)[0];

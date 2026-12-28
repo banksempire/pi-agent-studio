@@ -597,19 +597,35 @@ export function executeEnvRm(plan) {
     const envDir = path.join(plan.root, '.branch', plan.name);
     if (existsSync(envDir)) {
       const took = readdirSync(envDir).sort();
+      for (const w of plan.repos) {
+        for (const wt of worktreesUnder(w.sourceRepo, envDir)) {
+          try {
+            run('git', ['-C', w.sourceRepo, 'worktree', 'remove', '--force', '--force', wt]);
+            removed.push(wt);
+          } catch (e) {
+            notes.push(`worktree ${wt} removal failed: ${(e?.message ?? e).trim()}`);
+          }
+        }
+      }
       rmSync(envDir, { recursive: true, force: true });
       removed.push(envDir);
       if (took.length > 0) notes.push(`env dir removed with: ${took.join(', ')}`);
     }
-    for (const w of plan.repos) {
-      try {
-        run('git', ['-C', w.sourceRepo, 'worktree', 'prune']);
-      } catch (e) {
-        notes.push(`${w.repo} worktree prune: ${(e?.message ?? e).trim()}`);
-      }
-    }
   }
   return { name: plan.name, removed, kept, notes };
+}
+
+function worktreesUnder(sourceRepo, envDir) {
+  const r = spawnSync('git', ['-C', sourceRepo, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' });
+  if (r.status !== 0) return [];
+  return (r.stdout || '')
+    .split('\n')
+    .filter((l) => l.startsWith('worktree '))
+    .map((l) => l.slice('worktree '.length))
+    .filter((p) => {
+      const rel = path.relative(envDir, p);
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    });
 }
 
 function repositoryAbove(target, root) {
@@ -628,10 +644,12 @@ function listStagedRootFiles(envDir, discovered) {
   const files = [];
   const walk = (dir, rel, top) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (top && (skip.has(entry.name) || existsSync(path.join(dir, entry.name, '.git')))) continue;
+      const child = path.join(dir, entry.name);
+      if (top && skip.has(entry.name)) continue;
+      if (existsSync(path.join(child, '.git'))) continue;
       const childRel = rel ? path.join(rel, entry.name) : entry.name;
-      if (entry.isDirectory()) walk(path.join(dir, entry.name), childRel, false);
-      else if (entry.isFile()) files.push({ staged: childRel, source: path.join(dir, entry.name) });
+      if (entry.isDirectory()) walk(child, childRel, false);
+      else if (entry.isFile()) files.push({ staged: childRel, source: child });
     }
   };
   walk(envDir, '', true);
@@ -1380,6 +1398,9 @@ async function selfTest() {
     );
     writeFileSync(path.join(applyEnvDir, 'review-1', 'README.md'), 'review worktree\n');
     writeFileSync(path.join(applyEnvDir, 'review-1', 'node_modules', 'x.js'), '');
+    mkdirSync(path.join(applyEnvDir, 'references', 'nested-wt'), { recursive: true });
+    writeFileSync(path.join(applyEnvDir, 'references', 'nested-wt', '.git'), 'gitdir: ../../x\n');
+    writeFileSync(path.join(applyEnvDir, 'references', 'nested-wt', 'README.md'), 'nested worktree\n');
     writeFileSync(
       path.join(applyEnvDir, 'references', 'agents', 'git-and-root-files.md'),
       'staged reference\n',
@@ -1428,9 +1449,9 @@ async function selfTest() {
       JSON.stringify(dryLines),
     );
     report(
-      'a review or task worktree at the branch root (a .git file, not a discovered repository name) is never staged',
-      dryLines.every((l) => !l.startsWith('review-1/')),
-      JSON.stringify(dryLines.filter((l) => l.includes('review-1'))),
+      'a review or task worktree at the branch root or under a staged directory (a .git file, not a discovered repository name) is never staged',
+      dryLines.every((l) => !l.startsWith('review-1/') && !l.includes('nested-wt')),
+      JSON.stringify(dryLines.filter((l) => l.includes('review-1') || l.includes('nested-wt'))),
     );
     const realApply = spawnSync(process.execPath, [SELF, 'apply', applyName, '--workspace', applyFixture], {
       encoding: 'utf8',
@@ -1448,7 +1469,8 @@ async function selfTest() {
       readFileSync(path.join(applyFixture, 'AGENTS.md'), 'utf8') === 'staged agents\n' &&
       readFileSync(path.join(applyFixture, 'references', 'agents', 'git-and-root-files.md'), 'utf8') ===
         'staged reference\n' &&
-      !existsSync(path.join(applyFixture, 'review-1'));
+      !existsSync(path.join(applyFixture, 'review-1')) &&
+      !existsSync(path.join(applyFixture, 'references', 'nested-wt'));
     const secondApply = spawnSync(process.execPath, [SELF, 'apply', applyName, '--workspace', applyFixture], {
       encoding: 'utf8',
       env: hostChildEnv,
@@ -2461,16 +2483,21 @@ async function selfTest() {
     fixtureGit(['branch', '-D', guardName], kRepo);
     const taskWorktree = path.join(guardEnvDir, 'tasks', 't1');
     fixtureGit(['worktree', 'add', '-q', '-b', 'task-t1', taskWorktree], gRepo);
+    const siblingWorktree = path.join(rmGuardWs, '.branch', 'sibling-env', 'tasks', 's9');
+    fixtureGit(['worktree', 'add', '-q', '-b', 'sibling-task', siblingWorktree], gRepo);
+    rmSync(siblingWorktree, { recursive: true, force: true });
     const finishedRm = executeEnvRm(planEnvRm(guardName, rmGuardWs));
     report(
-      'rm clears the folder once every kept branch is finished, and prunes the task worktrees that lived in it',
+      "rm clears the folder once every kept branch is finished, removing the task worktrees that lived in it and touching no other environment's worktree entry",
       finishedRm.kept.length === 0 &&
         finishedRm.removed.includes(gWorktree) &&
         finishedRm.removed.includes(kWorktree) &&
+        finishedRm.removed.includes(taskWorktree) &&
         finishedRm.notes.some((n) => n.includes('has no ref')) &&
         !existsSync(guardEnvDir) &&
         !fixtureGit(['worktree', 'list', '--porcelain'], gRepo).stdout.includes(`${taskWorktree}\n`) &&
-        !fixtureGit(['worktree', 'list', '--porcelain'], kRepo).stdout.includes(`${kWorktree}\n`),
+        !fixtureGit(['worktree', 'list', '--porcelain'], kRepo).stdout.includes(`${kWorktree}\n`) &&
+        fixtureGit(['worktree', 'list', '--porcelain'], gRepo).stdout.includes(`${siblingWorktree}\n`),
       JSON.stringify({
         kept: finishedRm.kept,
         removed: finishedRm.removed,
@@ -2479,6 +2506,8 @@ async function selfTest() {
       }),
     );
     fixtureGit(['branch', '-D', 'task-t1'], gRepo);
+    fixtureGit(['worktree', 'prune'], gRepo);
+    fixtureGit(['branch', '-D', 'sibling-task'], gRepo);
     let badNameError = '';
     try {
       planEnvRm('bad name!', rmGuardWs);

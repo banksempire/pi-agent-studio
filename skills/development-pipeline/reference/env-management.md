@@ -40,6 +40,13 @@ publishes review ports. Every step rolls back on failure, including a half-creat
   `git worktree` requires it), and the UI framework checkout's source (read-only — the `@sf` alias
   resolves through it; always mounted, even when unselected). Nothing else of the workspace is
   visible in the box.
+- **The framework sibling**: when the UI framework is not a selected repository (a `pas`-only box),
+  `add` symlinks `<root>/.branch/<name>/StudioFramework → <root>/StudioFramework` beside the worktrees
+  once they exist — the root's physical path, the same inside and outside the box, so `@sf/*`
+  (`../StudioFramework/src/*` in `tsconfig.json`) resolves from the primary worktree through the
+  read-only mount — while with `pair`/`sf` its worktree stands there and no link is made; the link is a
+  file of the branch directory, so `apply` skips it, a rollback removes it with everything else and
+  `rm` takes it with the folder without following it.
 - **The hook**: `add` writes `.branch/<name>/.hooks/reference-transaction` (bash, executable) and
   points every git call inside the box at it through a `core.hooksPath` override (`GIT_CONFIG_*`
   container env). Its scope is the workspace's repositories — those whose `.git` lives under the
@@ -90,7 +97,9 @@ branch root lists them. `apply` takes every file under the branch directory outs
 worktrees (the repositories and any worktree at the branch root), `tasks/`, `.hooks/`,
 `.branch-state/` and `APPLY.md` itself, and copies each to `<root>/<relative path>`, printing one
 line per file (`new`, `exists, identical`, `exists, differs`; `--dry-run` prints the same lines and
-copies nothing). A target inside a repository or a worktree is refused — root files only,
+copies nothing); a symlink is never followed or copied — one line per skip (`skipped (symlink) <path> →
+<target>`, the same under `--dry-run`), so the framework link `add` made at the branch root is never
+swept onto the live root. A target inside a repository or a worktree is refused — root files only,
 repositories merge. Inside a dev container the copy is refused (the live root is not mounted
 there); `--dry-run` runs there too, seeing only the branch directory. One run lands every staged
 file: the merge act runs it on the host before the merge when the branch stages a hook (the

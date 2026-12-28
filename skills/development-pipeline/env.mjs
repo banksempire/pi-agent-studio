@@ -2,10 +2,12 @@ import { spawnSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -242,6 +244,12 @@ export function planEnvAdd({ name, repo = 'pair', sandbox, memory, image, publis
     copyNodeModules: settingsByRepo.get(dir).nodeModules === true,
   }));
   const ports = plannedPorts(selected, settingsByRepo, publish);
+  const frameworkLink = selected.includes('StudioFramework')
+    ? null
+    : {
+        link: envWorktreePath(name, 'StudioFramework', root),
+        target: path.join(root, 'StudioFramework'),
+      };
   const firstDeclared = (key) => {
     for (const dir of selected) {
       const value = settingsByRepo.get(dir)?.sandbox?.[key];
@@ -281,7 +289,7 @@ export function planEnvAdd({ name, repo = 'pair', sandbox, memory, image, publis
       ports,
     };
   }
-  return { name, root, repos: workspaces, container };
+  return { name, root, repos: workspaces, frameworkLink, container };
 }
 
 export function planEnvRm(name, root) {
@@ -477,6 +485,10 @@ export function executeEnvAdd(plan) {
         }
       }
     }
+    if (plan.frameworkLink) {
+      symlinkSync(plan.frameworkLink.target, plan.frameworkLink.link);
+      done.push({ kind: 'symlink', path: plan.frameworkLink.link });
+    }
     if (!plan.container) {
       return {
         name: plan.name,
@@ -511,6 +523,7 @@ export function executeEnvAdd(plan) {
         if (step.kind === 'worktree')
           run('git', ['-C', step.sourceRepo, 'worktree', 'remove', '--force', '--force', step.path]);
         else if (step.kind === 'branch') run('git', ['-C', step.sourceRepo, 'branch', '-D', plan.name]);
+        else if (step.kind === 'symlink') rmSync(step.path, { force: true });
       } catch {}
     }
     removeEnvDirOnRollback(plan.root, plan.name);
@@ -532,6 +545,10 @@ function removeWorktree(w, removed, notes) {
   }
 }
 
+function isDirectoryNotSymlink(p) {
+  return existsSync(p) && !lstatSync(p).isSymbolicLink();
+}
+
 export function executeEnvRm(plan) {
   const removed = [];
   const kept = [];
@@ -543,7 +560,7 @@ export function executeEnvRm(plan) {
     notes.push(`container ${plan.container} absent`);
   }
   for (const w of plan.repos) {
-    const worktreeExists = existsSync(w.worktree);
+    const worktreeExists = isDirectoryNotSymlink(w.worktree);
     const refExists = gitVerify(w.sourceRepo, `refs/heads/${plan.name}`);
     if (worktreeExists && refExists) {
       const before = gitRun(['-C', w.worktree, 'symbolic-ref', '-q', '--short', 'HEAD']);
@@ -596,7 +613,9 @@ export function executeEnvRm(plan) {
   if (plan.root) {
     const envDir = path.join(plan.root, '.branch', plan.name);
     if (existsSync(envDir)) {
-      const took = readdirSync(envDir).sort();
+      const took = readdirSync(envDir)
+        .sort()
+        .map((n) => (lstatSync(path.join(envDir, n)).isSymbolicLink() ? `${n} (symlink)` : n));
       for (const w of plan.repos) {
         for (const wt of worktreesUnder(w.sourceRepo, envDir)) {
           try {
@@ -645,11 +664,15 @@ function listStagedRootFiles(envDir, discovered) {
   const walk = (dir, rel, top) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const child = path.join(dir, entry.name);
+      const childRel = rel ? path.join(rel, entry.name) : entry.name;
+      if (entry.isSymbolicLink()) {
+        files.push({ staged: childRel, source: child, symlink: true });
+        continue;
+      }
       if (top && skip.has(entry.name)) continue;
       if (existsSync(path.join(child, '.git'))) continue;
-      const childRel = rel ? path.join(rel, entry.name) : entry.name;
       if (entry.isDirectory()) walk(child, childRel, false);
-      else if (entry.isFile()) files.push({ staged: childRel, source: child });
+      else if (entry.isFile()) files.push({ staged: childRel, source: child, symlink: false });
     }
   };
   walk(envDir, '', true);
@@ -670,8 +693,8 @@ export function executeEnvApply(plan, { dryRun = false } = {}) {
   if (staged.length === 0) {
     return { name: plan.name, envDir: plan.envDir, lines: [`nothing staged under ${plan.envDir}`] };
   }
-  const copies = [];
-  for (const f of staged) {
+  const ops = staged.map((f) => {
+    if (f.symlink) return { skip: `skipped (symlink) ${f.staged} → ${readlinkSync(f.source)}` };
     const target = path.join(plan.root, f.staged);
     const repoDir = repositoryAbove(target, plan.root);
     if (repoDir) {
@@ -679,22 +702,26 @@ export function executeEnvApply(plan, { dryRun = false } = {}) {
         `${f.staged} → ${target} is inside the repository ${repoDir} — root files only; repositories merge`,
       );
     }
-    copies.push({ ...f, target });
-  }
+    return { staged: f.staged, source: f.source, target };
+  });
   const lines = [];
-  for (const c of copies) {
+  for (const op of ops) {
+    if (op.skip) {
+      lines.push(op.skip);
+      continue;
+    }
     let suffix = '(new)';
-    if (existsSync(c.target)) {
-      suffix = readFileSync(c.target).equals(readFileSync(c.source))
+    if (existsSync(op.target)) {
+      suffix = readFileSync(op.target).equals(readFileSync(op.source))
         ? '(exists, identical)'
         : '(exists, differs)';
     }
     if (dryRun) {
-      lines.push(`${c.staged} → ${c.target} ${suffix} (dry run)`);
+      lines.push(`${op.staged} → ${op.target} ${suffix} (dry run)`);
     } else {
-      mkdirSync(path.dirname(c.target), { recursive: true });
-      cpSync(c.source, c.target);
-      lines.push(`${c.staged} → ${c.target} ${suffix}`);
+      mkdirSync(path.dirname(op.target), { recursive: true });
+      cpSync(op.source, op.target);
+      lines.push(`${op.staged} → ${op.target} ${suffix}`);
     }
   }
   return { name: plan.name, envDir: plan.envDir, lines };
@@ -792,7 +819,7 @@ export function envList(root) {
     const repos = discovered
       .map((dir) => {
         const worktree = envWorktreePath(name, dir, root);
-        return { repo: dir, worktree, exists: existsSync(worktree) };
+        return { repo: dir, worktree, exists: isDirectoryNotSymlink(worktree) };
       })
       .filter((w) => w.exists);
     return {
@@ -1153,6 +1180,22 @@ async function selfTest() {
     plan.repos.find((w) => w.repo === 'pi-agent-studio').copyNodeModules === true &&
       plan.repos.find((w) => w.repo === 'StudioFramework').copyNodeModules !== true,
   );
+  const pasLinkPlan = planEnvAdd({ name: 'unit-x', repo: 'pas', root: fixtureRoot });
+  report(
+    'a pas-only plan links the UI framework beside the worktree: .branch/unit-x/StudioFramework → <root>/StudioFramework, the physical root',
+    pasLinkPlan.repos.length === 1 &&
+      JSON.stringify(pasLinkPlan.frameworkLink) ===
+        JSON.stringify({
+          link: path.join(fixtureRoot, '.branch', 'unit-x', 'StudioFramework'),
+          target: path.join(fixtureRoot, 'StudioFramework'),
+        }),
+    JSON.stringify(pasLinkPlan.frameworkLink),
+  );
+  report(
+    'a pair plan — and an sf plan — carries no framework link: the framework worktree already stands there',
+    plan.frameworkLink === null &&
+      planEnvAdd({ name: 'unit-x', repo: 'sf', root: fixtureRoot }).frameworkLink === null,
+  );
   report(
     'container: sf-dev-unit-x, image + memory + the narrowed mounts + STUDIO_BOX=devbox',
     plan.container.name === 'sf-dev-unit-x' &&
@@ -1410,6 +1453,14 @@ async function selfTest() {
     writeFileSync(path.join(refuseEnvDir, 'references', 'enhancement-proposals', 'x.md'), 'wep change\n');
     mkdirSync(path.join(applyFixture, '.branch', emptyName), { recursive: true });
     writeFileSync(path.join(applyFixture, 'AGENTS.md'), 'live agents\n');
+    symlinkSync(path.join(applyFixture, 'StudioFramework'), path.join(applyEnvDir, 'StudioFramework'));
+    mkdirSync(path.join(applyFixture, 'notes-target'), { recursive: true });
+    writeFileSync(path.join(applyFixture, 'notes-target', 'x.md'), 'x\n');
+    symlinkSync(path.join(applyFixture, 'notes-target'), path.join(applyEnvDir, 'notes'));
+    const skipLines = [
+      `skipped (symlink) StudioFramework → ${path.join(applyFixture, 'StudioFramework')}`,
+      `skipped (symlink) notes → ${path.join(applyFixture, 'notes-target')}`,
+    ];
     const applyBoxEnv = { ...process.env, STUDIO_BOX: 'devbox' };
     const dryRunApply = spawnSync(
       process.execPath,
@@ -1431,6 +1482,14 @@ async function selfTest() {
         readFileSync(path.join(applyFixture, 'AGENTS.md'), 'utf8') === 'live agents\n' &&
         !existsSync(path.join(applyFixture, 'references', 'agents')),
       `${dryRunApply.status} ${JSON.stringify(dryLines)}`,
+    );
+    report(
+      'apply --dry-run skips a symlink at the branch root with one line naming its target — the framework link add makes, and any other — and plants nothing',
+      dryRunApply.status === 0 &&
+        skipLines.every((l) => dryLines.includes(l)) &&
+        !existsSync(path.join(applyFixture, 'notes')) &&
+        lstatSync(path.join(applyFixture, 'StudioFramework')).isDirectory(),
+      JSON.stringify(dryLines),
     );
     report(
       'apply stages neither tasks/, .branch-state/, APPLY.md, .hooks/ nor repository worktree entries',
@@ -1476,12 +1535,17 @@ async function selfTest() {
       env: hostChildEnv,
     });
     const secondLines = secondApply.stdout.trim().split('\n');
+    const copiedLines = (lines) => lines.filter((l) => !l.startsWith('skipped (symlink)'));
     report(
-      'apply copies staged root files to the mirror targets (differs → identical on the second run)',
+      'apply copies staged root files to the mirror targets (differs → identical on the second run) and prints the same symlink skip lines',
       firstApplyOk &&
         secondApply.status === 0 &&
-        secondLines.length === 2 &&
-        secondLines.every((l) => l.endsWith('(exists, identical)')),
+        copiedLines(secondLines).length === 2 &&
+        copiedLines(secondLines).every((l) => l.endsWith('(exists, identical)')) &&
+        skipLines.every((l) => realLines.includes(l)) &&
+        skipLines.every((l) => secondLines.includes(l)) &&
+        !existsSync(path.join(applyFixture, 'notes')) &&
+        lstatSync(path.join(applyFixture, 'StudioFramework')).isDirectory(),
       `${realApply.status} ${JSON.stringify(realLines)} | ${JSON.stringify(secondLines)}`,
     );
     const refuseApply = spawnSync(
@@ -1867,6 +1931,91 @@ async function selfTest() {
     process.env.PATH = savedManualPath;
     rmSync(manualRoot, { recursive: true, force: true });
     rmSync(manualStub, { recursive: true, force: true });
+  }
+
+  console.log(
+    'env-management: the framework sibling link — pas-only add, ls, apply and rm (fixture workspace)',
+  );
+  const linkRoot = tmpDir('env-mgmt-link-');
+  try {
+    const pasRepo = path.join(linkRoot, 'pi-agent-studio');
+    const frameworkDir = path.join(linkRoot, 'StudioFramework');
+    mkdirSync(path.join(linkRoot, '.branch'), { recursive: true });
+    mkdirSync(pasRepo, { recursive: true });
+    fixtureGit(['init', '-q'], pasRepo);
+    fixtureGit(['commit', '--allow-empty', '-q', '-m', 'init'], pasRepo);
+    mkdirSync(path.join(frameworkDir, '.git'), { recursive: true });
+    writeFileSync(path.join(frameworkDir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    mkdirSync(path.join(frameworkDir, 'src'), { recursive: true });
+    writeFileSync(path.join(frameworkDir, 'src', 'Framework.vue'), '<template />\n');
+    const frameworkIntact = () =>
+      lstatSync(frameworkDir).isDirectory() &&
+      readFileSync(path.join(frameworkDir, '.git', 'HEAD'), 'utf8') === 'ref: refs/heads/main\n' &&
+      readFileSync(path.join(frameworkDir, 'src', 'Framework.vue'), 'utf8') === '<template />\n';
+    const linkName = `link-${Date.now()}`;
+    const envDir = path.join(linkRoot, '.branch', linkName);
+    const linkPath = path.join(envDir, 'StudioFramework');
+    const linkAdd = executeEnvAdd(
+      planEnvAdd({ name: linkName, repo: 'pas', sandbox: false, root: linkRoot }),
+    );
+    report(
+      "add --repo pas creates a symlink at the branch root that resolves to the fixture framework directory (tsconfig's ../StudioFramework)",
+      linkAdd.container === null &&
+        existsSync(linkPath) &&
+        lstatSync(linkPath).isSymbolicLink() &&
+        readlinkSync(linkPath) === frameworkDir &&
+        realpathSync(linkPath) === realpathSync(frameworkDir) &&
+        existsSync(path.join(linkPath, 'src', 'Framework.vue')),
+      JSON.stringify({ link: existsSync(linkPath) ? readlinkSync(linkPath) : null, add: linkAdd }),
+    );
+    const listedLink = envList(linkRoot).find((e) => e.name === linkName);
+    report(
+      'ls lists only the pas worktree — the framework link is not a worktree',
+      JSON.stringify(listedLink?.repos) ===
+        JSON.stringify([{ repo: 'pi-agent-studio', worktree: linkAdd.repos[0].worktree, exists: true }]),
+      JSON.stringify(listedLink?.repos),
+    );
+    writeFileSync(path.join(envDir, 'AGENTS.md'), 'staged agents\n');
+    const skipLine = `skipped (symlink) StudioFramework → ${frameworkDir}`;
+    const dryLink = spawnSync(
+      process.execPath,
+      [SELF, 'apply', linkName, '--dry-run', '--workspace', linkRoot],
+      { encoding: 'utf8', env: { ...process.env, STUDIO_BOX: 'devbox' } },
+    );
+    const dryLinkLines = dryLink.stdout.trim().split('\n');
+    report(
+      'apply --dry-run lists every real root file and skips the framework link with one line, copying nothing',
+      dryLink.status === 0 &&
+        JSON.stringify(dryLinkLines) ===
+          JSON.stringify([`AGENTS.md → ${path.join(linkRoot, 'AGENTS.md')} (new) (dry run)`, skipLine]) &&
+        !existsSync(path.join(linkRoot, 'AGENTS.md')) &&
+        frameworkIntact(),
+      `${dryLink.status} ${JSON.stringify(dryLinkLines)}`,
+    );
+    const realLink = executeEnvApply(planEnvApply(linkName, linkRoot));
+    report(
+      'apply copies the real root file, prints the same skip line and leaves the framework directory intact',
+      JSON.stringify(realLink.lines) ===
+        JSON.stringify([`AGENTS.md → ${path.join(linkRoot, 'AGENTS.md')} (new)`, skipLine]) &&
+        readFileSync(path.join(linkRoot, 'AGENTS.md'), 'utf8') === 'staged agents\n' &&
+        frameworkIntact(),
+      JSON.stringify(realLink.lines),
+    );
+    const linkRm = executeEnvRm(planEnvRm(linkName, linkRoot));
+    report(
+      'rm of a pas-only environment removes the env dir with its link and leaves the framework directory intact — no worktree removal attempted on the link, the took-note names it as a symlink',
+      !existsSync(envDir) &&
+        linkRm.kept.length === 0 &&
+        linkRm.removed.includes(envDir) &&
+        linkRm.removed.includes(linkAdd.repos[0].worktree) &&
+        !linkRm.notes.some((n) => n.includes('removal failed')) &&
+        linkRm.notes.includes(`worktree ${linkPath} absent`) &&
+        linkRm.notes.includes('env dir removed with: AGENTS.md, StudioFramework (symlink)') &&
+        frameworkIntact(),
+      JSON.stringify({ removed: linkRm.removed, notes: linkRm.notes }),
+    );
+  } finally {
+    rmSync(linkRoot, { recursive: true, force: true });
   }
 
   console.log('env-management: mount-source resolver (fake docker on PATH)');
@@ -2376,6 +2525,37 @@ async function selfTest() {
         error: seededError.split('\n')[0],
         entries: existsSync(seededDir) ? readdirSync(seededDir) : null,
         seededBranch,
+      }),
+    );
+    const pasGhostName = `pasghost-${Date.now()}`;
+    let pasGhostError = '';
+    try {
+      executeEnvAdd(
+        planEnvAdd({
+          name: pasGhostName,
+          repo: 'pas',
+          memory: '512m',
+          image: DEFAULT_IMAGE,
+          root: selfTestWs,
+        }),
+      );
+      pasGhostError = 'executeEnvAdd unexpectedly succeeded';
+    } catch (e) {
+      pasGhostError = String(e);
+    }
+    const pasGhostDir = path.join(selfTestWs, '.branch', pasGhostName);
+    report(
+      'stub ghost: a pas-only add whose docker run fails rolls the framework link back with the env dir, the worktree and the branch',
+      pasGhostError.includes(`env add '${pasGhostName}' failed and was rolled back`) &&
+        !existsSync(pasGhostDir) &&
+        fixtureGit(
+          ['branch', '--list', pasGhostName],
+          path.join(selfTestWs, 'pi-agent-studio'),
+        ).stdout.trim() === '' &&
+        lstatSync(path.join(selfTestWs, 'StudioFramework')).isDirectory(),
+      JSON.stringify({
+        error: pasGhostError.split('\n')[0],
+        entries: existsSync(pasGhostDir) ? readdirSync(pasGhostDir) : null,
       }),
     );
     if (dockerCliAvailable()) {

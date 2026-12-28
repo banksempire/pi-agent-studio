@@ -6,9 +6,11 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -31,13 +33,13 @@ const NESTED_PARENTS = ['references'];
 const DEFAULT_MEMORY = '8g';
 const PORT_TAKEN_RE = /port is already (allocated|in use)/i;
 const NAME_CONFLICT_RE = /Conflict\. The container name/;
-const ENV_DIR_KEEP = new Set(['.hooks']);
 export const NO_WORKSPACE_ERROR =
   'no workspace root resolved — pass --workspace <root> or run from a checkout inside the workspace';
 const USAGE = [
   'usage: env.mjs add <name> [--repo <n>]... [--sandbox|--no-sandbox] [--memory <m>] [--image <tag>] [--publish|--no-publish] [--workspace <root>]',
   '       env.mjs ls [--workspace <root>]',
   '       env.mjs rm <name> [--workspace <root>]',
+  '       env.mjs apply <name> [--dry-run] [--workspace <root>]',
   '       env.mjs --self-test | --live',
 ].join('\n');
 
@@ -105,11 +107,11 @@ export function resolveWorkspaceRoot(explicit, start = process.cwd()) {
         `--workspace ${explicit} is not a workspace root (a directory holding pi-agent-studio/, StudioFramework/ and .branch/)`,
       );
     }
-    return resolved;
+    return realpathSync(resolved);
   }
   const found = findWorkspaceRoot(start);
   if (!found) throw new Error(NO_WORKSPACE_ERROR);
-  return found;
+  return realpathSync(found);
 }
 
 export function containerOf(name) {
@@ -225,6 +227,7 @@ export function planEnvAdd({ name, repo = 'pair', sandbox, memory, image, publis
     throw new Error(`env name '${name}' is invalid (letters, digits, - and _)`);
   }
   if (!root) throw new Error(NO_WORKSPACE_ERROR);
+  root = realpathSync(root);
   const selected = resolveRepoSelection(repo, discoverRepositories(root));
   const settingsByRepo = new Map(selected.map((dir) => [dir, readRepoSettings(repositoryDir(root, dir))]));
   const workspaces = selected.map((dir) => ({
@@ -279,6 +282,7 @@ export function planEnvAdd({ name, repo = 'pair', sandbox, memory, image, publis
 
 export function planEnvRm(name, root) {
   if (!root) throw new Error(NO_WORKSPACE_ERROR);
+  root = realpathSync(root);
   const repos = discoverRepositories(root).map((dir) => ({
     repo: dir,
     worktree: envWorktreePath(name, dir, root),
@@ -325,7 +329,7 @@ export function hookScript(name, ws) {
   return [
     '#!/bin/bash',
     `branch=${name}`,
-    `ws=${ws}`,
+    `ws="${ws}"`,
     'common=$(cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || common=',
     'case "$common" in "$ws"/.branch/*) exit 0 ;; "$ws"/*) ;; *) exit 0 ;; esac',
     'while read -r old new ref; do',
@@ -426,20 +430,16 @@ function gitVerify(sourceRepo, ref) {
   );
 }
 
-function envDirLeftovers(envDir) {
-  return readdirSync(envDir).filter((n) => !ENV_DIR_KEEP.has(n));
+function gitRun(args) {
+  const r = spawnSync('git', args, { encoding: 'utf8' });
+  return { ok: r.status === 0, stderr: (r.stderr || '').trim(), stdout: (r.stdout || '').trim() };
 }
 
-function removeEnvDirIfEmpty(root, name) {
-  if (!root) return false;
+function removeEnvDirOnRollback(root, name) {
+  if (!root) return;
   try {
-    const envDir = path.join(root, '.branch', name);
-    if (existsSync(envDir) && envDirLeftovers(envDir).length === 0) {
-      rmSync(envDir, { recursive: true, force: true });
-      return true;
-    }
+    rmSync(path.join(root, '.branch', name), { recursive: true, force: true });
   } catch {}
-  return false;
 }
 
 export function executeEnvAdd(plan) {
@@ -505,13 +505,28 @@ export function executeEnvAdd(plan) {
         else if (step.kind === 'branch') run('git', ['-C', step.sourceRepo, 'branch', '-D', plan.name]);
       } catch {}
     }
-    removeEnvDirIfEmpty(plan.root, plan.name);
+    removeEnvDirOnRollback(plan.root, plan.name);
     throw new Error(`env add '${plan.name}' failed and was rolled back: ${e?.message ?? e}`);
+  }
+}
+
+function removeWorktree(w, removed, notes) {
+  try {
+    run('git', ['-C', w.sourceRepo, 'worktree', 'remove', '--force', w.worktree]);
+    removed.push(w.worktree);
+  } catch (e) {
+    notes.push(`worktree ${w.worktree} removal failed: ${e?.message ?? e}`);
+    try {
+      rmSync(w.worktree, { recursive: true, force: true });
+      run('git', ['-C', w.sourceRepo, 'worktree', 'prune']);
+      removed.push(`${w.worktree} (forced)`);
+    } catch {}
   }
 }
 
 export function executeEnvRm(plan) {
   const removed = [];
+  const kept = [];
   const notes = [];
   try {
     run('docker', ['rm', '-f', plan.container]);
@@ -520,22 +535,32 @@ export function executeEnvRm(plan) {
     notes.push(`container ${plan.container} absent`);
   }
   for (const w of plan.repos) {
-    if (existsSync(w.worktree)) {
-      try {
-        run('git', ['-C', w.sourceRepo, 'worktree', 'remove', '--force', w.worktree]);
-        removed.push(w.worktree);
-      } catch (e) {
-        notes.push(`worktree ${w.worktree} removal failed: ${e?.message ?? e}`);
-        try {
-          rmSync(w.worktree, { recursive: true, force: true });
-          run('git', ['-C', w.sourceRepo, 'worktree', 'prune']);
-          removed.push(`${w.worktree} (forced)`);
-        } catch {}
+    const worktreeExists = existsSync(w.worktree);
+    const refExists = gitVerify(w.sourceRepo, `refs/heads/${plan.name}`);
+    if (worktreeExists && refExists) {
+      const detach = gitRun(['-C', w.worktree, 'checkout', '--detach', '-q']);
+      if (!detach.ok) {
+        kept.push({ repo: w.repo, branch: plan.name, worktree: w.worktree, reason: detach.stderr });
+        notes.push(`${w.repo} kept: the worktree could not be detached`);
+        continue;
       }
+      const deleted = gitRun(['-C', w.sourceRepo, 'branch', '-d', plan.name]);
+      if (!deleted.ok) {
+        const back = gitRun(['-C', w.worktree, 'checkout', '-q', plan.name]);
+        if (!back.ok) notes.push(`${w.repo} re-attach failed: ${back.stderr}`);
+        kept.push({ repo: w.repo, branch: plan.name, worktree: w.worktree, reason: deleted.stderr });
+        continue;
+      }
+      removeWorktree(w, removed, notes);
+      removed.push(`${w.repo}:${plan.name}`);
+      continue;
+    }
+    if (worktreeExists) {
+      removeWorktree(w, removed, notes);
     } else {
       notes.push(`worktree ${w.worktree} absent`);
     }
-    if (gitVerify(w.sourceRepo, `refs/heads/${plan.name}`)) {
+    if (refExists) {
       try {
         run('git', ['-C', w.sourceRepo, 'branch', '-d', plan.name]);
         removed.push(`${w.repo}:${plan.name}`);
@@ -546,20 +571,100 @@ export function executeEnvRm(plan) {
       notes.push(`${w.repo} branch ${plan.name} has no ref (nothing to delete)`);
     }
   }
-  const root = plan.root;
-  if (root) {
-    const envDir = path.join(root, '.branch', plan.name);
+  if (kept.length > 0) {
+    notes.push(`env dir kept: ${kept.map((k) => k.repo).join(', ')} keeps its branch`);
+    return { name: plan.name, removed, kept, notes };
+  }
+  if (plan.root) {
+    const envDir = path.join(plan.root, '.branch', plan.name);
     if (existsSync(envDir)) {
-      const leftovers = envDirLeftovers(envDir);
-      if (leftovers.length === 0) {
-        rmSync(envDir, { recursive: true, force: true });
-        removed.push(envDir);
-      } else {
-        notes.push(`env dir kept (non-empty): ${leftovers.join(', ')}`);
-      }
+      const took = readdirSync(envDir).sort();
+      rmSync(envDir, { recursive: true, force: true });
+      removed.push(envDir);
+      if (took.length > 0) notes.push(`env dir removed with: ${took.join(', ')}`);
     }
   }
-  return { name: plan.name, removed, notes };
+  return { name: plan.name, removed, kept, notes };
+}
+
+function repositoryAbove(target, root) {
+  let dir = path.dirname(target);
+  for (;;) {
+    if (existsSync(path.join(dir, '.git'))) return dir;
+    if (dir === root) return null;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+function listStagedRootFiles(envDir, discovered) {
+  const skip = new Set([...discovered, 'tasks', '.hooks', '.branch-state', 'APPLY.md']);
+  const files = [];
+  const walk = (dir, rel) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (rel === '' && skip.has(entry.name)) continue;
+      const childRel = rel ? path.join(rel, entry.name) : entry.name;
+      if (entry.isDirectory()) walk(path.join(dir, entry.name), childRel);
+      else if (entry.isFile()) files.push({ staged: childRel, source: path.join(dir, entry.name) });
+    }
+  };
+  walk(envDir, '');
+  return files;
+}
+
+export function planEnvApply(name, root) {
+  if (!root) throw new Error(NO_WORKSPACE_ERROR);
+  const physical = realpathSync(root);
+  const envDir = path.join(physical, '.branch', name);
+  if (!existsSync(envDir)) throw new Error(`no environment directory ${envDir}`);
+  return { name, root: physical, envDir };
+}
+
+export function executeEnvApply(plan, { dryRun = false } = {}) {
+  if (!dryRun && process.env.STUDIO_BOX === 'devbox') {
+    throw new Error(
+      'apply runs from a host shell — the live root is not mounted in the dev container; --dry-run works here',
+    );
+  }
+  const staged = listStagedRootFiles(plan.envDir, discoverRepositories(plan.root));
+  if (staged.length === 0) {
+    return { name: plan.name, envDir: plan.envDir, lines: [`nothing staged under ${plan.envDir}`] };
+  }
+  const copies = [];
+  for (const f of staged) {
+    const target = path.join(plan.root, f.staged);
+    const repoDir = repositoryAbove(target, plan.root);
+    if (repoDir) {
+      throw new Error(
+        `${f.staged} → ${target} is inside the repository ${repoDir} — root files only; repositories merge`,
+      );
+    }
+    copies.push({ ...f, target });
+  }
+  const lines = [];
+  for (const c of copies) {
+    let suffix = '(new)';
+    if (existsSync(c.target)) {
+      suffix = readFileSync(c.target).equals(readFileSync(c.source))
+        ? '(exists, identical)'
+        : '(exists, differs)';
+    }
+    if (dryRun) {
+      lines.push(`${c.staged} → ${c.target} ${suffix} (dry run)`);
+    } else {
+      mkdirSync(path.dirname(c.target), { recursive: true });
+      cpSync(c.source, c.target);
+      lines.push(`${c.staged} → ${c.target} ${suffix}`);
+    }
+  }
+  return { name: plan.name, envDir: plan.envDir, lines };
 }
 
 export function publishedPortsOf(raw, configuredRanges = []) {
@@ -630,6 +735,7 @@ function containerPorts(name, configuredRanges) {
 
 export function envList(root) {
   if (!root) return [];
+  root = realpathSync(root);
   const discovered = discoverRepositories(root);
   const configuredRanges = configuredPortRanges(root, discovered);
   const branchRoot = path.join(root, '.branch');
@@ -676,6 +782,7 @@ function parseArgs(argv) {
     image: undefined,
     publish: undefined,
     workspace: undefined,
+    dryRun: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -684,7 +791,7 @@ function parseArgs(argv) {
       if (i >= argv.length) throw new Error(`${flag} requires a value`);
       return argv[i];
     };
-    if (a === 'add' || a === 'rm' || a === 'ls') {
+    if (a === 'add' || a === 'rm' || a === 'ls' || a === 'apply') {
       if (args.command) throw new Error(`unexpected second command '${a}'`);
       args.command = a;
     } else if (a === '--repo' || a.startsWith('--repo=')) {
@@ -712,6 +819,8 @@ function parseArgs(argv) {
       args.publish = true;
     } else if (a === '--no-publish') {
       args.publish = false;
+    } else if (a === '--dry-run') {
+      args.dryRun = true;
     } else if (a === '--workspace') {
       args.workspace = value('--workspace');
     } else if (a.startsWith('--workspace=')) {
@@ -726,6 +835,17 @@ function parseArgs(argv) {
     }
   }
   return args;
+}
+
+function refuseRmFromInsideBox(name, root) {
+  if (process.env.STUDIO_BOX !== 'devbox') return;
+  const rel = path.relative(path.join(root, '.branch', name), process.cwd());
+  const ownBox = rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  throw new Error(
+    ownBox
+      ? `rm '${name}' refused: this shell runs inside ${name}'s own dev container — rm needs the docker socket on the host; run it from the host shell`
+      : `rm '${name}' refused: this shell runs inside a dev container — rm needs the docker socket on the host; run it from the host shell`,
+  );
 }
 
 function runCli(argv) {
@@ -754,7 +874,15 @@ function runCli(argv) {
     if (args.command === 'rm') {
       if (!args.name) throw new Error('rm requires a name');
       const root = resolveWorkspaceRoot(args.workspace);
+      refuseRmFromInsideBox(args.name, root);
       console.log(JSON.stringify(executeEnvRm(planEnvRm(args.name, root)), null, 2));
+      return;
+    }
+    if (args.command === 'apply') {
+      if (!args.name) throw new Error('apply requires a name');
+      const root = resolveWorkspaceRoot(args.workspace);
+      const result = executeEnvApply(planEnvApply(args.name, root), { dryRun: args.dryRun === true });
+      for (const line of result.lines) console.log(line);
       return;
     }
     const root = resolveWorkspaceRoot(args.workspace);
@@ -1026,6 +1154,8 @@ async function selfTest() {
   }
   report('plain unknown names among valid ones are still rejected as unknown repo', threw);
   const cliFixture = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-cli-'));
+  const hostChildEnv = { ...process.env };
+  delete hostChildEnv.STUDIO_BOX;
   try {
     mkdirSync(path.join(cliFixture, '.branch'), { recursive: true });
     mkdirSync(path.join(cliFixture, 'references'), { recursive: true });
@@ -1108,6 +1238,7 @@ async function selfTest() {
     );
     const rmRun = spawnSync(process.execPath, [SELF, 'rm', cliName, '--workspace', cliFixture], {
       encoding: 'utf8',
+      env: hostChildEnv,
     });
     let rmRemoved = [];
     try {
@@ -1123,14 +1254,223 @@ async function selfTest() {
     );
     const rmNameCleanup = spawnSync(process.execPath, [SELF, 'rm', repeatName, '--workspace', cliFixture], {
       encoding: 'utf8',
+      env: hostChildEnv,
     });
     report(
       'the CLI rm removes the second environment too',
       rmNameCleanup.status === 0 && !existsSync(path.join(cliFixture, '.branch', repeatName)),
       `${rmNameCleanup.status} ${rmNameCleanup.stderr.split('\n')[0]}`,
     );
+    const boxOwnName = `cli-${Date.now()}-own`;
+    const boxOtherName = `cli-${Date.now()}-other`;
+    for (const n of [boxOwnName, boxOtherName]) {
+      spawnSync(
+        process.execPath,
+        [SELF, 'add', n, '--repo', 'pair', '--no-sandbox', '--workspace', cliFixture],
+        { encoding: 'utf8' },
+      );
+    }
+    const ownWorktree = path.join(cliFixture, '.branch', boxOwnName, 'pi-agent-studio');
+    const boxChildEnv = { ...process.env, STUDIO_BOX: 'devbox' };
+    const ownBoxRm = spawnSync(process.execPath, [SELF, 'rm', boxOwnName, '--workspace', cliFixture], {
+      encoding: 'utf8',
+      env: boxChildEnv,
+      cwd: ownWorktree,
+    });
+    report(
+      'the CLI rm inside its own dev container refuses naming it and touches nothing',
+      ownBoxRm.status === 1 &&
+        ownBoxRm.stderr.includes(
+          `env rm failed: rm '${boxOwnName}' refused: this shell runs inside ${boxOwnName}'s own dev container — rm needs the docker socket on the host; run it from the host shell`,
+        ) &&
+        existsSync(path.join(cliFixture, '.branch', boxOwnName)) &&
+        existsSync(ownWorktree),
+      `${ownBoxRm.status} ${(ownBoxRm.stderr ?? '').split('\n')[0]}`,
+    );
+    const otherBoxRm = spawnSync(process.execPath, [SELF, 'rm', boxOtherName, '--workspace', cliFixture], {
+      encoding: 'utf8',
+      env: boxChildEnv,
+      cwd: ownWorktree,
+    });
+    report(
+      "the CLI rm inside another env's box refuses generically and touches nothing",
+      otherBoxRm.status === 1 &&
+        otherBoxRm.stderr.includes(
+          `env rm failed: rm '${boxOtherName}' refused: this shell runs inside a dev container — rm needs the docker socket on the host; run it from the host shell`,
+        ) &&
+        existsSync(path.join(cliFixture, '.branch', boxOtherName)) &&
+        existsSync(path.join(cliFixture, '.branch', boxOtherName, 'pi-agent-studio')),
+      `${otherBoxRm.status} ${(otherBoxRm.stderr ?? '').split('\n')[0]}`,
+    );
+    const boxCleanupOwn = spawnSync(process.execPath, [SELF, 'rm', boxOwnName, '--workspace', cliFixture], {
+      encoding: 'utf8',
+      env: hostChildEnv,
+    });
+    const boxCleanupOther = spawnSync(
+      process.execPath,
+      [SELF, 'rm', boxOtherName, '--workspace', cliFixture],
+      { encoding: 'utf8', env: hostChildEnv },
+    );
+    report(
+      'the CLI rm with STUDIO_BOX dropped from the child env removes the env (the host path)',
+      boxCleanupOwn.status === 0 &&
+        boxCleanupOther.status === 0 &&
+        !existsSync(path.join(cliFixture, '.branch', boxOwnName)) &&
+        !existsSync(path.join(cliFixture, '.branch', boxOtherName)),
+      `${boxCleanupOwn.status}/${boxCleanupOther.status} ${(boxCleanupOwn.stderr ?? '').split('\n')[0]}`,
+    );
   } finally {
     rmSync(cliFixture, { recursive: true, force: true });
+  }
+
+  console.log('env-management: apply staged root files through the CLI');
+  const applyFixture = mkdtempSync(path.join(os.tmpdir(), 'env-mgmt-apply-'));
+  try {
+    const applyName = `apply-${Date.now()}`;
+    const refuseName = `apply-refuse-${Date.now()}`;
+    const emptyName = `apply-empty-${Date.now()}`;
+    mkdirSync(path.join(applyFixture, 'pi-agent-studio', '.git'), { recursive: true });
+    mkdirSync(path.join(applyFixture, 'StudioFramework', '.git'), { recursive: true });
+    mkdirSync(path.join(applyFixture, '.branch'), { recursive: true });
+    mkdirSync(path.join(applyFixture, 'references', 'enhancement-proposals', '.git'), { recursive: true });
+    const applyEnvDir = path.join(applyFixture, '.branch', applyName);
+    for (const d of ['references/agents', '.branch-state', 'tasks', '.hooks', 'pi-agent-studio']) {
+      mkdirSync(path.join(applyEnvDir, d), { recursive: true });
+    }
+    writeFileSync(path.join(applyEnvDir, 'AGENTS.md'), 'staged agents\n');
+    writeFileSync(path.join(applyEnvDir, 'APPLY.md'), 'apply list\n');
+    writeFileSync(path.join(applyEnvDir, '.branch-state', 'ledger.md'), 'ledger\n');
+    writeFileSync(path.join(applyEnvDir, 'tasks', 'plan.md'), 'plan\n');
+    writeFileSync(path.join(applyEnvDir, '.hooks', 'reference-transaction'), 'hook\n');
+    writeFileSync(path.join(applyEnvDir, 'pi-agent-studio', 'README.md'), 'worktree\n');
+    writeFileSync(
+      path.join(applyEnvDir, 'references', 'agents', 'git-and-root-files.md'),
+      'staged reference\n',
+    );
+    const refuseEnvDir = path.join(applyFixture, '.branch', refuseName);
+    mkdirSync(path.join(refuseEnvDir, 'references', 'enhancement-proposals'), { recursive: true });
+    writeFileSync(path.join(refuseEnvDir, 'references', 'enhancement-proposals', 'x.md'), 'wep change\n');
+    mkdirSync(path.join(applyFixture, '.branch', emptyName), { recursive: true });
+    writeFileSync(path.join(applyFixture, 'AGENTS.md'), 'live agents\n');
+    const applyBoxEnv = { ...process.env, STUDIO_BOX: 'devbox' };
+    const dryRunApply = spawnSync(
+      process.execPath,
+      [SELF, 'apply', applyName, '--dry-run', '--workspace', applyFixture],
+      { encoding: 'utf8', env: applyBoxEnv },
+    );
+    const dryLines = dryRunApply.stdout.trim().split('\n');
+    report(
+      'apply --dry-run prints the staged mirror lines with (dry run) and creates nothing',
+      dryRunApply.status === 0 &&
+        dryLines.some(
+          (l) => l === `AGENTS.md → ${path.join(applyFixture, 'AGENTS.md')} (exists, differs) (dry run)`,
+        ) &&
+        dryLines.some(
+          (l) =>
+            l ===
+            `references/agents/git-and-root-files.md → ${path.join(applyFixture, 'references', 'agents', 'git-and-root-files.md')} (new) (dry run)`,
+        ) &&
+        readFileSync(path.join(applyFixture, 'AGENTS.md'), 'utf8') === 'live agents\n' &&
+        !existsSync(path.join(applyFixture, 'references', 'agents')),
+      `${dryRunApply.status} ${JSON.stringify(dryLines)}`,
+    );
+    report(
+      'apply stages neither tasks/, .branch-state/, APPLY.md, .hooks/ nor repository worktree entries',
+      dryLines.every(
+        (l) =>
+          !l.includes('tasks/plan.md') &&
+          !l.includes('.branch-state') &&
+          !l.includes('APPLY.md') &&
+          !l.includes('.hooks') &&
+          !l.includes('pi-agent-studio/'),
+      ) &&
+        !existsSync(path.join(applyFixture, 'tasks', 'plan.md')) &&
+        !existsSync(path.join(applyFixture, '.branch-state', 'ledger.md')) &&
+        !existsSync(path.join(applyFixture, '.hooks', 'reference-transaction')) &&
+        !existsSync(path.join(applyFixture, 'pi-agent-studio', 'README.md')),
+      JSON.stringify(dryLines),
+    );
+    const realApply = spawnSync(process.execPath, [SELF, 'apply', applyName, '--workspace', applyFixture], {
+      encoding: 'utf8',
+      env: hostChildEnv,
+    });
+    const realLines = realApply.stdout.trim().split('\n');
+    const firstApplyOk =
+      realApply.status === 0 &&
+      realLines.some((l) => l === `AGENTS.md → ${path.join(applyFixture, 'AGENTS.md')} (exists, differs)`) &&
+      realLines.some(
+        (l) =>
+          l ===
+          `references/agents/git-and-root-files.md → ${path.join(applyFixture, 'references', 'agents', 'git-and-root-files.md')} (new)`,
+      ) &&
+      readFileSync(path.join(applyFixture, 'AGENTS.md'), 'utf8') === 'staged agents\n' &&
+      readFileSync(path.join(applyFixture, 'references', 'agents', 'git-and-root-files.md'), 'utf8') ===
+        'staged reference\n';
+    const secondApply = spawnSync(process.execPath, [SELF, 'apply', applyName, '--workspace', applyFixture], {
+      encoding: 'utf8',
+      env: hostChildEnv,
+    });
+    const secondLines = secondApply.stdout.trim().split('\n');
+    report(
+      'apply copies staged root files to the mirror targets (differs → identical on the second run)',
+      firstApplyOk &&
+        secondApply.status === 0 &&
+        secondLines.length === 2 &&
+        secondLines.every((l) => l.endsWith('(exists, identical)')),
+      `${realApply.status} ${JSON.stringify(realLines)} | ${JSON.stringify(secondLines)}`,
+    );
+    const refuseApply = spawnSync(
+      process.execPath,
+      [SELF, 'apply', refuseName, '--workspace', applyFixture],
+      { encoding: 'utf8', env: hostChildEnv },
+    );
+    report(
+      'apply refuses a staged file whose target sits inside a repository and copies nothing',
+      refuseApply.status === 1 &&
+        refuseApply.stderr.includes(
+          `env apply failed: references/enhancement-proposals/x.md → ${path.join(applyFixture, 'references', 'enhancement-proposals', 'x.md')} is inside the repository ${path.join(applyFixture, 'references', 'enhancement-proposals')} — root files only; repositories merge`,
+        ) &&
+        !existsSync(path.join(applyFixture, 'references', 'enhancement-proposals', 'x.md')),
+      `${refuseApply.status} ${refuseApply.stderr.split('\n')[0]}`,
+    );
+    const boxApply = spawnSync(process.execPath, [SELF, 'apply', applyName, '--workspace', applyFixture], {
+      encoding: 'utf8',
+      env: applyBoxEnv,
+    });
+    report(
+      'apply refuses the real copy inside a dev container while --dry-run still works',
+      boxApply.status === 1 &&
+        boxApply.stderr.includes(
+          'env apply failed: apply runs from a host shell — the live root is not mounted in the dev container; --dry-run works here',
+        ) &&
+        readFileSync(path.join(applyFixture, 'AGENTS.md'), 'utf8') === 'staged agents\n',
+      `${boxApply.status} ${boxApply.stderr.split('\n')[0]}`,
+    );
+    const emptyApply = spawnSync(process.execPath, [SELF, 'apply', emptyName, '--workspace', applyFixture], {
+      encoding: 'utf8',
+      env: hostChildEnv,
+    });
+    report(
+      'apply with nothing staged prints nothing staged and exits 0',
+      emptyApply.status === 0 &&
+        emptyApply.stdout.trim() === `nothing staged under ${path.join(applyFixture, '.branch', emptyName)}`,
+      `${emptyApply.status} ${emptyApply.stdout.trim()}`,
+    );
+    const missingApply = spawnSync(
+      process.execPath,
+      [SELF, 'apply', 'no-such-env', '--workspace', applyFixture],
+      { encoding: 'utf8', env: hostChildEnv },
+    );
+    report(
+      'apply names a missing environment directory',
+      missingApply.status === 1 &&
+        missingApply.stderr.includes(
+          `env apply failed: no environment directory ${path.join(applyFixture, '.branch', 'no-such-env')}`,
+        ),
+      `${missingApply.status} ${missingApply.stderr.split('\n')[0]}`,
+    );
+  } finally {
+    rmSync(applyFixture, { recursive: true, force: true });
   }
 
   console.log('env-management: port plan shapes');
@@ -1285,17 +1625,21 @@ async function selfTest() {
       ]),
     JSON.stringify(nestedListed?.repos),
   );
-  for (const dir of ['pi-agent-studio', 'StudioFramework', 'quant-studio']) {
-    const candidates = [PRODUCT_ROOT, path.join(PRODUCT_ROOT, dir), path.join(PRODUCT_ROOT, '..', dir)];
-    const file = candidates.map((c) => path.join(c, '.pas', 'env-tool.json')).find((f) => existsSync(f));
-    if (!file) {
+  const realRepoDirs = {
+    'pi-agent-studio': PRODUCT_ROOT,
+    StudioFramework: path.resolve(PRODUCT_ROOT, '..', 'StudioFramework'),
+    'quant-studio': path.resolve(PRODUCT_ROOT, '..', 'quant-studio'),
+  };
+  for (const [dir, repoDir] of Object.entries(realRepoDirs)) {
+    const file = path.join(repoDir, '.pas', 'env-tool.json');
+    if (!existsSync(file)) {
       report(`${dir}/.pas/env-tool.json is not checked out here — skipped`, dir !== 'pi-agent-studio');
       continue;
     }
     let parsed = null;
     let why = '';
     try {
-      parsed = JSON.parse(readFileSync(file, 'utf8'));
+      parsed = readRepoSettings(repoDir);
     } catch (e) {
       why = String(e);
     }
@@ -1570,6 +1914,21 @@ async function selfTest() {
     'resolveWorkspaceRoot walks up from a checkout inside the workspace',
     resolveWorkspaceRoot(undefined, path.join(fakeWs, 'pi-agent-studio')) === fakeWs,
   );
+  {
+    const linkPath = path.join(os.tmpdir(), `env-mgmt-link-${Date.now()}`);
+    symlinkSync(fakeWs, linkPath);
+    try {
+      const physical = realpathSync(fakeWs);
+      report(
+        'a workspace reached through a symlink resolves to the physical root and the hook quotes it',
+        resolveWorkspaceRoot(linkPath) === physical &&
+          hookScript('unit-x', resolveWorkspaceRoot(linkPath)).includes(`ws="${physical}"`),
+        `${resolveWorkspaceRoot(linkPath)} vs ${physical}`,
+      );
+    } finally {
+      rmSync(linkPath, { force: true });
+    }
+  }
   threw = false;
   try {
     resolveWorkspaceRoot(path.join(os.tmpdir(), 'env-mgmt-not-a-ws'));
@@ -1757,12 +2116,12 @@ async function selfTest() {
       hookText = readFileSync(hookPath, 'utf8');
     } catch {}
     report(
-      'add writes the reference-transaction hook before docker run: bash shebang, executable, branch and workspace baked in',
+      'add writes the reference-transaction hook before docker run: bash shebang, executable, branch and quoted physical workspace baked in',
       Boolean(hookStat) &&
         (hookStat.mode & 0o111) !== 0 &&
         hookText.startsWith('#!/bin/bash') &&
         hookText.includes(`branch=${mountName}`) &&
-        hookText.includes(`ws=${selfTestWs}`),
+        hookText.includes(`ws="${selfTestWs}"`),
       hookPath,
     );
     const hookRun = (cwd, line) => spawnSync(hookPath, [], { cwd, input: `${line}\n`, encoding: 'utf8' });
@@ -1873,11 +2232,13 @@ async function selfTest() {
     }
     const mountRm = executeEnvRm(planEnvRm(mountName, selfTestWs));
     report(
-      'rm removes the env dir including .hooks when nothing else is left there',
+      'rm removes the whole env dir with a note naming what it took',
       !existsSync(branchDir) &&
         mountRm.removed.includes(branchDir) &&
         mountRm.removed.includes(`sf-dev-${mountName}`) &&
-        mountRm.removed.includes(`pi-agent-studio:${mountName}`),
+        mountRm.removed.includes(`pi-agent-studio:${mountName}`) &&
+        mountRm.kept.length === 0 &&
+        mountRm.notes.some((n) => n === 'env dir removed with: .hooks'),
       JSON.stringify({ removed: mountRm.removed, notes: mountRm.notes }),
     );
 
@@ -1915,7 +2276,7 @@ async function selfTest() {
       JSON.stringify(ghostArgv),
     );
     report(
-      'stub ghost: rollback removed the worktree, branch and env dir (.hooks does not count as a leftover)',
+      'stub ghost: rollback removed the worktree, branch and the half-created env dir',
       !existsSync(path.join(selfTestWs, '.branch', ghostName)) &&
         branchListed === '' &&
         !existsSync(envWorktreePath(ghostName, 'StudioFramework', selfTestWs)),
@@ -1935,6 +2296,120 @@ async function selfTest() {
     rmSync(selfTestWs, { recursive: true, force: true });
     rmSync(runStub, { recursive: true, force: true });
     rmSync(ghostStub, { recursive: true, force: true });
+  }
+
+  console.log('env-management: rm whole folder and the unmerged-branch guard (fixture repositories)');
+  const rmGuardWs = scratchRoot(
+    findWorkspaceRoot(process.cwd()) ?? '/workspace',
+    `.env-mgmt-rmguard-${Date.now()}`,
+  );
+  try {
+    mkdirSync(path.join(rmGuardWs, 'pi-agent-studio'), { recursive: true });
+    mkdirSync(path.join(rmGuardWs, 'StudioFramework'), { recursive: true });
+    mkdirSync(path.join(rmGuardWs, '.branch'), { recursive: true });
+    const guardName = `guard-${Date.now()}`;
+    const gRepo = path.join(rmGuardWs, 'g');
+    const hRepo = path.join(rmGuardWs, 'h');
+    for (const repo of [gRepo, hRepo]) {
+      mkdirSync(repo, { recursive: true });
+      fixtureGit(['init', '-q', '-b', 'main'], repo);
+      writeFileSync(path.join(repo, 'base.txt'), 'base\n');
+      fixtureGit(['add', '.'], repo);
+      fixtureGit(['commit', '-q', '-m', 'init'], repo);
+    }
+    fixtureGit(['checkout', '-q', '-b', guardName], gRepo);
+    writeFileSync(path.join(gRepo, 'work.txt'), 'unmerged\n');
+    fixtureGit(['add', '.'], gRepo);
+    fixtureGit(['commit', '-q', '-m', 'unmerged work'], gRepo);
+    fixtureGit(['checkout', '-q', 'main'], gRepo);
+    fixtureGit(['branch', guardName], hRepo);
+    const guardEnvDir = path.join(rmGuardWs, '.branch', guardName);
+    const gWorktree = path.join(guardEnvDir, 'g');
+    const hWorktree = path.join(guardEnvDir, 'h');
+    fixtureGit(['worktree', 'add', gWorktree, guardName], gRepo);
+    fixtureGit(['worktree', 'add', hWorktree, guardName], hRepo);
+    const dirtyFile = path.join(gWorktree, 'dirty.txt');
+    writeFileSync(dirtyFile, 'uncommitted\n');
+    const guardRm = executeEnvRm(planEnvRm(guardName, rmGuardWs));
+    report(
+      "rm keeps an unmerged branch: the worktree re-attached, the dirty file intact, the env dir kept with git's refusal as the reason",
+      guardRm.kept.length === 1 &&
+        guardRm.kept[0].repo === 'g' &&
+        guardRm.kept[0].branch === guardName &&
+        guardRm.kept[0].worktree === gWorktree &&
+        guardRm.kept[0].reason.includes('not fully merged') &&
+        fixtureGit(['branch', '--show-current'], gWorktree).stdout.trim() === guardName &&
+        existsSync(dirtyFile) &&
+        readFileSync(dirtyFile, 'utf8') === 'uncommitted\n' &&
+        existsSync(guardEnvDir) &&
+        guardRm.notes.some((n) => n === `env dir kept: g keeps its branch`),
+      JSON.stringify({ kept: guardRm.kept, removed: guardRm.removed, notes: guardRm.notes }),
+    );
+    report(
+      'rm removes a merged sibling worktree and its ref in the same pass',
+      guardRm.removed.includes(hWorktree) &&
+        guardRm.removed.includes(`h:${guardName}`) &&
+        !guardRm.removed.includes(gWorktree) &&
+        fixtureGit(['rev-parse', '-q', '--verify', `refs/heads/${guardName}`], hRepo).status !== 0,
+      JSON.stringify(guardRm.removed),
+    );
+    fixtureGit(['checkout', '--detach', '-q'], gWorktree);
+    fixtureGit(['branch', '-D', guardName], gRepo);
+    const finishedRm = executeEnvRm(planEnvRm(guardName, rmGuardWs));
+    report(
+      'rm clears the folder once every kept branch is finished',
+      finishedRm.kept.length === 0 &&
+        finishedRm.removed.includes(gWorktree) &&
+        finishedRm.notes.some((n) => n.includes('has no ref')) &&
+        !existsSync(guardEnvDir),
+      JSON.stringify({ kept: finishedRm.kept, removed: finishedRm.removed, notes: finishedRm.notes }),
+    );
+    const wholeName = `whole-${Date.now()}`;
+    const wholeDir = path.join(rmGuardWs, '.branch', wholeName);
+    mkdirSync(path.join(wholeDir, '.hooks'), { recursive: true });
+    mkdirSync(path.join(wholeDir, '.branch-state'), { recursive: true });
+    writeFileSync(path.join(wholeDir, '.hooks', 'reference-transaction'), 'hook\n');
+    writeFileSync(path.join(wholeDir, '.branch-state', 'ledger.md'), 'ledger\n');
+    writeFileSync(path.join(wholeDir, 'APPLY.md'), 'apply\n');
+    writeFileSync(path.join(wholeDir, 'AGENTS.md'), 'agents\n');
+    const wholeRm = executeEnvRm(planEnvRm(wholeName, rmGuardWs));
+    report(
+      'rm removes the whole env dir with a note naming what it took',
+      wholeRm.kept.length === 0 &&
+        !existsSync(wholeDir) &&
+        wholeRm.removed.includes(wholeDir) &&
+        wholeRm.notes.some((n) => n === 'env dir removed with: .branch-state, .hooks, AGENTS.md, APPLY.md'),
+      JSON.stringify({ removed: wholeRm.removed, notes: wholeRm.notes }),
+    );
+    const cliWholeName = `whole-cli-${Date.now()}`;
+    const cliWholeDir = path.join(rmGuardWs, '.branch', cliWholeName);
+    mkdirSync(path.join(cliWholeDir, '.hooks'), { recursive: true });
+    mkdirSync(path.join(cliWholeDir, '.branch-state'), { recursive: true });
+    writeFileSync(path.join(cliWholeDir, '.hooks', 'reference-transaction'), 'hook\n');
+    writeFileSync(path.join(cliWholeDir, '.branch-state', 'ledger.md'), 'ledger\n');
+    writeFileSync(path.join(cliWholeDir, 'APPLY.md'), 'apply\n');
+    writeFileSync(path.join(cliWholeDir, 'AGENTS.md'), 'agents\n');
+    const cliWholeRm = spawnSync(process.execPath, [SELF, 'rm', cliWholeName, '--workspace', rmGuardWs], {
+      encoding: 'utf8',
+      env: hostChildEnv,
+    });
+    let cliWholeRemoved = [];
+    let cliWholeNotes = [];
+    try {
+      const parsedWhole = JSON.parse(cliWholeRm.stdout);
+      cliWholeRemoved = parsedWhole.removed;
+      cliWholeNotes = parsedWhole.notes;
+    } catch {}
+    report(
+      'the CLI rm clears a staged env dir and notes what the folder took',
+      cliWholeRm.status === 0 &&
+        !existsSync(cliWholeDir) &&
+        cliWholeRemoved.includes(cliWholeDir) &&
+        cliWholeNotes.some((n) => n === 'env dir removed with: .branch-state, .hooks, AGENTS.md, APPLY.md'),
+      `${cliWholeRm.status} ${cliWholeRm.stderr.split('\n')[0]}`,
+    );
+  } finally {
+    rmSync(rmGuardWs, { recursive: true, force: true });
   }
 
   rmSync(fixtureRoot, { recursive: true, force: true });

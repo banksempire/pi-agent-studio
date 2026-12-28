@@ -438,7 +438,10 @@ function gitRun(args) {
 function removeEnvDirOnRollback(root, name) {
   if (!root) return;
   try {
-    rmSync(path.join(root, '.branch', name), { recursive: true, force: true });
+    const envDir = path.join(root, '.branch', name);
+    if (!existsSync(envDir)) return;
+    if (readdirSync(envDir).some((n) => n !== '.hooks')) return;
+    rmSync(envDir, { recursive: true, force: true });
   } catch {}
 }
 
@@ -538,6 +541,8 @@ export function executeEnvRm(plan) {
     const worktreeExists = existsSync(w.worktree);
     const refExists = gitVerify(w.sourceRepo, `refs/heads/${plan.name}`);
     if (worktreeExists && refExists) {
+      const before = gitRun(['-C', w.worktree, 'symbolic-ref', '-q', '--short', 'HEAD']);
+      const beforeOid = gitRun(['-C', w.worktree, 'rev-parse', 'HEAD']);
       const detach = gitRun(['-C', w.worktree, 'checkout', '--detach', '-q']);
       if (!detach.ok) {
         kept.push({ repo: w.repo, branch: plan.name, worktree: w.worktree, reason: detach.stderr });
@@ -546,7 +551,10 @@ export function executeEnvRm(plan) {
       }
       const deleted = gitRun(['-C', w.sourceRepo, 'branch', '-d', plan.name]);
       if (!deleted.ok) {
-        const back = gitRun(['-C', w.worktree, 'checkout', '-q', plan.name]);
+        const back =
+          before.ok && beforeOid.ok
+            ? gitRun(['-C', w.worktree, 'checkout', '-q', before.stdout])
+            : gitRun(['-C', w.worktree, 'checkout', '-q', '--detach', beforeOid.stdout]);
         if (!back.ok) notes.push(`${w.repo} re-attach failed: ${back.stderr}`);
         kept.push({ repo: w.repo, branch: plan.name, worktree: w.worktree, reason: deleted.stderr });
         continue;
@@ -2282,6 +2290,37 @@ async function selfTest() {
         !existsSync(envWorktreePath(ghostName, 'StudioFramework', selfTestWs)),
       JSON.stringify({ branchListed, envDir: path.join(selfTestWs, '.branch', ghostName) }),
     );
+    const seededName = `seeded-${Date.now()}`;
+    const seededDir = path.join(selfTestWs, '.branch', seededName);
+    mkdirSync(path.join(seededDir, '.branch-state'), { recursive: true });
+    writeFileSync(path.join(seededDir, '.branch-state', 'ledger.md'), 'ledger\n');
+    writeFileSync(path.join(seededDir, 'APPLY.md'), 'apply\n');
+    let seededError = '';
+    try {
+      executeEnvAdd(
+        planEnvAdd({ name: seededName, repo: 'sf', memory: '512m', image: DEFAULT_IMAGE, root: selfTestWs }),
+      );
+      seededError = 'executeEnvAdd unexpectedly succeeded';
+    } catch (e) {
+      seededError = String(e);
+    }
+    const seededBranch = fixtureGit(
+      ['branch', '--list', seededName],
+      path.join(selfTestWs, 'StudioFramework'),
+    ).stdout.trim();
+    report(
+      'stub ghost: a rollback keeps a pre-seeded env dir — the worktree and branch go, the files that were there before the add stay',
+      seededError.includes('rolled back') &&
+        existsSync(path.join(seededDir, 'APPLY.md')) &&
+        existsSync(path.join(seededDir, '.branch-state', 'ledger.md')) &&
+        !existsSync(envWorktreePath(seededName, 'StudioFramework', selfTestWs)) &&
+        seededBranch === '',
+      JSON.stringify({
+        error: seededError.split('\n')[0],
+        entries: existsSync(seededDir) ? readdirSync(seededDir) : null,
+        seededBranch,
+      }),
+    );
     if (dockerCliAvailable()) {
       report(
         'stub ghost: pre-flight consulted the stub for the container name',
@@ -2323,17 +2362,29 @@ async function selfTest() {
     fixtureGit(['commit', '-q', '-m', 'unmerged work'], gRepo);
     fixtureGit(['checkout', '-q', 'main'], gRepo);
     fixtureGit(['branch', guardName], hRepo);
+    const kRepo = path.join(rmGuardWs, 'k');
+    mkdirSync(kRepo, { recursive: true });
+    fixtureGit(['init', '-q', '-b', 'main'], kRepo);
+    writeFileSync(path.join(kRepo, 'base.txt'), 'base\n');
+    fixtureGit(['add', '.'], kRepo);
+    fixtureGit(['commit', '-q', '-m', 'init'], kRepo);
+    fixtureGit(['checkout', '-q', '-b', guardName], kRepo);
+    fixtureGit(['commit', '-q', '--allow-empty', '-m', 'unmerged too'], kRepo);
+    fixtureGit(['checkout', '-q', '-b', 'other', 'main'], kRepo);
+    fixtureGit(['checkout', '-q', 'main'], kRepo);
     const guardEnvDir = path.join(rmGuardWs, '.branch', guardName);
     const gWorktree = path.join(guardEnvDir, 'g');
     const hWorktree = path.join(guardEnvDir, 'h');
+    const kWorktree = path.join(guardEnvDir, 'k');
     fixtureGit(['worktree', 'add', gWorktree, guardName], gRepo);
     fixtureGit(['worktree', 'add', hWorktree, guardName], hRepo);
+    fixtureGit(['worktree', 'add', kWorktree, 'other'], kRepo);
     const dirtyFile = path.join(gWorktree, 'dirty.txt');
     writeFileSync(dirtyFile, 'uncommitted\n');
     const guardRm = executeEnvRm(planEnvRm(guardName, rmGuardWs));
     report(
       "rm keeps an unmerged branch: the worktree re-attached, the dirty file intact, the env dir kept with git's refusal as the reason",
-      guardRm.kept.length === 1 &&
+      guardRm.kept.length === 2 &&
         guardRm.kept[0].repo === 'g' &&
         guardRm.kept[0].branch === guardName &&
         guardRm.kept[0].worktree === gWorktree &&
@@ -2342,8 +2393,18 @@ async function selfTest() {
         existsSync(dirtyFile) &&
         readFileSync(dirtyFile, 'utf8') === 'uncommitted\n' &&
         existsSync(guardEnvDir) &&
-        guardRm.notes.some((n) => n === `env dir kept: g keeps its branch`),
+        guardRm.notes.some((n) => n === 'env dir kept: g, k keeps its branch'),
       JSON.stringify({ kept: guardRm.kept, removed: guardRm.removed, notes: guardRm.notes }),
+    );
+    report(
+      'a kept worktree that sat on another branch is put back on it, not on the env branch',
+      guardRm.kept[1]?.repo === 'k' &&
+        fixtureGit(['branch', '--show-current'], kWorktree).stdout.trim() === 'other' &&
+        existsSync(kWorktree),
+      JSON.stringify({
+        kept: guardRm.kept[1],
+        on: fixtureGit(['branch', '--show-current'], kWorktree).stdout,
+      }),
     );
     report(
       'rm removes a merged sibling worktree and its ref in the same pass',
@@ -2355,11 +2416,14 @@ async function selfTest() {
     );
     fixtureGit(['checkout', '--detach', '-q'], gWorktree);
     fixtureGit(['branch', '-D', guardName], gRepo);
+    fixtureGit(['checkout', '-q', '--detach'], kWorktree);
+    fixtureGit(['branch', '-D', guardName], kRepo);
     const finishedRm = executeEnvRm(planEnvRm(guardName, rmGuardWs));
     report(
       'rm clears the folder once every kept branch is finished',
       finishedRm.kept.length === 0 &&
         finishedRm.removed.includes(gWorktree) &&
+        finishedRm.removed.includes(kWorktree) &&
         finishedRm.notes.some((n) => n.includes('has no ref')) &&
         !existsSync(guardEnvDir),
       JSON.stringify({ kept: finishedRm.kept, removed: finishedRm.removed, notes: finishedRm.notes }),

@@ -1260,7 +1260,7 @@ async function main() {
     askTool.execute('env1', { companion: 'nope-c', message: 'probe', role: 'librarian', env: 'nope' }),
   );
   report(
-    'env with an absent container fails naming sf-dev-<env> and the skill',
+    "env with an absent container fails naming sf-dev-<env> and the procedure (development-pipeline's env.mjs add)",
     nopeErr ===
       "ask failed for nope-c: env 'nope' has no running container sf-dev-nope (absent) — create it through development-pipeline's env.mjs add first" &&
       !fs.existsSync(compFileFor('nope-c')),

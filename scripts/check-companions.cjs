@@ -1798,6 +1798,63 @@ async function main() {
       lastToolText(ewFile, 'bash').split('\n')[0],
     ]),
   );
+  appendChildRule({
+    match: 'ENVWRITER four',
+    behavior: 'call-tool',
+    tool: 'workflow',
+    args: {
+      spec: {
+        name: 'ew-cwd-rebound',
+        nodes: [{ id: 'd', prompt: 'ENVWRITER four child', model: 'stub/stub-pro', thinking: 'off' }],
+      },
+    },
+    reply: 'envwriter four done',
+  });
+  await askTool.execute('ew4', { companion: 'envwriter', message: 'ENVWRITER four' });
+  const ewReboundChildFile = fs
+    .readdirSync(ewChildDir)
+    .filter((f) => f.startsWith('work.d.') && f.endsWith('.jsonl'))
+    .sort()
+    .at(-1);
+  const ewReboundChildCwd = ewReboundChildFile
+    ? JSON.parse(fs.readFileSync(path.join(ewChildDir, ewReboundChildFile), 'utf8').split('\n', 1)[0])?.cwd
+    : null;
+  report(
+    "the session recreated by a main → env re-bind takes the bound env's primary worktree as its cwd (its children run there)",
+    ewRecs()[2]?.cwd === envWorktree && ewReboundChildCwd === envWorktree,
+    JSON.stringify([ewRecs()[2]?.cwd ?? null, ewReboundChildCwd, envWorktree]),
+  );
+  appendChildRule({ match: 'MAINFIRST one', behavior: 'reply', reply: 'mainfirst one done' });
+  await askTool.execute('mf1', {
+    companion: 'mainfirst',
+    message: 'MAINFIRST one',
+    role: 'envwriter',
+    env: 'main',
+  });
+  const mfFile = compFileFor('mainfirst');
+  const mfRecs = () => childSessions().filter((s) => s.file === mfFile);
+  appendChildRule({
+    match: 'MAINFIRST two',
+    behavior: 'call-tool',
+    tool: 'workflow',
+    args: {
+      spec: {
+        name: 'mf-rebound',
+        nodes: [{ id: 'e', prompt: 'MAINFIRST two child', model: 'stub/stub-pro', thinking: 'off' }],
+      },
+    },
+    reply: 'mainfirst two done',
+  });
+  await askTool.execute('mf2', {
+    companion: 'mainfirst',
+    message: 'MAINFIRST two',
+    env: 'x',
+  });
+  report(
+    "a companion created main-bound (the parent cwd) and re-bound to an env is recreated in that env's primary worktree",
+    mfRecs().length === 2 && mfRecs()[0]?.cwd !== envWorktree && mfRecs()[1]?.cwd === envWorktree,
+    JSON.stringify(mfRecs().map((r) => r.cwd)),
+  );
   process.env.PATH = prevPath;
 
   console.log('child grant: a role tool list naming ask reaches a one-shot child');

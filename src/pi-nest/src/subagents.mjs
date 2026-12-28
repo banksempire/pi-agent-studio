@@ -1371,7 +1371,7 @@ export function createSubagentManager({
         const crossedBinding =
           Boolean(cachedSession) && prevBinding !== null && (prevBinding === 'main') !== mainBound;
         const sessionCwd =
-          !existed || crossedBinding
+          !existed || crossedBinding || rebindTo !== null
             ? (bindingWorktree ?? cachedSession?.sm?.getCwd?.() ?? headerCwdOf(compFile) ?? cwd)
             : (cachedSession?.sm?.getCwd?.() ?? headerCwdOf(compFile) ?? bindingWorktree ?? cwd);
         const builtinTools =

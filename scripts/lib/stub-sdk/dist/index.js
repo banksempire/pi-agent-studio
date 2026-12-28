@@ -626,6 +626,7 @@ export async function createAgentSession(options = {}) {
             : typeof options.model === 'string'
               ? `string:${options.model}`
               : null,
+        cwd: options.cwd ?? null,
         modelRuntime: options.modelRuntime != null,
         modelRuntimeClass: options.modelRuntime?.requestClass ?? null,
         tools: Array.isArray(options.tools) ? options.tools : null,

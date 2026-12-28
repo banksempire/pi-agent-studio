@@ -258,10 +258,8 @@ async function main() {
     report('the merge commit landed', /merge dev/.test(m2.stdout), m2.stdout.trim());
     fs.rmSync(mergeScratch, { recursive: true, force: true });
   } else {
-    report(
-      'pre-merge-commit is not in the hooks dir yet (staged on the env-management branch until the merge act)',
-      true,
-      HOOKS,
+    console.log(
+      `  - SKIP pre-merge-commit is not in the hooks dir yet (staged on the env-management branch until the merge act) — ${HOOKS}`,
     );
   }
 

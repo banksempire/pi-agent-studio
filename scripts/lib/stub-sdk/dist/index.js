@@ -237,6 +237,71 @@ export function defineTool(def) {
   return def;
 }
 
+const bashSchema = {
+  type: 'object',
+  properties: {
+    command: { type: 'string', description: 'Shell command to execute' },
+    timeout: { type: 'number', description: 'Timeout in seconds (optional, no default timeout)' },
+  },
+  required: ['command'],
+};
+
+export function createBashTool(cwd, options = {}) {
+  const operations = options.operations ?? null;
+  return {
+    name: 'bash',
+    label: 'bash',
+    description:
+      'stub bash wrapper - mirrors the SDK bash tool contract (operations exec, abort and timeout conversion, exit-code reporting)',
+    parameters: bashSchema,
+    async execute(_callId, params, signal, onUpdate) {
+      let text = '';
+      const onData = (d) => {
+        text += typeof d === 'string' ? d : d.toString();
+        if (onUpdate) onUpdate({ content: [{ type: 'text', text }] });
+      };
+      try {
+        const res = await operations.exec(params.command, cwd, {
+          onData,
+          signal,
+          timeout: params.timeout,
+        });
+        const exitCode = res?.exitCode ?? null;
+        const structuredContent = {
+          output: text,
+          truncated: false,
+          exit_code: exitCode,
+          wall_time_seconds: 0,
+        };
+        if (exitCode === null) {
+          throw new Error(
+            text
+              ? `${text}\nCommand terminated without an exit code`
+              : 'Command terminated without an exit code',
+          );
+        }
+        if (exitCode !== 0) {
+          return {
+            content: [
+              { type: 'text', text: `${text ? `${text}\n\n` : ''}Command exited with code ${exitCode}` },
+            ],
+            structuredContent,
+            isError: true,
+          };
+        }
+        return { content: [{ type: 'text', text: text || '(no output)' }], structuredContent };
+      } catch (err) {
+        const m = String(err?.message ?? err);
+        if (m === 'aborted') throw new Error(text ? `${text}\nCommand aborted` : 'Command aborted');
+        if (m.startsWith('timeout:')) {
+          throw new Error(`${text ? `${text}\n` : ''}Command timed out after ${m.split(':')[1]} seconds`);
+        }
+        throw err;
+      }
+    },
+  };
+}
+
 export class DefaultResourceLoader {
   constructor(options = {}) {
     if (!options.agentDir) {
@@ -561,6 +626,7 @@ export async function createAgentSession(options = {}) {
             : typeof options.model === 'string'
               ? `string:${options.model}`
               : null,
+        cwd: options.cwd ?? null,
         modelRuntime: options.modelRuntime != null,
         modelRuntimeClass: options.modelRuntime?.requestClass ?? null,
         tools: Array.isArray(options.tools) ? options.tools : null,

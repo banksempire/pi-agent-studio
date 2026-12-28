@@ -24,7 +24,7 @@ root is `PI_STUDIO_APP_DIR`.
 - `cockpit.compose.yml` — the cockpit flavor as an image-tag reference
   (`sf-pas-dev:latest`): the workspace bind mount
   (`PI_STUDIO_APP_DIR=/workspace/sf`), the docker socket + `DOCKER_GID` (the
-  `env` tool's sandboxes), `STUDIO_BOX=cockpit`.
+  `development-pipeline` skill's dev boxes), `STUDIO_BOX=cockpit`.
 - `deploy.compose.yml` — the deploy flavor as an image-tag reference
   (`sf-pas-deploy:latest`): no workspace/socket mounts, `PI_STUDIO_SERVE: dist`
   in the environment.

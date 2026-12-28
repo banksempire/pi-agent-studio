@@ -609,7 +609,7 @@ async function main() {
     (name) => skills.json?.hits?.[name]?.filePath === path.join(PRODUCT_ROOT, 'skills', name, 'SKILL.md'),
   );
   report(
-    'product skills: getSkills() includes development-pipeline, instruction-writing, pi-studio-services, forum, and pi-studio-services/forum/instruction-writing resolve to the package skills dir',
+    'product skills: getSkills() includes the four product skills (development-pipeline, instruction-writing, pi-studio-services, forum), and pi-studio-services/forum/instruction-writing resolve to the package skills dir',
     Array.isArray(skills.json?.names) &&
       ['development-pipeline', 'instruction-writing', 'pi-studio-services', 'forum'].every((n) =>
         skills.json.names.includes(n),

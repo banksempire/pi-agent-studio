@@ -231,6 +231,38 @@ async function main() {
   const g5 = run('git', ['commit', '-qm', 'probe'], branchRepo);
   report('commits inside .branch/* allowed', g5.status === 0, g5.stderr);
 
+  const mergeHook = path.join(HOOKS, 'pre-merge-commit');
+  if (fs.existsSync(mergeHook)) {
+    const mergeScratch = path.join(BASE, 'merge-scratch');
+    fs.rmSync(mergeScratch, { recursive: true, force: true });
+    fs.mkdirSync(mergeScratch, { recursive: true });
+    run('git', ['init', '-q', '-b', 'main'], mergeScratch);
+    run('git', ['config', 'user.email', 'check@studio.local'], mergeScratch);
+    run('git', ['config', 'user.name', 'studio-check'], mergeScratch);
+    run('git', ['config', 'core.hooksPath', HOOKS], mergeScratch);
+    fs.writeFileSync(path.join(mergeScratch, 'README.md'), 'base\n');
+    run('git', ['add', '.'], mergeScratch);
+    run('git', ['commit', '-qm', 'base'], mergeScratch, { ...process.env, STUDIO_ALLOW_MAIN: '1' });
+    run('git', ['checkout', '-q', '-b', 'dev'], mergeScratch);
+    fs.writeFileSync(path.join(mergeScratch, 'dev.txt'), 'x\n');
+    run('git', ['add', '.'], mergeScratch);
+    run('git', ['commit', '-qm', 'dev'], mergeScratch, { ...process.env, STUDIO_ALLOW_MAIN: '1' });
+    run('git', ['checkout', '-q', 'main'], mergeScratch);
+    const m1 = run('git', ['merge', '--no-ff', '-q', 'dev', '-m', 'merge dev'], mergeScratch);
+    report(
+      'pre-merge-commit lets the sanctioned dev -> main merge through (no .branch refusal; the suites run)',
+      m1.status === 0 && !/refusing commit on main/.test(m1.stderr),
+      m1.stderr,
+    );
+    const m2 = run('git', ['log', '--oneline', '-1'], mergeScratch);
+    report('the merge commit landed', /merge dev/.test(m2.stdout), m2.stdout.trim());
+    fs.rmSync(mergeScratch, { recursive: true, force: true });
+  } else {
+    console.log(
+      `  - SKIP pre-merge-commit is not in the hooks dir yet (staged on the env-management branch until the merge act) — ${HOOKS}`,
+    );
+  }
+
   const hookWs = path.join(BASE, 'hook-ws');
   fs.mkdirSync(path.join(hookWs, 'pi-agent-studio', 'skills', 'instruction-writing', 'guard'), {
     recursive: true,

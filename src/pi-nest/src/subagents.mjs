@@ -12,12 +12,11 @@ import {
   statSync,
 } from 'node:fs';
 import path from 'node:path';
-import { buildEnvTool, dockerCliAvailable } from './env-manager.mjs';
+import { backendHasDocker, buildContainerBashTool, containerState } from './container-bash.mjs';
 import { layoutPaths } from './layout.mjs';
 import { showPaged } from './paging.mjs';
 import { FORUM_MAINTAINER_CAPABILITY } from './registry.mjs';
 import { loadRoles } from './roles.mjs';
-import { buildSandboxTool } from './sandbox-tool.mjs';
 import { sdk, supportedThinkingLevels, textOf, typebox, usageTokensOf } from './sdk-bridge.mjs';
 import { buildSessionResourceLoader, childLoaderOptions, productSkillsDir } from './skills-injection.mjs';
 import { buildUrlReadTool } from './url-read-tool.mjs';
@@ -32,15 +31,16 @@ import {
   tiersIncomplete,
   validateSpec,
 } from './workflow-engine.mjs';
+import { containerOf, envsRoot, noWorkspaceError, primaryWorktreeFor } from './workspace-root.mjs';
 import { WriteLane } from './write-lane.mjs';
 
 export const SUBAGENTS_DIRNAME = '_subagents';
-export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read', 'sandbox'];
-export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write', 'bash'];
+export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read', 'bash'];
+export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write'];
 export { FORUM_MAINTAINER_CAPABILITY };
 
 export function mainAgentToolNames() {
-  return ['workflow', 'ask', 'forum-read', 'forum-write', 'url-read', 'sandbox', 'env'];
+  return ['workflow', 'ask', 'forum-read', 'forum-write', 'url-read'];
 }
 
 export const REPAIR_PROMPT =
@@ -68,7 +68,7 @@ export const SUBAGENT_CONTRACT_WRITE = [
   'Work only inside your current directory.',
   'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
   'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
-  'Never git commit, git push, or create branches or worktrees - the main agent (or a companion holding workflow) owns version control and merges.',
+  'Never git commit, git push, or create branches or worktrees - the main agent (or a companion holding workflow) owns version control and merges; the one exception is a node whose prompt names it the integrator of a fan-out, which commits the task branches the prompt names, merges them into the dev branch and touches nothing else.',
   'Run the checks relevant to your change before finishing.',
   'Before finishing, clean up after yourself: delete the temp files and scratch directories you created and stop any processes you started (kill by PID, never by pattern). Report anything you could not clean in your final summary.',
   'Your final message is the only thing your caller receives - end with a structured summary:',
@@ -250,6 +250,7 @@ export function createSubagentManager({
   const runs = new Map();
   const byParent = new Map();
   const companionSessions = new Map();
+  const companionBindings = new Map();
   const askSeqs = new Map();
 
   function track(run) {
@@ -354,7 +355,7 @@ export function createSubagentManager({
 
   function resolveRunCwd(run, parentSession) {
     const parent = parentSession ?? getSession(run.parent);
-    return run.cwd ?? parent?.sessionManager?.getCwd() ?? process.cwd();
+    return run.cwd ?? run.bindingCwd ?? parent?.sessionManager?.getCwd() ?? process.cwd();
   }
 
   function transcriptPathFor(run) {
@@ -382,6 +383,7 @@ export function createSubagentManager({
       thinkingApplied: run.thinkingApplied,
       mode: run.mode,
       branch: run.branch,
+      container: run.container ?? null,
     });
     const appendContract = (base) => [
       ...base,
@@ -409,7 +411,7 @@ export function createSubagentManager({
       tools: [...(run.mode === 'write' ? CHILD_TOOLS_WRITE : CHILD_TOOLS), ...childGrants],
       customTools: [
         ...(forumStore ? [buildForumReadTool()] : []),
-        ...(dockerCliAvailable() ? [buildSandboxTool(cwd)] : []),
+        ...(backendHasDocker() ? [buildContainerBashTool({ cwd, container: run.container ?? null })] : []),
         ...(childGrants.includes('ask')
           ? [buildAskTool({ agentId: run.parent, asker: { kind: 'child', id: run.id } })]
           : []),
@@ -429,8 +431,29 @@ export function createSubagentManager({
       return null;
     }
     const entries = sdk.parseSessionEntries(raw);
-    const entry = entries.find((e) => e?.type === 'custom' && e?.customType === 'companion-role');
+    let entry = null;
+    for (const e of entries) {
+      if (e?.type === 'custom' && e?.customType === 'companion-role') entry = e;
+    }
     return entry?.data ?? null;
+  }
+
+  function headerCwdOf(file) {
+    try {
+      const fd = openSync(file, 'r');
+      let first = '';
+      try {
+        const buf = Buffer.alloc(65536);
+        const n = readSync(fd, buf, 0, buf.length, 0);
+        first = buf.toString('utf8', 0, n).split('\n', 1)[0];
+      } finally {
+        closeSync(fd);
+      }
+      const header = JSON.parse(first);
+      return typeof header?.cwd === 'string' && header.cwd ? header.cwd : null;
+    } catch {
+      return null;
+    }
   }
 
   function subscribeChild(session, collected, feed) {
@@ -526,7 +549,11 @@ export function createSubagentManager({
     }
   }
 
-  async function runWorkflow(parentAgentId, spec, { onUpdate, signal } = {}) {
+  async function runWorkflow(
+    parentAgentId,
+    spec,
+    { onUpdate, signal, container = null, cwd: bindingCwd = null } = {},
+  ) {
     const parent = getSession(parentAgentId);
     if (!parent) throw new Error('parent session is not live');
     const cwd = parent?.sessionManager?.getCwd?.() ?? process.cwd();
@@ -731,6 +758,8 @@ export function createSubagentManager({
             cwd: node.cwd ?? null,
             mode: node.mode ?? 'read',
             branch: node.branch ?? null,
+            container: container ?? null,
+            bindingCwd: bindingCwd ?? null,
             nodeId,
             item: item ?? null,
             status: 'queued',
@@ -1089,7 +1118,7 @@ export function createSubagentManager({
     });
   }
 
-  function buildWorkflowTool(agentId) {
+  function buildWorkflowTool(agentId, { container = null, cwd = null, resolveBinding = null } = {}) {
     return sdk.defineTool({
       name: 'workflow',
       label: 'Workflow',
@@ -1106,7 +1135,7 @@ export function createSubagentManager({
       promptGuidelines: [
         'For multi-step plans with dependencies, prefer this tool - it is deterministic and every node result comes back inline and in full.',
         'The call blocks until the run completes - never plan to keep working while it runs.',
-        'Choose each node mode yourself: read by default, write only for nodes that must edit files or run commands, each in its own task-worktree cwd; you own version control and merge task branches yourself.',
+        'Choose each node mode yourself: read by default, write only for nodes that must edit files or run commands, each in its own task-worktree cwd; you own version control and merge task branches yourself, or hand the merge of a fan-out to one integrator write node that needs every task of the group.',
         "A node with a role takes the role alone - omit tier, model and thinking; override a role's tier, model or thinking only when the user explicitly asks, as a node-level override.",
         'Set spec.tier or a node tier to high, mid or low to run on the Model Configs tiers; an explicit node model (provider-qualified) plus thinking overrides a tier.',
         'If this tool fails, confuses you, or forces a workaround, file grounded feedback on the forum under tool:workflow, quoting the failing call; check that topic for known issues before heavy use.',
@@ -1122,7 +1151,14 @@ export function createSubagentManager({
         ),
       }),
       async execute(_id, params, signal, onUpdate) {
-        const r = await runWorkflow(agentId, params.spec, { onUpdate, signal });
+        const bound = resolveBinding?.() ?? null;
+        const boundEnv = bound?.env && bound.env !== 'main' ? bound.env : null;
+        const r = await runWorkflow(agentId, params.spec, {
+          onUpdate,
+          signal,
+          container: boundEnv ? containerOf(boundEnv) : container,
+          cwd: boundEnv ? (primaryWorktreeFor(boundEnv) ?? cwd) : cwd,
+        });
         const head = r.ok
           ? `workflow '${r.name}' completed`
           : `workflow '${r.name}' did not complete: ${r.error}`;
@@ -1151,14 +1187,15 @@ export function createSubagentManager({
       executionMode: 'sequential',
       description: [
         'Talk to a persistent companion by name.',
-        'The first ask to a new name creates the companion from role (a discovered role file) and fixes its model and thinking from the role tier; later asks continue the same conversation.',
+        'The first ask to a new name creates the companion from role (a discovered role file) and env - the environment it is bound to - and fixes its model and thinking from the role tier; later asks continue the same conversation, and may pass a new env to re-bind it.',
         'command defaults to ask (message sent, the reply returned in full); ls lists the companion set; show renders one companion.',
         'Synchronous; a companion already in an ask is busy, and an aborted caller aborts its own ask.',
       ].join(' '),
       promptSnippet:
-        'Talk to a persistent companion by name (the first ask names its role; ls lists the set, show renders one)',
+        'Talk to a persistent companion by name (the first ask names its role and env; ls lists the set, show renders one)',
       promptGuidelines: [
         'Use a companion for corpora you will ask about repeatedly and for a long multi-stage job you want out of your own context.',
+        "Name the companion's env on the first ask: 'main' for work on the main checkouts, or the name of a running dev environment; a later ask with a new env re-binds it.",
         'Cite what a companion tells you as URLs so its claims stay checkable.',
       ],
       parameters: typebox.Type.Object({
@@ -1184,6 +1221,12 @@ export function createSubagentManager({
           typebox.Type.String({
             description:
               'role name - a discovered role file (e.g. "librarian") - required on the first ask (creates the companion), invalid afterwards (ask)',
+          }),
+        ),
+        env: typebox.Type.Optional(
+          typebox.Type.String({
+            description:
+              "the environment the companion is bound to - 'main' for the main checkouts with the host bash, or the name of a running dev environment created through development-pipeline's `env.mjs add`; required on the first ask; a new value on a later ask re-binds the companion",
           }),
         ),
       }),
@@ -1259,19 +1302,87 @@ export function createSubagentManager({
             `unknown role '${roleName}' (roles: ${describeRoles(roles, shadowed, shadowedRoles)})`,
           );
         }
+        const wantedEnv = typeof params?.env === 'string' && params.env.trim() ? params.env.trim() : null;
+        if (wantedEnv && !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(wantedEnv)) {
+          throw new Error(
+            `ask failed for ${name}: invalid env '${wantedEnv}' (letters, digits, - and _); 'main' for the main checkouts`,
+          );
+        }
+        const recordedEnv =
+          existed && typeof recorded.env === 'string' && recorded.env.trim() ? recorded.env.trim() : null;
+        if (existed && !recordedEnv) {
+          const preChangeMode =
+            recorded.mode === 'read' || recorded.mode === 'write' ? recorded.mode : entry.mode;
+          const preChangeGrantable = new Set([
+            ...COMPANION_BUILTIN_TOOLS,
+            ...(preChangeMode === 'write' ? ['edit', 'write', 'bash'] : []),
+            'workflow',
+            'forum-read',
+            'forum-write',
+            'url-read',
+            'ask',
+          ]);
+          const grantsSurvive =
+            Array.isArray(recorded.tools) && recorded.tools.every((t) => preChangeGrantable.has(t));
+          if (!grantsSurvive) {
+            throw new Error(
+              `ask failed for ${name}: companion recorded before env bindings existed — ask a new name with env (a coordinator resumes from the ledger)`,
+            );
+          }
+        }
+        const binding = existed ? (wantedEnv ?? recordedEnv ?? 'main') : wantedEnv;
+        if (!binding) {
+          throw new Error(
+            `ask failed for ${name}: a new companion needs env (first ask) — 'main' for the main checkouts, or a running dev environment's name`,
+          );
+        }
+        const rebindTo = !existed
+          ? null
+          : wantedEnv && wantedEnv !== recordedEnv
+            ? wantedEnv
+            : recordedEnv
+              ? null
+              : 'main';
+        let boundContainer = null;
+        let bindingWorktree = null;
+        if (binding !== 'main') {
+          boundContainer = containerOf(binding);
+          const state = await containerState(boundContainer);
+          if (state !== 'running') {
+            throw new Error(
+              `ask failed for ${name}: env '${binding}' has no running container ${boundContainer} (${state ?? 'absent'}) — create it through development-pipeline's env.mjs add first`,
+            );
+          }
+          bindingWorktree = primaryWorktreeFor(binding);
+          if (!bindingWorktree) {
+            const base = envsRoot();
+            throw new Error(
+              base
+                ? `ask failed for ${name}: env '${binding}' has no repository worktree under ${path.join(base, binding)}/`
+                : `ask failed for ${name}: ${noWorkspaceError()}`,
+            );
+          }
+        }
         const mode = recorded?.mode === 'read' || recorded?.mode === 'write' ? recorded.mode : entry.mode;
         const granted = Array.isArray(recorded?.tools) ? recorded.tools : entry.tools;
+        const mainBound = binding === 'main';
+        const cachedSession = companionSessions.get(compFile);
+        const prevBinding = companionBindings.get(compFile) ?? null;
+        const crossedBinding =
+          Boolean(cachedSession) && prevBinding !== null && (prevBinding === 'main') !== mainBound;
+        const sessionCwd =
+          !existed || crossedBinding || rebindTo !== null
+            ? (bindingWorktree ?? cachedSession?.sm?.getCwd?.() ?? headerCwdOf(compFile) ?? cwd)
+            : (cachedSession?.sm?.getCwd?.() ?? headerCwdOf(compFile) ?? bindingWorktree ?? cwd);
         const builtinTools =
           mode === 'write'
             ? [...COMPANION_BUILTIN_TOOLS, 'edit', 'write', 'bash']
-            : [...COMPANION_BUILTIN_TOOLS];
+            : [...COMPANION_BUILTIN_TOOLS, ...(mainBound ? [] : ['bash'])];
         const grantable = new Set([
           ...builtinTools,
           'workflow',
           'forum-read',
           'forum-write',
-          'sandbox',
-          'env',
           'url-read',
           'ask',
         ]);
@@ -1283,14 +1394,34 @@ export function createSubagentManager({
         const tools = [...new Set([...builtinTools, ...granted])];
         const customTools = [];
         for (const t of granted) {
-          if (t === 'workflow') customTools.push(buildWorkflowTool(agentId));
+          if (t === 'workflow')
+            customTools.push(
+              buildWorkflowTool(agentId, {
+                container: boundContainer,
+                cwd: sessionCwd,
+                resolveBinding: () => {
+                  const env = companionBindings.get(compFile);
+                  return env && env !== 'main' ? { env } : null;
+                },
+              }),
+            );
           else if (t === 'forum-read') customTools.push(buildForumReadTool());
           else if (t === 'forum-write') customTools.push(buildForumWriteTool({ agentId }));
-          else if (t === 'sandbox' && dockerCliAvailable()) customTools.push(buildSandboxTool(cwd));
-          else if (t === 'env' && dockerCliAvailable()) customTools.push(buildEnvTool());
           else if (t === 'url-read') customTools.push(buildUrlReadTool({ forumStore, sessionsRoot }));
           else if (t === 'ask')
             customTools.push(buildAskTool({ agentId, asker: { kind: 'companion', name } }));
+        }
+        if (!mainBound) {
+          customTools.push(
+            buildContainerBashTool({
+              cwd: sessionCwd,
+              container: boundContainer,
+              resolveBinding: () => {
+                const env = companionBindings.get(compFile);
+                return env && env !== 'main' ? { env } : null;
+              },
+            }),
+          );
         }
         let tiered = null;
         if (!existed) {
@@ -1340,30 +1471,40 @@ export function createSubagentManager({
           let session = null;
           let sm = null;
           const cached = companionSessions.get(compFile);
-          if (cached) {
-            session = cached.session;
-            sm = cached.sm;
+          if (crossedBinding) {
+            companionSessions.delete(compFile);
+            try {
+              cached.session.dispose();
+            } catch {}
+          }
+          const live = companionSessions.get(compFile);
+          if (live) {
+            session = live.session;
+            sm = live.sm;
           } else {
             const dir = baseDir(agentId);
             mkdirSync(dir, { recursive: true });
-            sm = new sdk.SessionManager(cwd, dir, compFile, true);
+            sm = new sdk.SessionManager(sessionCwd, dir, compFile, true);
             const appendContract = (base) => [
               ...base,
               [mode === 'write' ? COMPANION_CONTRACT_WRITE : COMPANION_CONTRACT, entry.prompt]
                 .filter(Boolean)
                 .join(' '),
             ];
-            const injectedLoader = await buildSessionResourceLoader(cwd, childLoaderOptions(appendContract));
+            const injectedLoader = await buildSessionResourceLoader(
+              sessionCwd,
+              childLoaderOptions(appendContract),
+            );
             const loader =
               injectedLoader ??
               new sdk.DefaultResourceLoader({
-                cwd,
+                cwd: sessionCwd,
                 agentDir: sdk.getAgentDir(),
                 additionalSkillPaths: [productSkillsDir()],
                 ...childLoaderOptions(appendContract),
               });
             const created = await sdk.createAgentSession({
-              cwd,
+              cwd: sessionCwd,
               sessionManager: sm,
               agentDir: layoutPaths().agentDir,
               resourceLoader: loader,
@@ -1382,9 +1523,22 @@ export function createSubagentManager({
                 tier: entry.tier,
                 model: modelKeyOf(resolved.model).model,
                 thinking: resolved.thinking?.level ?? null,
+                env: binding,
               });
             companionSessions.set(compFile, { session, sm });
           }
+          if (existed && rebindTo !== null) {
+            recordCompanionRole(sm, {
+              role: recorded.role,
+              mode,
+              tools: [...granted],
+              tier: recorded.tier,
+              model: recorded.model,
+              thinking: recorded.thinking,
+              env: binding,
+            });
+          }
+          companionBindings.set(compFile, binding);
           run.childSession = session;
           const collected = createAnswerCollector();
           unsubscribe = subscribeChild(session, collected, feed);
@@ -1465,6 +1619,7 @@ export function createSubagentManager({
 
   function toolsFor(agentId, { capability = null, cwd = null } = {}) {
     void capability;
+    void cwd;
     const workflowTool = buildWorkflowTool(agentId);
     return [
       workflowTool,
@@ -1472,7 +1627,6 @@ export function createSubagentManager({
       buildForumWriteTool({ agentId }),
       buildUrlReadTool({ forumStore, sessionsRoot }),
       buildAskTool({ agentId }),
-      ...(dockerCliAvailable() ? [buildSandboxTool(cwd ?? process.cwd()), buildEnvTool()] : []),
     ];
   }
 
@@ -1694,7 +1848,7 @@ export function createSubagentManager({
       if (e.type === 'session') {
         stats.created = e.timestamp ?? null;
       } else if (e.type === 'custom' && e.customType === 'companion-role') {
-        stats.recorded = stats.recorded ?? e.data ?? null;
+        stats.recorded = e.data ?? stats.recorded;
       } else if (e.type === 'custom' && e.customType === 'companion-ask') {
         askCount += 1;
         stats.lastAskAt = e.timestamp ?? null;
@@ -1749,6 +1903,7 @@ export function createSubagentManager({
     const window = contextWindowFor(parent, s.model);
     const recorded = s.recorded ?? null;
     const grants = Array.isArray(recorded?.tools) ? recorded.tools : [];
+    const binding = typeof recorded?.env === 'string' && recorded.env.trim() ? recorded.env : null;
     let contextUsed = '- (no turn yet)';
     if (s.contextTokens != null) {
       if (window == null) {
@@ -1765,6 +1920,13 @@ export function createSubagentManager({
       `model: ${s.model || '-'}`,
       `thinking: ${recorded?.thinking || '-'}`,
       `mode: ${recorded?.mode || '?'}`,
+      `env: ${
+        binding === null
+          ? '- (recorded before env bindings existed; ask a new name with env)'
+          : binding === 'main'
+            ? 'main (host bash)'
+            : `${binding} (${containerOf(binding)})`
+      }`,
       `granted tools: ${grants.length > 0 ? grants.join(', ') : '-'}`,
       `created: ${s.created || '-'}`,
       `asks: ${s.asks}`,

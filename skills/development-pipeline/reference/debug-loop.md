@@ -4,7 +4,7 @@ Run by the coordinator from hand-off to exit report. Five phases: Observe, Hypot
 
 ## Branch first
 
-When the hand-off names an existing branch, the loop is in flight: read the ledger and continue from its `Next` line. Otherwise run `env add` from `main` HEAD and open the ledger. Reproduction, experiments, and the fix all happen on this branch or on sub-branches of it - a disposable worktree per experiment or bisect checkout and a task worktree for the fix, each provisioned per the repository manual's recipe. If `main` moves, do not follow it; the merge reconciles.
+When the hand-off names an existing branch, the loop is in flight: read the ledger and continue from its `Next` line, never creating the environment again. Otherwise the consultant creates the environment through this skill's `env.mjs add` (`reference/env-management.md`) before the first `ask` and the hand-off names the branch and the env; cut from `main` HEAD and open the ledger. Reproduction, experiments, and the fix all happen on this branch or on sub-branches of it - a disposable worktree per experiment or bisect checkout and a task worktree for the fix, each provisioned per the repository manual's recipe. If `main` moves, do not follow it; the merge reconciles.
 
 ## Observe
 
@@ -37,5 +37,5 @@ When the hand-off names an existing branch, the loop is in flight: read the ledg
 
 - Repeat Test → Hypothesis until an experiment confirms the hypothesis. After about five experiments without confirmation, stop and report `ledger.md` as it stands.
 - Repeat Fix → Verify up to two fix rounds. Leave as soon as no blocker stands.
-- Stop immediately if the fix contradicts a committed test (never change the test; name it, what it asserts, and why the fix breaks it) or turns out to be a separate feature.
-- Delete the disposable worktrees and branches; keep `dev`. Assemble the exit report from the ledger and stop: the root cause in one sentence, `ledger.md`, the discriminating evidence, fix and test paths, the mutation-check result, the reviewer's findings, the environment name for `env rm`, deferred items, and a postmortem note for non-obvious bugs explaining why testing missed it and what guardrail now covers it.
+- Stop immediately if the fix contradicts a committed test (never change the test; name it, what it asserts, and why the fix breaks it), turns out to be a separate feature, or your box is gone.
+- Delete the disposable worktrees and branches; keep `dev`. Assemble the exit report from the ledger and stop: the root cause in one sentence, `ledger.md`, the discriminating evidence, fix and test paths, the mutation-check result, the reviewer's findings, the environment name for the consultant's `env.mjs rm <name>`, deferred items, and a postmortem note for non-obvious bugs explaining why testing missed it and what guardrail now covers it.

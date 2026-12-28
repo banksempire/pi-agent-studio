@@ -146,6 +146,54 @@ function seedSession(fileName, userText) {
   return file;
 }
 
+function seedBashSession(fileName, userText) {
+  const dir = path.join(SESSIONS_ROOT, '2026-09-21');
+  fs.mkdirSync(dir, { recursive: true });
+  const uid = () => `019f${Math.random().toString(16).slice(2, 14)}`;
+  const id = uid();
+  const entry = (n, extra) =>
+    JSON.stringify({
+      id: `${fileName}${n}`,
+      parentId: n > 1 ? `${fileName}${n - 1}` : null,
+      timestamp: ts(n),
+      ...extra,
+    });
+  const lines = [
+    JSON.stringify({ type: 'session', version: 3, id, timestamp: ts(0), cwd: RUN_ROOT }),
+    entry(1, {
+      type: 'message',
+      message: { role: 'user', content: [{ type: 'text', text: userText }], timestamp: T0 + 1000 },
+    }),
+    entry(2, {
+      type: 'message',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'Running the probe in the box.' },
+          { type: 'thinking', thinking: 'the box is bound to this session' },
+          { type: 'toolCall', id: `call-${fileName}`, name: 'bash', arguments: { command: 'echo probe' } },
+        ],
+        timestamp: T0 + 2000,
+        stopReason: 'toolUse',
+      },
+    }),
+    entry(3, {
+      type: 'message',
+      message: {
+        role: 'toolResult',
+        toolCallId: `call-${fileName}`,
+        toolName: 'bash',
+        isError: false,
+        content: [{ type: 'text', text: '[sf-dev-env-x]\ntypecheck clean' }],
+        timestamp: T0 + 3000,
+      },
+    }),
+  ];
+  const file = path.join(dir, `${fileName}.jsonl`);
+  fs.writeFileSync(file, `${lines.join('\n')}\n`);
+  return file;
+}
+
 function spawnBg(cmd, args, env, log) {
   return spawn(cmd, args, {
     cwd: PRODUCT_ROOT,
@@ -243,6 +291,7 @@ async function openCard(page, gid, idx) {
     const stub = writeStubClient(RUN_ROOT);
     const liveFile = seedSession('live', 'kick off the build');
     seedSession('order', 'reload order probe');
+    seedBashSession('boxbash', 'run the box probe');
     const backendPort = await freePort();
     const vitePort = await freePort();
     console.log(`stack: backend :${backendPort} vite :${vitePort}`);
@@ -433,6 +482,18 @@ async function openCard(page, gid, idx) {
       'R2 finished persisted sub-agent card renders done',
       !!rCard && rCard.ok && !rCard.fail,
       JSON.stringify(rCard),
+    );
+    await page.locator('.sf-pl-item', { hasText: 'run the box probe' }).first().click({ force: true });
+    await waitForFunction(page, () => !!document.querySelector('[data-part-id="work-boxbash2"]'), null, {
+      timeout: 20000,
+    });
+    await delay(600);
+    await openCard(page, 'work-boxbash2', 1);
+    const bashCard = await cardState(page, 'work-boxbash2', 1);
+    report(
+      'B1 a bash tool card whose result names the box renders the container name in its detail',
+      !!bashCard && bashCard.detail.includes('[sf-dev-env-x]'),
+      JSON.stringify(bashCard),
     );
     report('F1 no page errors', errors.length === 0, errors.join(' | ').slice(0, 200));
   } catch (e) {

@@ -158,9 +158,12 @@ async function main() {
 
   const { createSubagentManager, CHILD_TOOLS, CHILD_TOOLS_WRITE, REPAIR_PROMPT, mainAgentToolNames } =
     await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
+  const { setDockerPresenceResolver } = await import(
+    pathToFileURL(path.join(NEST, 'container-bash.mjs')).href
+  );
+  setDockerPresenceResolver(() => true);
   const { AgentRegistry } = await import(pathToFileURL(path.join(NEST, 'registry.mjs')).href);
   const { RequestPool } = await import(pathToFileURL(path.join(NEST, 'request-pool.mjs')).href);
-  const { dockerCliAvailable } = await import(pathToFileURL(path.join(NEST, 'env-manager.mjs')).href);
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
   const stubPro = stub.STUB_RUNTIME_MODELS.find((m) => `${m.provider}/${m.id}` === 'stub/stub-pro');
   if (!stubPro) throw new Error('stub SDK: STUB_RUNTIME_MODELS has no stub/stub-pro model');
@@ -256,36 +259,20 @@ async function main() {
   const workflowTool = tools.find((t) => t.name === 'workflow');
 
   console.log('tool registration');
-  const expectedToolNames = [
-    'workflow',
-    'forum-read',
-    'forum-write',
-    'url-read',
-    'ask',
-    ...(dockerCliAvailable() ? ['sandbox', 'env'] : []),
-  ];
   report(
-    'toolsFor names workflow,forum-read,forum-write,url-read,ask, plus sandbox,env only with docker',
-    JSON.stringify(tools.map((t) => t.name)) === JSON.stringify(expectedToolNames),
+    'toolsFor names exactly workflow,forum-read,forum-write,url-read,ask',
+    JSON.stringify(tools.map((t) => t.name)) ===
+      JSON.stringify(['workflow', 'forum-read', 'forum-write', 'url-read', 'ask']),
     tools.map((t) => t.name).join(','),
   );
   report(
-    'ask is last in toolsFor, or followed only by the docker-gated sandbox,env pair',
-    dockerCliAvailable()
-      ? tools
-          .slice(-3)
-          .map((t) => t.name)
-          .join(',') === 'ask,sandbox,env'
-      : tools[tools.length - 1]?.name === 'ask',
+    'ask is last in toolsFor',
+    tools[tools.length - 1]?.name === 'ask',
+    tools.map((t) => t.name).join(','),
   );
   report(
-    'the main session carries exactly mainAgentToolNames() (sandbox and env ride the docker gate)',
-    JSON.stringify(tools.map((t) => t.name).sort()) ===
-      JSON.stringify(
-        mainAgentToolNames()
-          .filter((n) => dockerCliAvailable() || (n !== 'sandbox' && n !== 'env'))
-          .sort(),
-      ),
+    'the main session carries exactly mainAgentToolNames()',
+    JSON.stringify(tools.map((t) => t.name).sort()) === JSON.stringify(mainAgentToolNames().sort()),
     `${tools.map((t) => t.name).join(',')} | ${mainAgentToolNames().join(',')}`,
   );
   report(
@@ -297,12 +284,13 @@ async function main() {
   const commandLiterals = (askProps.command?.anyOf ?? []).map((v) => v?.const ?? v?.literal ?? null);
   const requiredNames = Array.isArray(askTool.parameters.required) ? askTool.parameters.required : [];
   report(
-    'the ask schema gains command ask|ls|show with companion, message and role optional',
+    'the ask schema gains command ask|ls|show with companion, message, role and env optional',
     JSON.stringify(commandLiterals) === JSON.stringify(['ask', 'ls', 'show']) &&
       askProps.companion?.type === 'string' &&
       askProps.message?.type === 'string' &&
       askProps.role !== undefined &&
-      !requiredNames.some((r) => r === 'role' || r === 'companion' || r === 'message'),
+      askProps.env !== undefined &&
+      !requiredNames.some((r) => r === 'role' || r === 'companion' || r === 'message' || r === 'env'),
     JSON.stringify([commandLiterals, askTool?.parameters?.required ?? null]),
   );
   report(
@@ -333,7 +321,7 @@ async function main() {
     'librarian',
   )}`;
   const unknownErr = await errorOf(
-    askTool.execute('a2', { companion: 'scout', message: 'probe', role: 'nope' }),
+    askTool.execute('a2', { companion: 'scout', message: 'probe', role: 'nope', env: 'main' }),
   );
   report(
     'the fixture librarian shadows the product librarian: the listing shows the fixture md path, not the product one',
@@ -354,7 +342,7 @@ async function main() {
   });
   const unsetTierAsk = unsetTierManager.toolsFor(parentId).find((t) => t.name === 'ask');
   const tierErr = await errorOf(
-    unsetTierAsk.execute('a3', { companion: 'archivist', message: 'probe', role: 'archivist' }),
+    unsetTierAsk.execute('a3', { companion: 'archivist', message: 'probe', role: 'archivist', env: 'main' }),
   );
   report(
     'an unset role tier blocks the ask with the delegation-blocked message',
@@ -378,7 +366,7 @@ async function main() {
   });
   const gateAsk = gateManager.toolsFor(parentId).find((t) => t.name === 'ask');
   const gateFirstErr = await errorOf(
-    gateAsk.execute('g1', { companion: 'pivot', message: 'probe', role: 'writer' }),
+    gateAsk.execute('g1', { companion: 'pivot', message: 'probe', role: 'writer', env: 'main' }),
   );
   report('the first ask with full tiers creates the companion', gateFirstErr === null, gateFirstErr ?? 'ok');
   mutableTiers = { ...tierFixture(), mid: null };
@@ -398,39 +386,16 @@ async function main() {
   if (fs.existsSync(pivotFile)) fs.rmSync(pivotFile);
   const greedyFile = compFileFor('greedy');
   const greedyErr = await errorOf(
-    askTool.execute('a4', { companion: 'greedy', message: 'probe', role: 'greedy' }),
+    askTool.execute('a4', { companion: 'greedy', message: 'probe', role: 'greedy', env: 'main' }),
   );
   report(
-    'a role granting env succeeds: the ask returns the stub reply',
-    greedyErr === null,
-    greedyErr ?? 'ok',
+    'a role granting the removed env tool fails: the ask names env as the unknown tool',
+    greedyErr === "ask failed for greedy: unknown tool 'env' for role 'greedy'",
+    greedyErr ?? 'no throw',
   );
-  const greedyRecords = () => childSessions().filter((s) => s.file === greedyFile);
-  const greedyCustom = (greedyRecords()[0]?.customTools ?? []).map((t) => t.name);
-  report(
-    'the env-granting companion is created with env in its tools, and the env tool itself when docker is available',
-    greedyErr === null &&
-      greedyRecords().length === 1 &&
-      JSON.stringify(greedyRecords()[0].tools) === '["read","grep","find","ls","env"]' &&
-      JSON.stringify(greedyCustom) === JSON.stringify(dockerCliAvailable() ? ['env'] : []),
-    JSON.stringify([greedyRecords()[0]?.tools ?? null, greedyCustom]),
-  );
-  const greedyEntry = customEntry(greedyFile);
-  report(
-    'the companion-role entry of its transcript records the env grant',
-    greedyErr === null && JSON.stringify(greedyEntry?.data?.tools) === '["env"]',
-    JSON.stringify(greedyEntry?.data ?? null),
-  );
-  if (fs.existsSync(greedyFile)) fs.rmSync(greedyFile);
-  const subagentsSource = fs.readFileSync(path.join(NEST, 'subagents.mjs'), 'utf8');
-  report(
-    'the ask grant block pushes the env tool for a companion role when docker is available',
-    /else if \(t === 'env' && dockerCliAvailable\(\)\) customTools\.push\(buildEnvTool\(\)\);/.test(
-      subagentsSource,
-    ),
-  );
+  report('no transcript for the env-granting role', !fs.existsSync(greedyFile));
   const toolErr = await errorOf(
-    askTool.execute('a5', { companion: 'dreamer', message: 'probe', role: 'dreamer' }),
+    askTool.execute('a5', { companion: 'dreamer', message: 'probe', role: 'dreamer', env: 'main' }),
   );
   report(
     'an unknown tool grant fails naming the tool and the role',
@@ -446,6 +411,7 @@ async function main() {
     companion: 'librarian',
     message: 'hello librarian, show me the corpus',
     role: 'librarian',
+    env: 'main',
   });
   report(
     'first ask with role returns the stub reply in full',
@@ -516,7 +482,12 @@ async function main() {
     JSON.stringify(compSiblings),
   );
   const roleAgainErr = await errorOf(
-    askTool.execute('a8', { companion: 'librarian', message: 'again with role', role: 'librarian' }),
+    askTool.execute('a8', {
+      companion: 'librarian',
+      message: 'again with role',
+      role: 'librarian',
+      env: 'main',
+    }),
   );
   report(
     'a second ask with role fails with the exists message',
@@ -548,6 +519,7 @@ async function main() {
     companion: 'lateone',
     message: 'late bloomer probe',
     role: 'late-bloomer',
+    env: 'main',
   });
   report(
     'a role file added to the fixture roles directory resolves on the next ask (re-read per call)',
@@ -640,6 +612,7 @@ async function main() {
     companion: 'runner',
     message: 'delegate probe please',
     role: 'runner',
+    env: 'main',
   });
   report('the workflow-granting companion answers', textOf(delegated) === 'delegated', textOf(delegated));
   const runnerFile = compFileFor('runner');
@@ -665,7 +638,12 @@ async function main() {
       !fs.existsSync(path.join(path.dirname(runnerFile), 'comp-runner-1.jsonl')),
   );
   appendChildRule({ match: 'writer probe one', behavior: 'reply', reply: 'wrote it' });
-  await askTool.execute('a11', { companion: 'writer', message: 'writer probe one', role: 'writer' });
+  await askTool.execute('a11', {
+    companion: 'writer',
+    message: 'writer probe one',
+    role: 'writer',
+    env: 'main',
+  });
   const writerFile = compFileFor('writer');
   const writerRecords = childSessions().filter((s) => s.file === writerFile);
   report(
@@ -679,7 +657,12 @@ async function main() {
   console.log('provider errors and empty replies');
   appendChildRule({ match: 'provider error probe', behavior: 'provider-error' });
   const providerErr = await errorOf(
-    askTool.execute('a12', { companion: 'oracle', message: 'provider error probe', role: 'librarian' }),
+    askTool.execute('a12', {
+      companion: 'oracle',
+      message: 'provider error probe',
+      role: 'librarian',
+      env: 'main',
+    }),
   );
   report(
     'an empty reply with a provider error fails naming the error',
@@ -689,7 +672,12 @@ async function main() {
   appendChildRule({ match: 'empty probe please', behavior: 'tool-then-empty' });
   appendChildRule({ match: 'You used tools', behavior: 'tool-then-empty' });
   const emptyErr = await errorOf(
-    askTool.execute('a13', { companion: 'empty-one', message: 'empty probe please', role: 'librarian' }),
+    askTool.execute('a13', {
+      companion: 'empty-one',
+      message: 'empty probe please',
+      role: 'librarian',
+      env: 'main',
+    }),
   );
   report(
     'an empty reply even after the repair prompt fails',
@@ -718,6 +706,7 @@ async function main() {
     companion: 'watcher',
     message: 'hang forever probe',
     role: 'librarian',
+    env: 'main',
   });
   hangPromise.catch(() => {});
   await delay(300);
@@ -758,6 +747,7 @@ async function main() {
     companion: 'scribe',
     message: 'scribe probe',
     role: 'librarian',
+    env: 'main',
   });
   report(
     'a following ask on another name proceeds without waiting',
@@ -781,6 +771,7 @@ async function main() {
     companion: 'gatewindow',
     message: 'gate window probe',
     role: 'librarian',
+    env: 'main',
   });
   gatePromise.catch(() => {});
   await delay(250);
@@ -837,7 +828,12 @@ async function main() {
 
   console.log('releaseCompanions and gc vs the live cache');
   appendChildRule({ match: 'keeper probe', behavior: 'reply', reply: 'keeper done' });
-  await askTool.execute('a17', { companion: 'keeper', message: 'keeper probe', role: 'librarian' });
+  await askTool.execute('a17', {
+    companion: 'keeper',
+    message: 'keeper probe',
+    role: 'librarian',
+    env: 'main',
+  });
   const keeperFile = compFileFor('keeper');
   const keeperRecords = () => childSessions().filter((s) => s.file === keeperFile);
   report(
@@ -862,7 +858,12 @@ async function main() {
   );
 
   appendChildRule({ match: 'cache probe one', behavior: 'reply', reply: 'cache one done' });
-  await askTool.execute('a19', { companion: 'cached', message: 'cache probe one', role: 'librarian' });
+  await askTool.execute('a19', {
+    companion: 'cached',
+    message: 'cache probe one',
+    role: 'librarian',
+    env: 'main',
+  });
   const cachedFile = compFileFor('cached');
   const cachedRecords = () => childSessions().filter((s) => s.file === cachedFile);
   report(
@@ -886,7 +887,12 @@ async function main() {
     firstAgainErr ?? 'no throw',
   );
   appendChildRule({ match: 'cache probe two', behavior: 'reply', reply: 'cache two done' });
-  await askTool.execute('a21', { companion: 'cached', message: 'cache probe two', role: 'librarian' });
+  await askTool.execute('a21', {
+    companion: 'cached',
+    message: 'cache probe two',
+    role: 'librarian',
+    env: 'main',
+  });
   report(
     'the ask after gc created a new session object and re-recorded the role',
     cachedRecords().length === 2 && customEntry(cachedFile)?.data?.role === 'librarian',
@@ -917,7 +923,12 @@ async function main() {
   });
   const liveAsk = liveManager.toolsFor(liveParentFile).find((t) => t.name === 'ask');
   appendChildRule({ match: 'rover probe', behavior: 'reply', reply: 'rover done' });
-  await liveAsk.execute('a22', { companion: 'rover', message: 'rover probe', role: 'librarian' });
+  await liveAsk.execute('a22', {
+    companion: 'rover',
+    message: 'rover probe',
+    role: 'librarian',
+    env: 'main',
+  });
   const liveDir = path.join(SESSIONS_ROOT, '_subagents', liveSm.getSessionId());
   report(
     'the companion folder is named by the live manager getSessionId, not the file stem',
@@ -975,6 +986,7 @@ async function main() {
     companion: 'sage',
     message: 'hello sage',
     role: 'librarian',
+    env: 'main',
   });
   report(
     'the main first ask of sage returns the stub reply',
@@ -985,6 +997,7 @@ async function main() {
     companion: 'asker',
     message: 'SET-NESTED please',
     role: 'asker',
+    env: 'main',
   });
   report(
     'the companion holding ask answers through its nested ask',
@@ -1028,7 +1041,7 @@ async function main() {
     match: 'SET-CREATE',
     behavior: 'call-tool',
     tool: 'ask',
-    args: { companion: 'scribe2', message: 'make me', role: 'librarian' },
+    args: { companion: 'scribe2', message: 'make me', role: 'librarian', env: 'main' },
   });
   await askTool.execute('cs3', { companion: 'asker', message: 'SET-CREATE please' });
   const scribe2Entries = entriesOf(compFileFor('scribe2'));
@@ -1075,7 +1088,7 @@ async function main() {
   );
   appendChildRule({ match: 'ORACLE-TWO', behavior: 'provider-error' });
   const oracle2Err = await errorOf(
-    askTool.execute('l2', { companion: 'oracle2', message: 'ORACLE-TWO', role: 'librarian' }),
+    askTool.execute('l2', { companion: 'oracle2', message: 'ORACLE-TWO', role: 'librarian', env: 'main' }),
   );
   report(
     'the provider-error ask fails with the provider message',
@@ -1139,7 +1152,7 @@ async function main() {
   );
   const showLines = textOf(await askTool.execute('s1', { command: 'show', companion: 'sage' })).split('\n');
   const showBad = [];
-  if (showLines.length !== 13) showBad.push(`lines ${showLines.length} != 13`);
+  if (showLines.length !== 14) showBad.push(`lines ${showLines.length} != 14`);
   const expectAt = (i, value) => {
     if (showLines[i] !== value) showBad.push(`[${i}] ${showLines[i]}`);
   };
@@ -1149,21 +1162,22 @@ async function main() {
   expectAt(3, 'model: stub/stub-pro');
   expectAt(4, 'thinking: high');
   expectAt(5, 'mode: read');
-  expectAt(6, 'granted tools: url-read');
-  if (!(showLines[7]?.startsWith('created: ') && Number.isFinite(Date.parse(showLines[7].slice(9)))))
-    showBad.push(`[7] ${showLines[7]}`);
-  expectAt(8, 'asks: 2');
-  const lastAskRest = showLines[9]?.startsWith('last ask: ') ? showLines[9].slice(10) : null;
+  expectAt(6, 'env: main (host bash)');
+  expectAt(7, 'granted tools: url-read');
+  if (!(showLines[8]?.startsWith('created: ') && Number.isFinite(Date.parse(showLines[8].slice(9)))))
+    showBad.push(`[8] ${showLines[8]}`);
+  expectAt(9, 'asks: 2');
+  const lastAskRest = showLines[10]?.startsWith('last ask: ') ? showLines[10].slice(10) : null;
   if (
     !lastAskRest?.endsWith(' from comp.asker') ||
     !Number.isFinite(Date.parse(lastAskRest.slice(0, -' from comp.asker'.length)))
   )
-    showBad.push(`[9] ${showLines[9]}`);
-  expectAt(10, `context used: ${stubTurnTokens} tokens (${stubTurnPct}% of ${stubProWindow})`);
-  expectAt(11, `transcript size: ${fs.statSync(compFileFor('sage')).size} bytes`);
-  expectAt(12, 'state: idle');
+    showBad.push(`[10] ${showLines[10]}`);
+  expectAt(11, `context used: ${stubTurnTokens} tokens (${stubTurnPct}% of ${stubProWindow})`);
+  expectAt(12, `transcript size: ${fs.statSync(compFileFor('sage')).size} bytes`);
+  expectAt(13, 'state: idle');
   report(
-    'ask show renders sage line by line in the documented order',
+    'ask show renders sage line by line in the documented order (env binding included)',
     showBad.length === 0,
     showBad.join(' ; ').slice(0, 160),
   );
@@ -1186,6 +1200,663 @@ async function main() {
     showBadName ?? 'no throw',
   );
 
+  console.log('companions bound to a dev environment (fake docker on PATH)');
+  const { setEnvWorkspaceRoot, containerOf } = await import(
+    pathToFileURL(path.join(NEST, 'workspace-root.mjs')).href
+  );
+  const DOCKER_STUB_DIR = path.join(TMP, 'docker-stub');
+  const DOCKER_STATE = path.join(STUB_STATE_DIR, 'docker-state');
+  const DOCKER_ARGV_LOG = path.join(STUB_STATE_DIR, 'docker-argv.log');
+  fs.rmSync(DOCKER_ARGV_LOG, { force: true });
+  fs.mkdirSync(DOCKER_STUB_DIR, { recursive: true });
+  fs.writeFileSync(
+    path.join(DOCKER_STUB_DIR, 'docker'),
+    [
+      '#!/bin/sh',
+      'case "$1" in',
+      '  inspect)',
+      `    if [ -f ${JSON.stringify(DOCKER_STATE)} ]; then cat ${JSON.stringify(DOCKER_STATE)}; exit 0; fi`,
+      '    exit 1',
+      '    ;;',
+      '  exec)',
+      `    printf '%s\\n' "$*" >> ${JSON.stringify(DOCKER_ARGV_LOG)}`,
+      '    exit 0',
+      '    ;;',
+      '  *) exit 0 ;;',
+      'esac',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${DOCKER_STUB_DIR}:${prevPath}`;
+  const setDockerState = (state) => {
+    if (state === null) fs.rmSync(DOCKER_STATE, { force: true });
+    else fs.writeFileSync(DOCKER_STATE, `${state}\n`);
+  };
+  fs.mkdirSync(path.join(TMP, 'pi-agent-studio', '.git'), { recursive: true });
+  fs.mkdirSync(path.join(TMP, 'StudioFramework', '.git'), { recursive: true });
+  fs.mkdirSync(path.join(TMP, '.branch'), { recursive: true });
+  const envWorktree = path.join(TMP, '.branch', 'x', 'pi-agent-studio');
+  fs.mkdirSync(envWorktree, { recursive: true });
+  setEnvWorkspaceRoot(TMP);
+  const dockerArgvLines = () =>
+    fs.existsSync(DOCKER_ARGV_LOG)
+      ? fs.readFileSync(DOCKER_ARGV_LOG, 'utf8').split('\n').filter(Boolean)
+      : [];
+
+  setDockerState(null);
+  const noEnvErr = await errorOf(
+    askTool.execute('env0', { companion: 'noenv', message: 'probe', role: 'librarian' }),
+  );
+  report(
+    "first ask without env fails before creation naming the 'main' default",
+    noEnvErr ===
+      "ask failed for noenv: a new companion needs env (first ask) — 'main' for the main checkouts, or a running dev environment's name" &&
+      !fs.existsSync(compFileFor('noenv')),
+    noEnvErr ?? 'no throw',
+  );
+  const nopeErr = await errorOf(
+    askTool.execute('env1', { companion: 'nope-c', message: 'probe', role: 'librarian', env: 'nope' }),
+  );
+  report(
+    "env with an absent container fails naming sf-dev-<env> and the procedure (development-pipeline's env.mjs add)",
+    nopeErr ===
+      "ask failed for nope-c: env 'nope' has no running container sf-dev-nope (absent) — create it through development-pipeline's env.mjs add first" &&
+      !fs.existsSync(compFileFor('nope-c')),
+    nopeErr ?? 'no throw',
+  );
+  setDockerState('exited');
+  const deadErr = await errorOf(
+    askTool.execute('env1b', { companion: 'dead-c', message: 'probe', role: 'librarian', env: 'dead' }),
+  );
+  report(
+    'env with a stopped container fails naming sf-dev-<env> and the state',
+    deadErr ===
+      "ask failed for dead-c: env 'dead' has no running container sf-dev-dead (exited) — create it through development-pipeline's env.mjs add first" &&
+      !fs.existsSync(compFileFor('dead-c')),
+    deadErr ?? 'no throw',
+  );
+  setDockerState('running');
+  const goneErr = await errorOf(
+    askTool.execute('env1c', { companion: 'gone-c', message: 'probe', role: 'librarian', env: 'gone' }),
+  );
+  report(
+    'env with a running container but no worktree fails naming the branch path',
+    goneErr ===
+      `ask failed for gone-c: env 'gone' has no repository worktree under ${path.join(TMP, '.branch', 'gone')}/` &&
+      !fs.existsSync(compFileFor('gone-c')),
+    goneErr ?? 'no throw',
+  );
+  appendChildRule({
+    match: 'bash in the box please',
+    behavior: 'call-tool',
+    tool: 'bash',
+    args: { command: 'echo inherited' },
+  });
+  appendChildRule({
+    match: 'BASH IN THE COMPANION DIR',
+    behavior: 'call-tool',
+    tool: 'bash',
+    args: { command: 'echo inherited-cwd' },
+  });
+  appendChildRule({
+    match: 'ENV-INHERIT',
+    behavior: 'call-tool',
+    tool: 'workflow',
+    args: {
+      spec: {
+        name: 'env-inherit',
+        nodes: [
+          {
+            id: 'b',
+            prompt: 'bash in the box please',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+            cwd: path.join(TMP, '.branch', 'other', 'tasks', 't2'),
+          },
+          {
+            id: 'c',
+            prompt: 'BASH IN THE COMPANION DIR',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+          },
+        ],
+      },
+    },
+    reply: 'inherited',
+  });
+  const envFirst = await askTool.execute('env2', {
+    companion: 'envcompanion',
+    message: 'hello envcompanion',
+    role: 'runner',
+    env: 'x',
+  });
+  const envInherited = await askTool.execute('env2b', {
+    companion: 'envcompanion',
+    message: 'ENV-INHERIT please',
+  });
+  report(
+    'the env-bound companion answers through its inherited workflow',
+    textOf(envInherited) === 'inherited',
+    textOf(envInherited),
+  );
+  const envFile = compFileFor('envcompanion');
+  const envHeader = JSON.parse(fs.readFileSync(envFile, 'utf8').split('\n', 1)[0]);
+  const envEntry = customEntry(envFile);
+  const envRecs = () => childSessions().filter((s) => s.file === envFile);
+  report(
+    "first ask with env 'x' and a running box creates the companion in the worktree",
+    textOf(envFirst).startsWith('stub sub-agent result:') &&
+      envHeader?.cwd === envWorktree &&
+      envEntry?.data?.env === 'x' &&
+      envRecs().length === 1,
+    JSON.stringify([textOf(envFirst).slice(0, 40), envHeader?.cwd, envEntry?.data ?? null]),
+  );
+  report(
+    'the env-bound read companion carries bash in tools and the workflow and container-bash custom tools',
+    envRecs()[0].tools.includes('bash') &&
+      JSON.stringify((envRecs()[0].customTools ?? []).map((t) => t.name).sort()) ===
+        JSON.stringify(['bash', 'workflow']),
+    JSON.stringify([envRecs()[0].tools, (envRecs()[0].customTools ?? []).map((t) => t.name)]),
+  );
+  const envChildFiles = fs
+    .readdirSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1'))
+    .filter((f) => f.startsWith('work.') && f.endsWith('.jsonl'));
+  const envChildRun = envChildFiles
+    .map((f) => ({
+      f,
+      run: fs
+        .readFileSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1', f), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => {
+          try {
+            return JSON.parse(l);
+          } catch {
+            return null;
+          }
+        })
+        .find((e) => e?.type === 'custom' && e?.customType === 'subagent-run'),
+    }))
+    .find((r) => r.run?.data?.label === 'env-inherit:b');
+  const envChildEntries = envChildRun
+    ? fs
+        .readFileSync(path.join(SESSIONS_ROOT, '_subagents', 'parent-1', envChildRun.f), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => {
+          try {
+            return JSON.parse(l);
+          } catch {
+            return null;
+          }
+        })
+    : [];
+  const envChildBashResult = envChildEntries.find(
+    (e) => e?.message?.role === 'toolResult' && e?.message?.toolName === 'bash',
+  );
+  const inheritArgv = dockerArgvLines().find((l) =>
+    /^exec -e PI_SANDBOX_EXEC_ID=[0-9a-f-]{36} -w .+ sf-dev-x bash -lc echo inherited$/.test(l),
+  );
+  report(
+    "the companion's workflow child inherits the binding: its bash lands in sf-dev-x even from another env dir",
+    Boolean(envChildRun) &&
+      envChildRun.run.data.container === 'sf-dev-x' &&
+      Boolean(inheritArgv) &&
+      String(envChildBashResult?.message?.content?.[0]?.text ?? '').startsWith('[sf-dev-x]'),
+    JSON.stringify([
+      envChildRun?.run?.data ?? null,
+      inheritArgv ?? null,
+      envChildBashResult?.message ?? null,
+    ]),
+  );
+  const inheritCwdRe = new RegExp(
+    `^exec -e PI_SANDBOX_EXEC_ID=[0-9a-f-]{36} -w ${envWorktree.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} sf-dev-x bash -lc echo inherited-cwd$`,
+  );
+  const inheritCwdArgv = dockerArgvLines().find((l) => inheritCwdRe.test(l));
+  report(
+    "a companion's workflow child without a cwd runs in the companion's worktree, not the main session's",
+    Boolean(inheritCwdArgv),
+    JSON.stringify(dockerArgvLines().filter((l) => l.includes('inherited-cwd'))),
+  );
+  const writerRecs = childSessions().filter((s) => s.file === compFileFor('writer'));
+  report(
+    'a main-bound write companion keeps the built-in bash and carries no custom bash',
+    writerRecs.length === 1 &&
+      writerRecs[0].tools.includes('bash') &&
+      !(writerRecs[0].customTools ?? []).some((t) => t.name === 'bash'),
+    JSON.stringify([writerRecs[0]?.tools, (writerRecs[0]?.customTools ?? []).map((t) => t.name)]),
+  );
+  console.log('re-binding a companion to a new env on a later ask');
+  const re = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const latestRoleEntry = (file) => {
+    const entries = fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter((e) => e?.type === 'custom' && e?.customType === 'companion-role');
+    return entries.at(-1) ?? null;
+  };
+  const lastToolText = (file, toolName) => {
+    const msgs = fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter((e) => e?.message?.role === 'toolResult' && e?.message?.toolName === toolName);
+    return String(msgs.at(-1)?.message?.content?.[0]?.text ?? '');
+  };
+  fs.mkdirSync(path.join(TMP, '.branch', 'y', 'pi-agent-studio'), { recursive: true });
+  const yWorktree = path.join(TMP, '.branch', 'y', 'pi-agent-studio');
+  fs.rmSync(DOCKER_ARGV_LOG, { force: true });
+  appendChildRule({
+    match: 'REBIND-BASH',
+    behavior: 'call-tool',
+    tool: 'bash',
+    args: { command: 'echo rebind' },
+  });
+  const rebindReply = await askTool.execute('env3', {
+    companion: 'envcompanion',
+    message: 'REBIND-BASH please',
+    env: 'y',
+  });
+  const rebindArgv = dockerArgvLines().find((l) =>
+    new RegExp(
+      `^exec -e PI_SANDBOX_EXEC_ID=[0-9a-f-]{36} -w ${re(yWorktree)} sf-dev-y bash -lc echo rebind$`,
+    ).test(l),
+  );
+  report(
+    'a later ask passing a new running env re-binds: the latest record carries the new env and the bash lands in the new box at its primary worktree',
+    textOf(rebindReply).startsWith('stub sub-agent result:') &&
+      latestRoleEntry(envFile)?.data?.env === 'y' &&
+      Boolean(rebindArgv) &&
+      lastToolText(envFile, 'bash').split('\n')[0] === `[sf-dev-y] ${yWorktree}` &&
+      envRecs().length === 1,
+    JSON.stringify([
+      textOf(rebindReply).slice(0, 40),
+      latestRoleEntry(envFile)?.data ?? null,
+      rebindArgv ?? null,
+      lastToolText(envFile, 'bash').split('\n')[0],
+      envRecs().length,
+    ]),
+  );
+  const rebindShow = textOf(await askTool.execute('env3d', { command: 'show', companion: 'envcompanion' }));
+  report(
+    'ask show after a re-bind renders the new env',
+    rebindShow.split('\n').includes(`env: y (${containerOf('y')})`),
+    rebindShow.split('\n').find((l) => l.startsWith('env:')) ?? 'missing',
+  );
+  appendChildRule({
+    match: 'REBIND-INHERIT',
+    behavior: 'call-tool',
+    tool: 'workflow',
+    args: {
+      spec: {
+        name: 'rebind-inherit',
+        nodes: [
+          {
+            id: 'b',
+            prompt: 'REBOUND-BASH please',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+          },
+        ],
+      },
+    },
+    reply: 'rebound',
+  });
+  appendChildRule({
+    match: 'REBOUND-BASH',
+    behavior: 'call-tool',
+    tool: 'bash',
+    args: { command: 'echo rebound' },
+  });
+  const rebindInheritReply = await askTool.execute('env3e', {
+    companion: 'envcompanion',
+    message: 'REBIND-INHERIT please',
+  });
+  const rebindInheritArgv = dockerArgvLines().find((l) =>
+    new RegExp(
+      `^exec -e PI_SANDBOX_EXEC_ID=[0-9a-f-]{36} -w ${re(yWorktree)} sf-dev-y bash -lc echo rebound$`,
+    ).test(l),
+  );
+  report(
+    "the re-bound companion's workflow children follow the new binding: a child without a cwd runs in sf-dev-y at y's primary worktree",
+    textOf(rebindInheritReply) === 'rebound' && Boolean(rebindInheritArgv),
+    JSON.stringify([textOf(rebindInheritReply).slice(0, 40), rebindInheritArgv ?? null]),
+  );
+  setDockerState('exited');
+  const rebindDeadErr = await errorOf(
+    askTool.execute('env3b', { companion: 'envcompanion', message: 'dead?', env: 'deady' }),
+  );
+  report(
+    're-binding to a dead env fails loud and leaves the latest record unchanged',
+    rebindDeadErr ===
+      "ask failed for envcompanion: env 'deady' has no running container sf-dev-deady (exited) — create it through development-pipeline's env.mjs add first" &&
+      latestRoleEntry(envFile)?.data?.env === 'y',
+    JSON.stringify([rebindDeadErr ?? 'no throw', latestRoleEntry(envFile)?.data ?? null]),
+  );
+  setDockerState('running');
+  const rebindBackReply = await askTool.execute('env3c', {
+    companion: 'envcompanion',
+    message: 'back to x please',
+    env: 'x',
+  });
+  report(
+    're-binding back to the earlier env re-records it and keeps a single session object',
+    textOf(rebindBackReply).startsWith('stub sub-agent result:') &&
+      latestRoleEntry(envFile)?.data?.env === 'x' &&
+      envRecs().length === 1,
+    JSON.stringify([textOf(rebindBackReply).slice(0, 40), latestRoleEntry(envFile)?.data ?? null]),
+  );
+  const laterReply = await askTool.execute('env4', { companion: 'envcompanion', message: 'still there?' });
+  report(
+    'a later ask without env re-derives the recorded binding and proceeds while the box runs',
+    textOf(laterReply).startsWith('stub sub-agent result:'),
+    textOf(laterReply).slice(0, 40),
+  );
+  setDockerState(null);
+  const boxGoneErr = await errorOf(askTool.execute('env5', { companion: 'envcompanion', message: 'now?' }));
+  report(
+    'a later ask fails loud when the recorded box is gone',
+    boxGoneErr ===
+      "ask failed for envcompanion: env 'x' has no running container sf-dev-x (absent) — create it through development-pipeline's env.mjs add first",
+    boxGoneErr ?? 'no throw',
+  );
+  setDockerState('running');
+  fs.rmSync(DOCKER_ARGV_LOG, { force: true });
+  appendChildRule({
+    match: 'ENV-COLD-BASH',
+    behavior: 'call-tool',
+    tool: 'bash',
+    args: { command: 'echo cold' },
+  });
+  manager.releaseCompanions(parentId);
+  const coldReply = await askTool.execute('env6', {
+    companion: 'envcompanion',
+    message: 'ENV-COLD-BASH please',
+  });
+  const coldArgv = dockerArgvLines().find((l) =>
+    new RegExp(
+      `^exec -e PI_SANDBOX_EXEC_ID=[0-9a-f-]{36} -w ${envWorktree.replace(/[-/\\]/g, (c) => `\\${c}`)} sf-dev-x bash -lc echo cold$`,
+    ).test(l),
+  );
+  report(
+    'the reopened companion re-derives cwd and container from the record',
+    textOf(coldReply).startsWith('stub sub-agent result:') && Boolean(coldArgv),
+    JSON.stringify([textOf(coldReply).slice(0, 40), coldArgv ?? null]),
+  );
+  const envShow = textOf(await askTool.execute('env7', { command: 'show', companion: 'envcompanion' }));
+  report(
+    'ask show renders the env binding of an env-bound companion',
+    envShow.split('\n').includes(`env: x (${containerOf('x')})`),
+    envShow.split('\n').find((l) => l.startsWith('env:')) ?? 'missing',
+  );
+  const oldCoordFile = compFileFor('oldcoord');
+  fs.writeFileSync(
+    oldCoordFile,
+    [
+      JSON.stringify({
+        type: 'session',
+        id: 'stub-oldcoord',
+        timestamp: new Date().toISOString(),
+        cwd: TMP,
+      }),
+      JSON.stringify({
+        type: 'custom',
+        id: 'stub-oldcoord-role',
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        customType: 'companion-role',
+        data: {
+          role: 'writer',
+          mode: 'write',
+          tools: ['sandbox', 'env'],
+          tier: 'high',
+          model: 'stub/stub-pro',
+          thinking: 'high',
+        },
+      }),
+      '',
+    ].join('\n'),
+  );
+  const oldCoordShow = textOf(await askTool.execute('env8', { command: 'show', companion: 'oldcoord' }));
+  const oldCoordErr = await errorOf(
+    askTool.execute('env9', { companion: 'oldcoord', message: 'pre-change probe' }),
+  );
+  report(
+    'a pre-change coordinator record whose grants are gone cannot be resumed: the ask fails naming the remedy, and show says so',
+    oldCoordShow
+      .split('\n')
+      .includes('env: - (recorded before env bindings existed; ask a new name with env)') &&
+      /recorded before env bindings existed — ask a new name with env/.test(oldCoordErr ?? ''),
+    JSON.stringify([
+      oldCoordShow.split('\n').find((l) => l.startsWith('env:')) ?? 'missing',
+      oldCoordErr ?? 'no throw',
+    ]),
+  );
+  const preChangeFile = compFileFor('cached');
+  fs.writeFileSync(
+    preChangeFile,
+    `${fs
+      .readFileSync(preChangeFile, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const parsed = JSON.parse(line);
+        if (parsed?.type === 'custom' && parsed?.customType === 'companion-role') delete parsed.data.env;
+        return JSON.stringify(parsed);
+      })
+      .join('\n')}\n`,
+  );
+  const preChangeReply = await askTool.execute('env9b', {
+    companion: 'cached',
+    message: 'pre-change probe',
+  });
+  const preChangeShow = textOf(await askTool.execute('env9c', { command: 'show', companion: 'cached' }));
+  const preChangeRec = childSessions()
+    .filter((s) => s.file === preChangeFile)
+    .at(-1);
+  report(
+    'a pre-change record whose grants all still exist resumes main-bound: the ask re-records env main, show renders it, and the shape is the main one',
+    textOf(preChangeReply).startsWith('stub sub-agent result: pre-change probe') &&
+      latestRoleEntry(preChangeFile)?.data?.env === 'main' &&
+      customEntry(preChangeFile)?.data?.env === undefined &&
+      preChangeShow.split('\n').includes('env: main (host bash)') &&
+      JSON.stringify(preChangeRec?.tools) === '["read","grep","find","ls","url-read"]' &&
+      JSON.stringify((preChangeRec?.customTools ?? []).map((t) => t.name)) === '["url-read"]',
+    JSON.stringify([
+      textOf(preChangeReply).slice(0, 40),
+      latestRoleEntry(preChangeFile)?.data ?? null,
+      preChangeShow.split('\n').find((l) => l.startsWith('env:')) ?? 'missing',
+      preChangeRec?.tools ?? null,
+      (preChangeRec?.customTools ?? []).map((t) => t.name),
+    ]),
+  );
+
+  console.log('re-creating a write companion across main and env bindings');
+  writeFixtureRole({
+    name: 'envwriter',
+    description: 'test env writer',
+    prompt: 'ENVWRITER-CONTRACT-TEXT',
+    tier: 'high',
+    mode: 'write',
+    tools: ['workflow'],
+  });
+  appendChildRule({ match: 'ENVWRITER one', behavior: 'reply', reply: 'envwriter one done' });
+  await askTool.execute('ew1', {
+    companion: 'envwriter',
+    message: 'ENVWRITER one',
+    role: 'envwriter',
+    env: 'x',
+  });
+  const ewFile = compFileFor('envwriter');
+  const ewRecs = () => childSessions().filter((s) => s.file === ewFile);
+  const ewHeaderCwd = JSON.parse(fs.readFileSync(ewFile, 'utf8').split('\n', 1)[0])?.cwd;
+  report(
+    'the env-bound write companion carries the plug beside the workflow tool in the env worktree',
+    ewRecs().length === 1 &&
+      ewHeaderCwd === envWorktree &&
+      JSON.stringify(ewRecs()[0].tools) === '["read","grep","find","ls","edit","write","bash","workflow"]' &&
+      JSON.stringify(ewRecs()[0].customTools.map((t) => t.name)) === '["workflow","bash"]',
+    JSON.stringify([
+      ewRecs().length,
+      ewHeaderCwd,
+      ewRecs()[0]?.tools,
+      ewRecs()[0]?.customTools?.map((t) => t.name),
+    ]),
+  );
+  appendChildRule({
+    match: 'ENVWRITER two',
+    behavior: 'call-tool',
+    tool: 'workflow',
+    args: {
+      spec: {
+        name: 'ew-cwd',
+        nodes: [{ id: 'c', prompt: 'ENVWRITER two child', model: 'stub/stub-pro', thinking: 'off' }],
+      },
+    },
+    reply: 'envwriter two done',
+  });
+  const ewMainReply = await askTool.execute('ew2', {
+    companion: 'envwriter',
+    message: 'ENVWRITER two',
+    env: 'main',
+  });
+  const ewChildDir = path.join(SESSIONS_ROOT, '_subagents', 'parent-1');
+  const ewChildFile = fs
+    .readdirSync(ewChildDir)
+    .filter((f) => f.startsWith('work.c.') && f.endsWith('.jsonl'))
+    .sort()
+    .at(-1);
+  const ewChildCwd = ewChildFile
+    ? JSON.parse(fs.readFileSync(path.join(ewChildDir, ewChildFile), 'utf8').split('\n', 1)[0])?.cwd
+    : null;
+  report(
+    're-binding a write companion x → main recreates the session with the built-in bash and no custom bash, its cwd unchanged',
+    textOf(ewMainReply) === 'envwriter two done' &&
+      ewRecs().length === 2 &&
+      JSON.stringify(ewRecs()[1].tools) === '["read","grep","find","ls","edit","write","bash","workflow"]' &&
+      JSON.stringify(ewRecs()[1].customTools.map((t) => t.name)) === '["workflow"]' &&
+      ewChildCwd === ewHeaderCwd &&
+      ewHeaderCwd === envWorktree,
+    JSON.stringify([
+      textOf(ewMainReply).slice(0, 40),
+      ewRecs().length,
+      ewRecs()[1]?.tools,
+      ewRecs()[1]?.customTools?.map((t) => t.name),
+      ewChildCwd,
+      ewHeaderCwd,
+    ]),
+  );
+  fs.rmSync(DOCKER_ARGV_LOG, { force: true });
+  appendChildRule({
+    match: 'ENVWRITER three',
+    behavior: 'call-tool',
+    tool: 'bash',
+    args: { command: 'echo rehomed' },
+  });
+  const ewEnvReply = await askTool.execute('ew3', {
+    companion: 'envwriter',
+    message: 'ENVWRITER three',
+    env: 'x',
+  });
+  const rehomedArgv = dockerArgvLines().find((l) =>
+    new RegExp(
+      `^exec -e PI_SANDBOX_EXEC_ID=[0-9a-f-]{36} -w ${re(envWorktree)} sf-dev-x bash -lc echo rehomed$`,
+    ).test(l),
+  );
+  report(
+    're-binding main → x recreates the session with the plug, whose call lands in sf-dev-x at the binding primary worktree',
+    textOf(ewEnvReply).startsWith('stub sub-agent result:') &&
+      ewRecs().length === 3 &&
+      JSON.stringify(ewRecs()[2].customTools.map((t) => t.name)) === '["workflow","bash"]' &&
+      Boolean(rehomedArgv) &&
+      lastToolText(ewFile, 'bash').split('\n')[0] === `[sf-dev-x] ${envWorktree}`,
+    JSON.stringify([
+      textOf(ewEnvReply).slice(0, 40),
+      ewRecs().length,
+      ewRecs()[2]?.customTools?.map((t) => t.name),
+      rehomedArgv ?? null,
+      lastToolText(ewFile, 'bash').split('\n')[0],
+    ]),
+  );
+  appendChildRule({
+    match: 'ENVWRITER four',
+    behavior: 'call-tool',
+    tool: 'workflow',
+    args: {
+      spec: {
+        name: 'ew-cwd-rebound',
+        nodes: [{ id: 'd', prompt: 'ENVWRITER four child', model: 'stub/stub-pro', thinking: 'off' }],
+      },
+    },
+    reply: 'envwriter four done',
+  });
+  await askTool.execute('ew4', { companion: 'envwriter', message: 'ENVWRITER four' });
+  const ewReboundChildFile = fs
+    .readdirSync(ewChildDir)
+    .filter((f) => f.startsWith('work.d.') && f.endsWith('.jsonl'))
+    .sort()
+    .at(-1);
+  const ewReboundChildCwd = ewReboundChildFile
+    ? JSON.parse(fs.readFileSync(path.join(ewChildDir, ewReboundChildFile), 'utf8').split('\n', 1)[0])?.cwd
+    : null;
+  report(
+    "the session recreated by a main → env re-bind takes the bound env's primary worktree as its cwd (its children run there)",
+    ewRecs()[2]?.cwd === envWorktree && ewReboundChildCwd === envWorktree,
+    JSON.stringify([ewRecs()[2]?.cwd ?? null, ewReboundChildCwd, envWorktree]),
+  );
+  appendChildRule({ match: 'MAINFIRST one', behavior: 'reply', reply: 'mainfirst one done' });
+  await askTool.execute('mf1', {
+    companion: 'mainfirst',
+    message: 'MAINFIRST one',
+    role: 'envwriter',
+    env: 'main',
+  });
+  const mfFile = compFileFor('mainfirst');
+  const mfRecs = () => childSessions().filter((s) => s.file === mfFile);
+  appendChildRule({
+    match: 'MAINFIRST two',
+    behavior: 'call-tool',
+    tool: 'workflow',
+    args: {
+      spec: {
+        name: 'mf-rebound',
+        nodes: [{ id: 'e', prompt: 'MAINFIRST two child', model: 'stub/stub-pro', thinking: 'off' }],
+      },
+    },
+    reply: 'mainfirst two done',
+  });
+  await askTool.execute('mf2', {
+    companion: 'mainfirst',
+    message: 'MAINFIRST two',
+    env: 'x',
+  });
+  report(
+    "a companion created main-bound (the parent cwd) and re-bound to an env is recreated in that env's primary worktree",
+    mfRecs().length === 2 && mfRecs()[0]?.cwd !== envWorktree && mfRecs()[1]?.cwd === envWorktree,
+    JSON.stringify(mfRecs().map((r) => r.cwd)),
+  );
+  process.env.PATH = prevPath;
+
   console.log('child grant: a role tool list naming ask reaches a one-shot child');
   writeFixtureRole({
     name: 'scout',
@@ -1193,7 +1864,7 @@ async function main() {
     prompt: 'SCOUT-CONTRACT-TEXT',
     tier: 'high',
     mode: 'read',
-    tools: ['ask', 'env', 'forum-write', 'workflow'],
+    tools: ['ask', 'forum-write', 'workflow'],
   });
   appendChildRule({
     match: 'GRANT-CHILD',
@@ -1215,15 +1886,15 @@ async function main() {
     (s) => path.basename(s.file).startsWith('work.n.') && (s.contract ?? '').includes('SCOUT-CONTRACT-TEXT'),
   );
   const grantCustom = (grantRecords[0]?.customTools ?? []).map((t) => t.name).sort();
-  const expectedCustom = (dockerCliAvailable() ? ['ask', 'sandbox'] : ['ask']).sort();
   report(
-    'the scout child carries ask in tools and exactly the ask custom tool beside the docker-gated sandbox',
+    'the scout child carries ask and bash in tools and exactly the ask and container-bash custom tools',
     grantRecords.length === 1 &&
       grantRecords[0].tools.includes('ask') &&
+      grantRecords[0].tools.includes('bash') &&
       !grantRecords[0].tools.includes('env') &&
       !grantRecords[0].tools.includes('forum-write') &&
       !grantRecords[0].tools.includes('workflow') &&
-      JSON.stringify(grantCustom) === JSON.stringify(expectedCustom) &&
+      JSON.stringify(grantCustom) === JSON.stringify(['ask', 'bash']) &&
       (grantRecords[0].contract ?? '').includes('SCOUT-CONTRACT-TEXT'),
     JSON.stringify([grantRecords[0]?.tools, grantCustom]),
   );
@@ -1355,12 +2026,17 @@ async function main() {
     match: 'CHAIN',
     behavior: 'call-tool',
     tool: 'ask',
-    args: { companion: 'sink', message: 'to sink', role: 'librarian' },
+    args: { companion: 'sink', message: 'to sink', role: 'librarian', env: 'main' },
   });
   appendChildRule({ match: 'to sink', behavior: 'hang' });
   manager.releaseCompanions(parentId);
   fs.rmSync(compFileFor('asker'), { force: true });
-  const chain = askTool.execute('cb2', { companion: 'asker', message: 'CHAIN now', role: 'asker' });
+  const chain = askTool.execute('cb2', {
+    companion: 'asker',
+    message: 'CHAIN now',
+    role: 'asker',
+    env: 'main',
+  });
   chain.catch(() => {});
   await delay(300);
   const chainRows = manager.list({});
@@ -1403,7 +2079,7 @@ async function main() {
   const ac = new AbortController();
   const held = askTool.execute(
     'cb3',
-    { companion: 'sink2', message: 'hold sink2', role: 'librarian' },
+    { companion: 'sink2', message: 'hold sink2', role: 'librarian', env: 'main' },
     ac.signal,
   );
   held.catch(() => {});
@@ -1470,7 +2146,11 @@ async function main() {
     sink2Row ?? 'missing',
   );
   const preAbortedErr = await errorOf(
-    askTool.execute('cb5', { companion: 'sink3', message: 'x', role: 'librarian' }, AbortSignal.abort()),
+    askTool.execute(
+      'cb5',
+      { companion: 'sink3', message: 'x', role: 'librarian', env: 'main' },
+      AbortSignal.abort(),
+    ),
   );
   report(
     'an already-aborted caller signal fails before anything is created',
@@ -1525,7 +2205,7 @@ async function main() {
   );
   const pendingAsk = regManager.toolsFor(pendingFile).find((t) => t.name === 'ask');
   appendChildRule({ match: 'pal probe', behavior: 'reply', reply: 'pal done' });
-  await pendingAsk.execute('rg1', { companion: 'pal', message: 'pal probe', role: 'librarian' });
+  await pendingAsk.execute('rg1', { companion: 'pal', message: 'pal probe', role: 'librarian', env: 'main' });
   const palDir = path.join(SESSIONS_ROOT, '_subagents', path.basename(pendingFile, '.jsonl'));
   const palRecords = () => childSessions().filter((s) => s.file === path.join(palDir, 'comp.pal.jsonl'));
   report(
@@ -1549,7 +2229,12 @@ async function main() {
 
   const regLiveAsk = regManager.toolsFor(regLiveFile).find((t) => t.name === 'ask');
   appendChildRule({ match: 'beacon probe', behavior: 'reply', reply: 'beacon done' });
-  await regLiveAsk.execute('rg3', { companion: 'beacon', message: 'beacon probe', role: 'librarian' });
+  await regLiveAsk.execute('rg3', {
+    companion: 'beacon',
+    message: 'beacon probe',
+    role: 'librarian',
+    env: 'main',
+  });
   const regBeaconFile = path.join(SESSIONS_ROOT, '_subagents', 'registry-live-id', 'comp.beacon.jsonl');
   const regBeaconRecords = () => childSessions().filter((s) => s.file === regBeaconFile);
   report(
@@ -1604,6 +2289,7 @@ async function main() {
     companion: 'watchdog',
     message: 'watchdog probe',
     role: 'librarian',
+    env: 'main',
   });
   staleAskRun.catch(() => {});
   await delay(200);

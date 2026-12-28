@@ -5084,6 +5084,7 @@ async function containerBashTests() {
       '#!/bin/sh',
       'case "$1" in',
       '  inspect)',
+      `    printf '%s\\n' "$*" >> ${JSON.stringify(DOCKER_ARGV_LOG)}`,
       `    if [ -f ${JSON.stringify(DOCKER_STATE)} ] && [ "$(cat ${JSON.stringify(DOCKER_MODE)} 2>/dev/null)" = daemon-down ]; then echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2; exit 1; fi`,
       `    if [ -f ${JSON.stringify(DOCKER_STATE)} ]; then cat ${JSON.stringify(DOCKER_STATE)}; exit 0; fi`,
       '    exit 1',
@@ -5391,10 +5392,10 @@ async function containerBashTests() {
     });
     const failText = String(boxToolResult('f.')?.content?.[0]?.text ?? '');
     report(
-      'a non-zero container exit is reported as an exit line on the result',
+      "a non-zero container exit is reported once — pi's own line, no duplicate exit line",
       failText.startsWith('[sf-dev-env-e]') &&
-        failText.includes('Command exited with code 1') &&
-        /\nexit 1$/.test(failText),
+        !/(^|\n)exit 1\n?$/.test(failText) &&
+        (failText.match(/Command exited with code 1/g) ?? []).length === 1,
       failText.slice(0, 200),
     );
     setDockerPresenceResolver(() => false);
@@ -5451,6 +5452,78 @@ async function containerBashTests() {
       dockerArgvLines().length === dockerArgvBeforeNoDocker,
       JSON.stringify(dockerArgvLines().slice(dockerArgvBeforeNoDocker)),
     );
+    setDockerPresenceResolver(null);
+    const dockerArgvBeforeHost = dockerArgvLines().length;
+    const prevDockerHost = process.env.DOCKER_HOST;
+    try {
+      process.env.DOCKER_HOST = 'unix:///nonexistent/env-mgmt.sock';
+      appendChildRule({
+        match: 'box dockerhost write probe',
+        behavior: 'call-tool',
+        tool: 'bash',
+        args: { command: 'echo hostshell' },
+      });
+      await manager.runWorkflow(boxParentId, {
+        name: 'dockerhost-unix',
+        nodes: [
+          {
+            id: 'du',
+            prompt: 'box dockerhost write probe',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+            cwd: nodeCwd,
+          },
+        ],
+      });
+      const dockerHostWriteRec = boxChildRecords().find((s) =>
+        String(s.file ?? '').includes(`${path.sep}work.du.`),
+      );
+      report(
+        'with DOCKER_HOST on a nonexistent unix socket a write child keeps the engine bash and carries no custom bash',
+        dockerHostWriteRec?.tools?.includes('bash') === true &&
+          JSON.stringify((dockerHostWriteRec?.customTools ?? []).map((t) => t.name)) === '[]',
+        JSON.stringify([
+          dockerHostWriteRec?.tools,
+          (dockerHostWriteRec?.customTools ?? []).map((t) => t.name),
+        ]),
+      );
+      report(
+        'the fake docker is never invoked for the DOCKER_HOST unix miss: no inspect, no exec, no argv growth',
+        dockerArgvLines().length === dockerArgvBeforeHost,
+        JSON.stringify(dockerArgvLines().slice(dockerArgvBeforeHost)),
+      );
+      process.env.DOCKER_HOST = 'tcp://127.0.0.1:1';
+      setDockerMode(null);
+      appendChildRule({
+        match: 'box reprobe write probe',
+        behavior: 'call-tool',
+        tool: 'bash',
+        args: { command: 'echo reprobe' },
+      });
+      await manager.runWorkflow(boxParentId, {
+        name: 'dockerhost-reprobe',
+        nodes: [
+          {
+            id: 'dr',
+            prompt: 'box reprobe write probe',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+            cwd: nodeCwd,
+          },
+        ],
+      });
+      const reprobeText = String(boxToolResult('dr.')?.content?.[0]?.text ?? '');
+      report(
+        "a DOCKER_HOST tcp backend re-probes on the next call in the same process and the write child's bash lands in the container again",
+        reprobeText.startsWith(`[sf-dev-env-a] ${nodeCwd}`) && reprobeText.includes('box-output'),
+        reprobeText.slice(0, 160),
+      );
+    } finally {
+      if (prevDockerHost === undefined) delete process.env.DOCKER_HOST;
+      else process.env.DOCKER_HOST = prevDockerHost;
+    }
     setDockerPresenceResolver(() => true);
     const wsRootMod = await import(pathToFileURL(path.join(NEST, 'workspace-root.mjs')).href);
     const { resolveContainerFor, buildContainerBashTool } = await import(
@@ -5490,6 +5563,66 @@ async function containerBashTests() {
       /Command aborted/.test(String(preAbortedError)) && argvAfter === argvBefore,
       JSON.stringify([String(preAbortedError), argvBefore, argvAfter]),
     );
+    const boundToolFor = (toolCwd) =>
+      buildContainerBashTool({
+        cwd: toolCwd,
+        resolveBinding: () => ({ env: 'env-p' }),
+      });
+    const envPDir = path.join(BOX_WS, '.branch', 'env-p');
+    const envPWorktree = path.join(envPDir, 'pi-agent-studio');
+    const envPTaskDir = path.join(envPDir, 'tasks', 't1');
+    fs.mkdirSync(envPWorktree, { recursive: true });
+    const boundPresentText = await boundToolFor(envPWorktree)
+      .execute('bound-present', { command: 'echo bound' }, undefined)
+      .then((r) => String(r?.content?.find((b) => b?.type === 'text')?.text ?? ''))
+      .catch((e) => `REJECTED: ${e.message}`);
+    report(
+      'a bound env with its primary worktree keeps the plain worktree marker',
+      boundPresentText.split('\n')[0] === `[sf-dev-env-p] ${envPWorktree}` &&
+        boundPresentText.includes('box-output'),
+      boundPresentText.slice(0, 160),
+    );
+    fs.rmSync(envPWorktree, { recursive: true, force: true });
+    const argvBeforeBound = dockerArgvLines().length;
+    const boundMissingError = await boundToolFor(path.join(TMP, 'elsewhere'))
+      .execute('bound-missing', { command: 'echo nope' }, undefined)
+      .then(() => 'resolved')
+      .catch((e) => e.message);
+    report(
+      'a bound env whose worktree vanished fails loud naming the env, the branch dir and the env.mjs add remedy when the cwd is outside the branch',
+      String(boundMissingError).includes("the bound env 'env-p'") &&
+        String(boundMissingError).includes(envPDir) &&
+        String(boundMissingError).includes('env.mjs add'),
+      String(boundMissingError).slice(0, 200),
+    );
+    report(
+      'the vanished-worktree refusal throws before any docker call',
+      dockerArgvLines().length === argvBeforeBound,
+      JSON.stringify(dockerArgvLines().slice(argvBeforeBound)),
+    );
+    fs.mkdirSync(envPTaskDir, { recursive: true });
+    const boundFallbackText = await boundToolFor(envPTaskDir)
+      .execute('bound-fallback', { command: 'echo fallback' }, undefined)
+      .then((r) => String(r?.content?.find((b) => b?.type === 'text')?.text ?? ''))
+      .catch((e) => `REJECTED: ${e.message}`);
+    report(
+      'a bound env whose worktree vanished proceeds at the caller cwd inside the branch with the note in the marker',
+      boundFallbackText.startsWith(
+        `[sf-dev-env-p] ${envPTaskDir} (no primary worktree for env-p — the caller's cwd)`,
+      ) && boundFallbackText.includes('box-output'),
+      boundFallbackText.slice(0, 200),
+    );
+    report(
+      'the fallback exec ran in the container at the caller cwd',
+      dockerArgvLines().some(
+        (l) => l.includes(` -w ${envPTaskDir} `) && l.includes('sf-dev-env-p bash -lc echo fallback'),
+      ),
+      JSON.stringify(
+        dockerArgvLines()
+          .filter((l) => l.includes('sf-dev-env-p'))
+          .slice(-3),
+      ),
+    );
     const freshHost = stub.createBashTool(BOX_WS, {
       operations: { exec: async () => ({ exitCode: 0 }) },
     });
@@ -5508,19 +5641,25 @@ async function containerBashTests() {
 }
 
 (async () => {
-  console.log('check:subagents');
-  const { setDockerPresenceResolver } = await import(
-    pathToFileURL(path.join(NEST, 'container-bash.mjs')).href
-  );
-  setDockerPresenceResolver(() => true);
-  await engineTests();
-  await compatTests();
-  await managerTests();
-  await containerBashTests();
-  await cliGcTests();
-  await httpTests();
+  try {
+    console.log('check:subagents');
+    const { setDockerPresenceResolver } = await import(
+      pathToFileURL(path.join(NEST, 'container-bash.mjs')).href
+    );
+    setDockerPresenceResolver(() => true);
+    await engineTests();
+    await compatTests();
+    await managerTests();
+    await containerBashTests();
+    await cliGcTests();
+    await httpTests();
+  } catch (err) {
+    failed = true;
+    console.error(err);
+  }
   if (failed) console.log('check:subagents FAILED');
   else if (skipped > 0) console.log(`check:subagents OK (${skipped} skipped)`);
   else console.log('check:subagents OK');
+  fs.rmSync(TMP, { recursive: true, force: true });
   process.exit(failed ? 1 : 0);
 })();

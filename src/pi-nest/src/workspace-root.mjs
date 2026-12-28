@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { discoverRepositories } from './repositories.mjs';
 
 const NEST_SRC = path.dirname(fileURLToPath(import.meta.url));
 const PRODUCT_ROOT = path.resolve(NEST_SRC, '..', '..');
@@ -44,4 +45,14 @@ export function noWorkspaceError() {
 
 export function containerOf(name) {
   return `sf-dev-${name}`;
+}
+
+export function primaryWorktreeFor(env) {
+  const root = workspaceRoot();
+  if (!root) return null;
+  const branchDir = path.join(root, '.branch', env);
+  const discovered = discoverRepositories(root);
+  const present = discovered.filter((name) => existsSync(path.join(branchDir, name)));
+  if (present.includes('pi-agent-studio')) return path.join(branchDir, 'pi-agent-studio');
+  return present.length > 0 ? path.join(branchDir, present[0]) : null;
 }

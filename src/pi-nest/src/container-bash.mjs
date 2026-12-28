@@ -1,9 +1,10 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { sdk } from './sdk-bridge.mjs';
-import { envsRoot } from './workspace-root.mjs';
+import { containerOf, envsRoot, primaryWorktreeFor } from './workspace-root.mjs';
 
 export const DEFAULT_BASH_TIMEOUT_SEC = 600;
 const MAX_TIMEOUT_SEC = Math.floor(2_147_483_647 / 1000);
@@ -38,6 +39,29 @@ const REMOTE_KILL_SCRIPT = [
   '  kill "-$sig" -- "-$g" 2>/dev/null || true',
   'done',
 ].join('\n');
+
+const DOCKER_SOCKET_PATH = '/var/run/docker.sock';
+let dockerPresenceCache;
+let dockerPresenceResolver = null;
+
+function probeDockerPresence() {
+  try {
+    if (spawnSync('which', ['docker'], { stdio: 'ignore' }).status !== 0) return false;
+  } catch {
+    return false;
+  }
+  return existsSync(DOCKER_SOCKET_PATH);
+}
+
+export function setDockerPresenceResolver(fn) {
+  dockerPresenceResolver = typeof fn === 'function' ? fn : null;
+}
+
+export function backendHasDocker() {
+  if (dockerPresenceResolver) return dockerPresenceResolver() === true;
+  if (dockerPresenceCache === undefined) dockerPresenceCache = probeDockerPresence();
+  return dockerPresenceCache;
+}
 
 export function resolveContainerFor(cwd) {
   if (!cwd) return null;
@@ -254,12 +278,32 @@ async function runExec({ built, container, execId, timeoutSec, signal, killSigna
   });
 }
 
-export function buildContainerBashTool({ cwd, container = null } = {}) {
+export function buildContainerBashTool({
+  cwd,
+  container = null,
+  workdir = null,
+  resolveBinding = null,
+} = {}) {
   const staticContainer = typeof container === 'string' && container ? container : null;
+  const staticWorkdir = typeof workdir === 'string' && workdir ? workdir : null;
+  const resolveTargetFor = (callCwd) => {
+    const binding = resolveBinding?.() ?? null;
+    const boundEnv = binding && typeof binding.env === 'string' && binding.env ? binding.env : null;
+    if (boundEnv) {
+      return {
+        container: containerOf(boundEnv),
+        workdir: primaryWorktreeFor(boundEnv) ?? path.resolve(callCwd),
+      };
+    }
+    return {
+      container: staticContainer ?? resolveContainerFor(callCwd),
+      workdir: path.resolve(staticWorkdir ?? callCwd),
+    };
+  };
   const operations = {
     async exec(command, execCwd, { onData, signal, timeout }) {
       const timeoutSec = validateTimeout(timeout);
-      const target = staticContainer ?? resolveContainerFor(execCwd);
+      const { container: target, workdir: runDir } = resolveTargetFor(execCwd);
       if (!target) {
         throw new Error(
           `bash: cannot resolve a dev box from '${execCwd}' — the rule is a session cwd under ${
@@ -296,7 +340,7 @@ export function buildContainerBashTool({ cwd, container = null } = {}) {
           );
         }
         const execId = randomUUID();
-        const built = buildContainerExecCommand({ cwd: execCwd, container: target, command, execId });
+        const built = buildContainerExecCommand({ cwd: runDir, container: target, command, execId });
         return await runExec({
           built,
           container: target,
@@ -315,15 +359,16 @@ export function buildContainerBashTool({ cwd, container = null } = {}) {
   const tool = sdk.createBashTool(cwd, { operations });
   const inner = tool.execute;
   tool.execute = async (callId, params, signal, onUpdate, ctx) => {
-    const name = staticContainer ?? resolveContainerFor(ctx?.cwd || cwd);
+    const { container: target, workdir: runDir } = resolveTargetFor(ctx?.cwd || cwd);
+    const marker = target ? `[${target}] ${runDir}` : null;
     try {
       const result = await inner.call(tool, callId, params, signal, onUpdate, ctx);
-      if (!name) return result;
+      if (!marker) return result;
       const code = result?.structuredContent?.exit_code;
       const content = Array.isArray(result?.content)
         ? result.content.map((block, i) => {
             if (block?.type !== 'text') return block;
-            let text = `[${name}]\n${block.text ?? ''}`;
+            let text = `${marker}\n${block.text ?? ''}`;
             if (result?.isError === true && Number.isInteger(code) && i === result.content.length - 1) {
               text += `\nexit ${code}`;
             }
@@ -332,8 +377,8 @@ export function buildContainerBashTool({ cwd, container = null } = {}) {
         : result?.content;
       return { ...result, content };
     } catch (e) {
-      if (!name) throw e;
-      throw new Error(`[${name}]\n${String(e?.message ?? e)}`);
+      if (!marker) throw e;
+      throw new Error(`${marker}\n${String(e?.message ?? e)}`);
     }
   };
   if (tool.parameters?.properties?.timeout) {

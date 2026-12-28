@@ -5060,6 +5060,9 @@ async function containerBashTests() {
   console.log('container bash (fake docker on PATH)');
   const { createSubagentManager } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
   const { setEnvWorkspaceRoot } = await import(pathToFileURL(path.join(NEST, 'workspace-root.mjs')).href);
+  const { setDockerPresenceResolver } = await import(
+    pathToFileURL(path.join(NEST, 'container-bash.mjs')).href
+  );
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
   const prevPath = process.env.PATH;
   const BIN_DIR = path.join(TMP, 'box-bins');
@@ -5199,6 +5202,7 @@ async function containerBashTests() {
     report(
       "a write child's bash lands in the container: the result names sf-dev-env-a and docker exec carried the command",
       String(bashResult?.content?.[0]?.text ?? '').startsWith('[sf-dev-env-a]') &&
+        String(bashResult?.content?.[0]?.text ?? '').split('\n')[0] === `[sf-dev-env-a] ${nodeCwd}` &&
         String(bashResult?.content?.[0]?.text ?? '').includes('box-output') &&
         Boolean(boxArgv) &&
         boxArgv.includes(` -w ${nodeCwd} `),
@@ -5393,6 +5397,61 @@ async function containerBashTests() {
         /\nexit 1$/.test(failText),
       failText.slice(0, 200),
     );
+    setDockerPresenceResolver(() => false);
+    const dockerArgvBeforeNoDocker = dockerArgvLines().length;
+    appendChildRule({
+      match: 'box nodocker write probe',
+      behavior: 'call-tool',
+      tool: 'bash',
+      args: { command: 'echo hostshell' },
+    });
+    await manager.runWorkflow(boxParentId, {
+      name: 'nodocker-write',
+      nodes: [
+        {
+          id: 'nw',
+          prompt: 'box nodocker write probe',
+          model: 'stub/stub-pro',
+          thinking: 'off',
+          mode: 'write',
+          cwd: nodeCwd,
+        },
+      ],
+    });
+    appendChildRule({
+      match: 'box nodocker read probe',
+      behavior: 'call-tool',
+      tool: 'bash',
+      args: { command: 'echo hostshell' },
+    });
+    await manager.runWorkflow(boxParentId, {
+      name: 'nodocker-read',
+      nodes: [{ id: 'nr', prompt: 'box nodocker read probe', model: 'stub/stub-pro', thinking: 'off' }],
+    });
+    const noDockerWriteRec = boxChildRecords().find((s) =>
+      String(s.file ?? '').includes(`${path.sep}work.nw.`),
+    );
+    const noDockerReadRec = boxChildRecords().find((s) =>
+      String(s.file ?? '').includes(`${path.sep}work.nr.`),
+    );
+    report(
+      'with docker absent on the backend a write child keeps the engine bash and carries no custom bash',
+      noDockerWriteRec?.tools?.includes('bash') === true &&
+        JSON.stringify((noDockerWriteRec?.customTools ?? []).map((t) => t.name)) === '[]',
+      JSON.stringify([noDockerWriteRec?.tools, (noDockerWriteRec?.customTools ?? []).map((t) => t.name)]),
+    );
+    report(
+      'with docker absent on the backend a read child keeps the engine bash and carries no custom bash',
+      noDockerReadRec?.tools?.includes('bash') === true &&
+        JSON.stringify((noDockerReadRec?.customTools ?? []).map((t) => t.name)) === '[]',
+      JSON.stringify([noDockerReadRec?.tools, (noDockerReadRec?.customTools ?? []).map((t) => t.name)]),
+    );
+    report(
+      'the fake docker was never invoked while the backend lacks docker',
+      dockerArgvLines().length === dockerArgvBeforeNoDocker,
+      JSON.stringify(dockerArgvLines().slice(dockerArgvBeforeNoDocker)),
+    );
+    setDockerPresenceResolver(() => true);
     const wsRootMod = await import(pathToFileURL(path.join(NEST, 'workspace-root.mjs')).href);
     const { resolveContainerFor, buildContainerBashTool } = await import(
       pathToFileURL(path.join(NEST, 'container-bash.mjs')).href
@@ -5441,6 +5500,7 @@ async function containerBashTests() {
       freshHost.parameters.properties.timeout.description,
     );
   } finally {
+    setDockerPresenceResolver(null);
     setDockerMode(null);
     process.env.PATH = prevPath;
     fs.rmSync(boxDir, { recursive: true, force: true });
@@ -5449,6 +5509,10 @@ async function containerBashTests() {
 
 (async () => {
   console.log('check:subagents');
+  const { setDockerPresenceResolver } = await import(
+    pathToFileURL(path.join(NEST, 'container-bash.mjs')).href
+  );
+  setDockerPresenceResolver(() => true);
   await engineTests();
   await compatTests();
   await managerTests();

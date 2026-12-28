@@ -68,7 +68,7 @@ export const SUBAGENT_CONTRACT_WRITE = [
   'Work only inside your current directory.',
   'The read tool caps each result (2000 lines / 50KB) - when the result footer shows "lines X-Y of Z" with Z > Y you have only part of the file: continue with offset until complete, or scope your report to what you read.',
   'grep resolves glob against the session root, never against path - put the directory in path and keep only filename patterns in glob (e.g. "*.cjs"); zero matches with a directory-prefixed glob means this trap: retry with the directory moved into path.',
-  'Never git commit, git push, or create branches or worktrees - the main agent (or a companion holding workflow) owns version control and merges.',
+  'Never git commit, git push, or create branches or worktrees - the main agent (or a companion holding workflow) owns version control and merges; the one exception is a node whose prompt names it the integrator of a fan-out, which commits the task branches the prompt names, merges them into the dev branch and touches nothing else.',
   'Run the checks relevant to your change before finishing.',
   'Before finishing, clean up after yourself: delete the temp files and scratch directories you created and stop any processes you started (kill by PID, never by pattern). Report anything you could not clean in your final summary.',
   'Your final message is the only thing your caller receives - end with a structured summary:',
@@ -1363,13 +1363,17 @@ export function createSubagentManager({
             );
           }
         }
-        const cachedSession = companionSessions.get(compFile);
-        const sessionCwd = !existed
-          ? (bindingWorktree ?? cwd)
-          : (cachedSession?.sm?.getCwd?.() ?? headerCwdOf(compFile) ?? bindingWorktree ?? cwd);
         const mode = recorded?.mode === 'read' || recorded?.mode === 'write' ? recorded.mode : entry.mode;
         const granted = Array.isArray(recorded?.tools) ? recorded.tools : entry.tools;
         const mainBound = binding === 'main';
+        const cachedSession = companionSessions.get(compFile);
+        const prevBinding = companionBindings.get(compFile) ?? null;
+        const crossedBinding =
+          Boolean(cachedSession) && prevBinding !== null && (prevBinding === 'main') !== mainBound;
+        const sessionCwd =
+          !existed || crossedBinding
+            ? (bindingWorktree ?? cachedSession?.sm?.getCwd?.() ?? headerCwdOf(compFile) ?? cwd)
+            : (cachedSession?.sm?.getCwd?.() ?? headerCwdOf(compFile) ?? bindingWorktree ?? cwd);
         const builtinTools =
           mode === 'write'
             ? [...COMPANION_BUILTIN_TOOLS, 'edit', 'write', 'bash']
@@ -1467,9 +1471,6 @@ export function createSubagentManager({
           let session = null;
           let sm = null;
           const cached = companionSessions.get(compFile);
-          const prevBinding = companionBindings.get(compFile) ?? null;
-          const crossedBinding =
-            Boolean(cached) && prevBinding !== null && (prevBinding === 'main') !== mainBound;
           if (crossedBinding) {
             companionSessions.delete(compFile);
             try {

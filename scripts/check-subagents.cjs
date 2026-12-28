@@ -12,7 +12,13 @@ const { transcriptFacts } = require('./lib/transcript-facts.cjs');
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const STUB_SDK = path.join(PRODUCT_ROOT, 'scripts', 'lib', 'stub-sdk');
 const NEST = path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src');
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'subagents-'));
+const TMP_ROOTS = [];
+const tmpRoot = (prefix) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  TMP_ROOTS.push(root);
+  return root;
+};
+const TMP = tmpRoot('subagents-');
 const SESSIONS_ROOT = path.join(TMP, 'sessions');
 const STUB_STATE_DIR = path.join(TMP, 'stub-state');
 const DB_PATH = path.join(TMP, 'studio.db');
@@ -5657,9 +5663,22 @@ async function containerBashTests() {
     failed = true;
     console.error(err);
   }
+  let teardownError = null;
+  for (const root of TMP_ROOTS) {
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+    } catch (err) {
+      teardownError = err;
+    }
+  }
+  const leftovers = TMP_ROOTS.filter((root) => fs.existsSync(root));
+  report(
+    'the suite leaves no fixture directory behind under the OS temp dir',
+    teardownError === null && leftovers.length === 0,
+    JSON.stringify({ roots: TMP_ROOTS, leftovers, error: teardownError?.message ?? null }),
+  );
   if (failed) console.log('check:subagents FAILED');
   else if (skipped > 0) console.log(`check:subagents OK (${skipped} skipped)`);
   else console.log('check:subagents OK');
-  fs.rmSync(TMP, { recursive: true, force: true });
   process.exit(failed ? 1 : 0);
 })();

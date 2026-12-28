@@ -30,11 +30,11 @@ Skip the interview. Create the environment through `development-pipeline`'s `env
 
 ### Merge and teardown (owner-ordered only)
 
-Only on the owner's explicit merge order: copy the staged hooks into the workspace's `hooks/` first, then merge `dev` into `main` with `--no-ff` in every repository the branch touches, on the host - the workspace's `pre-merge-commit` hook runs biome and the docs guards on each merge commit; on a refusal, `git merge --abort`, ask the coordinator (its binding still stands) to fix on `dev`, then retry. After a clean merge: restart the affected services, remove the environment with `development-pipeline`'s `env.mjs rm <name>` (the name from the exit report), and close the records per the code base's convention.
+Only on the owner's explicit merge order: when the branch stages a `hooks/` file, run `development-pipeline`'s `env.mjs apply <name>` from your host bash first - it copies the root files staged at their mirror path (they have no repository) to the live root in one run, and the hook must be there to run; then merge `dev` into `main` with `--no-ff` in every repository the branch touches, on the host - the workspace's `pre-merge-commit` hook runs biome and the docs guards on each merge commit; on a refusal, `git merge --abort`, ask the coordinator (its binding still stands) to fix on `dev`, then retry. After a clean merge: `apply` if it has not run yet, restart the affected services, remove the environment with `development-pipeline`'s `env.mjs rm <name>` (the name from the exit report; the branch directory goes with it, ledger and plan included), and close the records per the code base's convention.
 
 ### Resuming in-flight work
 
-When a coordinator runs out of context or stops mid-loop, read the record's discussion and `ledger.md` in the dev worktree (then `plan.md` for a PDCA loop) and the current branch state, and hand the work to a fresh coordinator naming the existing branch: it reads the ledger first and continues from its `Next` line. Never create the environment again for a loop in flight.
+When a coordinator runs out of context or stops mid-loop, read the record's discussion and `ledger.md` in `.branch/<branch>/.branch-state/` (then `plan.md` beside it for a PDCA loop) and the current branch state, and hand the work to a fresh coordinator naming the existing branch: it reads the ledger first and continues from its `Next` line. Never create the environment again for a loop in flight.
 
 ### How to communicate
 

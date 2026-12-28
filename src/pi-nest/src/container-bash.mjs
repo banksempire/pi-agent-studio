@@ -44,13 +44,21 @@ const DOCKER_SOCKET_PATH = '/var/run/docker.sock';
 let dockerPresenceCache;
 let dockerPresenceResolver = null;
 
+function dockerHostSocketPath() {
+  const host = process.env.DOCKER_HOST;
+  if (!host) return DOCKER_SOCKET_PATH;
+  const unix = /^unix:\/\/(.+)$/.exec(host);
+  return unix ? unix[1] : null;
+}
+
 function probeDockerPresence() {
   try {
     if (spawnSync('which', ['docker'], { stdio: 'ignore' }).status !== 0) return false;
   } catch {
     return false;
   }
-  return existsSync(DOCKER_SOCKET_PATH);
+  const socket = dockerHostSocketPath();
+  return socket === null || existsSync(socket);
 }
 
 export function setDockerPresenceResolver(fn) {
@@ -59,7 +67,8 @@ export function setDockerPresenceResolver(fn) {
 
 export function backendHasDocker() {
   if (dockerPresenceResolver) return dockerPresenceResolver() === true;
-  if (dockerPresenceCache === undefined) dockerPresenceCache = probeDockerPresence();
+  if (dockerPresenceCache === true) return true;
+  dockerPresenceCache = probeDockerPresence();
   return dockerPresenceCache;
 }
 
@@ -290,10 +299,21 @@ export function buildContainerBashTool({
     const binding = resolveBinding?.() ?? null;
     const boundEnv = binding && typeof binding.env === 'string' && binding.env ? binding.env : null;
     if (boundEnv) {
-      return {
-        container: containerOf(boundEnv),
-        workdir: primaryWorktreeFor(boundEnv) ?? path.resolve(callCwd),
-      };
+      const primary = primaryWorktreeFor(boundEnv);
+      if (primary) return { container: containerOf(boundEnv), workdir: primary };
+      const root = envsRoot();
+      const branchDir = root ? path.join(root, boundEnv) : null;
+      const rel = branchDir ? path.relative(branchDir, path.resolve(callCwd)) : '..';
+      if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
+        return {
+          container: containerOf(boundEnv),
+          workdir: path.resolve(callCwd),
+          note: `no primary worktree for ${boundEnv} — the caller's cwd`,
+        };
+      }
+      throw new Error(
+        `bash: the bound env '${boundEnv}' has no worktree under ${root ?? '<workspace>/.branch'}/${boundEnv} — recreate it through development-pipeline's env.mjs add first, or ask the agent that spawned you to`,
+      );
     }
     return {
       container: staticContainer ?? resolveContainerFor(callCwd),
@@ -359,20 +379,15 @@ export function buildContainerBashTool({
   const tool = sdk.createBashTool(cwd, { operations });
   const inner = tool.execute;
   tool.execute = async (callId, params, signal, onUpdate, ctx) => {
-    const { container: target, workdir: runDir } = resolveTargetFor(ctx?.cwd || cwd);
-    const marker = target ? `[${target}] ${runDir}` : null;
+    const { container: target, workdir: runDir, note } = resolveTargetFor(ctx?.cwd || cwd);
+    const marker = target ? `[${target}] ${runDir}${note ? ` (${note})` : ''}` : null;
     try {
       const result = await inner.call(tool, callId, params, signal, onUpdate, ctx);
       if (!marker) return result;
-      const code = result?.structuredContent?.exit_code;
       const content = Array.isArray(result?.content)
-        ? result.content.map((block, i) => {
+        ? result.content.map((block) => {
             if (block?.type !== 'text') return block;
-            let text = `${marker}\n${block.text ?? ''}`;
-            if (result?.isError === true && Number.isInteger(code) && i === result.content.length - 1) {
-              text += `\nexit ${code}`;
-            }
-            return { ...block, text };
+            return { ...block, text: `${marker}\n${block.text ?? ''}` };
           })
         : result?.content;
       return { ...result, content };

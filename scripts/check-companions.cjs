@@ -158,6 +158,10 @@ async function main() {
 
   const { createSubagentManager, CHILD_TOOLS, CHILD_TOOLS_WRITE, REPAIR_PROMPT, mainAgentToolNames } =
     await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
+  const { setDockerPresenceResolver } = await import(
+    pathToFileURL(path.join(NEST, 'container-bash.mjs')).href
+  );
+  setDockerPresenceResolver(() => true);
   const { AgentRegistry } = await import(pathToFileURL(path.join(NEST, 'registry.mjs')).href);
   const { RequestPool } = await import(pathToFileURL(path.join(NEST, 'request-pool.mjs')).href);
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
@@ -1426,13 +1430,141 @@ async function main() {
       !(writerRecs[0].customTools ?? []).some((t) => t.name === 'bash'),
     JSON.stringify([writerRecs[0]?.tools, (writerRecs[0]?.customTools ?? []).map((t) => t.name)]),
   );
-  const diffEnvErr = await errorOf(
-    askTool.execute('env3', { companion: 'envcompanion', message: 'switch?', env: 'y' }),
+  console.log('re-binding a companion to a new env on a later ask');
+  const re = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const latestRoleEntry = (file) => {
+    const entries = fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter((e) => e?.type === 'custom' && e?.customType === 'companion-role');
+    return entries.at(-1) ?? null;
+  };
+  const lastToolText = (file, toolName) => {
+    const msgs = fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter((e) => e?.message?.role === 'toolResult' && e?.message?.toolName === toolName);
+    return String(msgs.at(-1)?.message?.content?.[0]?.text ?? '');
+  };
+  fs.mkdirSync(path.join(TMP, '.branch', 'y', 'pi-agent-studio'), { recursive: true });
+  const yWorktree = path.join(TMP, '.branch', 'y', 'pi-agent-studio');
+  fs.rmSync(DOCKER_ARGV_LOG, { force: true });
+  appendChildRule({
+    match: 'REBIND-BASH',
+    behavior: 'call-tool',
+    tool: 'bash',
+    args: { command: 'echo rebind' },
+  });
+  const rebindReply = await askTool.execute('env3', {
+    companion: 'envcompanion',
+    message: 'REBIND-BASH please',
+    env: 'y',
+  });
+  const rebindArgv = dockerArgvLines().find((l) =>
+    new RegExp(
+      `^exec -e PI_SANDBOX_EXEC_ID=[0-9a-f-]{36} -w ${re(yWorktree)} sf-dev-y bash -lc echo rebind$`,
+    ).test(l),
   );
   report(
-    'a later ask passing a different env fails like a later role',
-    diffEnvErr === 'ask failed for envcompanion: companion exists; env is only for the first ask',
-    diffEnvErr ?? 'no throw',
+    'a later ask passing a new running env re-binds: the latest record carries the new env and the bash lands in the new box at its primary worktree',
+    textOf(rebindReply).startsWith('stub sub-agent result:') &&
+      latestRoleEntry(envFile)?.data?.env === 'y' &&
+      Boolean(rebindArgv) &&
+      lastToolText(envFile, 'bash').split('\n')[0] === `[sf-dev-y] ${yWorktree}` &&
+      envRecs().length === 1,
+    JSON.stringify([
+      textOf(rebindReply).slice(0, 40),
+      latestRoleEntry(envFile)?.data ?? null,
+      rebindArgv ?? null,
+      lastToolText(envFile, 'bash').split('\n')[0],
+      envRecs().length,
+    ]),
+  );
+  const rebindShow = textOf(await askTool.execute('env3d', { command: 'show', companion: 'envcompanion' }));
+  report(
+    'ask show after a re-bind renders the new env',
+    rebindShow.split('\n').includes(`env: y (${containerOf('y')})`),
+    rebindShow.split('\n').find((l) => l.startsWith('env:')) ?? 'missing',
+  );
+  appendChildRule({
+    match: 'REBIND-INHERIT',
+    behavior: 'call-tool',
+    tool: 'workflow',
+    args: {
+      spec: {
+        name: 'rebind-inherit',
+        nodes: [
+          {
+            id: 'b',
+            prompt: 'REBOUND-BASH please',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+          },
+        ],
+      },
+    },
+    reply: 'rebound',
+  });
+  appendChildRule({
+    match: 'REBOUND-BASH',
+    behavior: 'call-tool',
+    tool: 'bash',
+    args: { command: 'echo rebound' },
+  });
+  const rebindInheritReply = await askTool.execute('env3e', {
+    companion: 'envcompanion',
+    message: 'REBIND-INHERIT please',
+  });
+  const rebindInheritArgv = dockerArgvLines().find((l) =>
+    new RegExp(
+      `^exec -e PI_SANDBOX_EXEC_ID=[0-9a-f-]{36} -w ${re(yWorktree)} sf-dev-y bash -lc echo rebound$`,
+    ).test(l),
+  );
+  report(
+    "the re-bound companion's workflow children follow the new binding: a child without a cwd runs in sf-dev-y at y's primary worktree",
+    textOf(rebindInheritReply) === 'rebound' && Boolean(rebindInheritArgv),
+    JSON.stringify([textOf(rebindInheritReply).slice(0, 40), rebindInheritArgv ?? null]),
+  );
+  setDockerState('exited');
+  const rebindDeadErr = await errorOf(
+    askTool.execute('env3b', { companion: 'envcompanion', message: 'dead?', env: 'deady' }),
+  );
+  report(
+    're-binding to a dead env fails loud and leaves the latest record unchanged',
+    rebindDeadErr ===
+      "ask failed for envcompanion: env 'deady' has no running container sf-dev-deady (exited) — create it through the env-management skill first" &&
+      latestRoleEntry(envFile)?.data?.env === 'y',
+    JSON.stringify([rebindDeadErr ?? 'no throw', latestRoleEntry(envFile)?.data ?? null]),
+  );
+  setDockerState('running');
+  const rebindBackReply = await askTool.execute('env3c', {
+    companion: 'envcompanion',
+    message: 'back to x please',
+    env: 'x',
+  });
+  report(
+    're-binding back to the earlier env re-records it and keeps a single session object',
+    textOf(rebindBackReply).startsWith('stub sub-agent result:') &&
+      latestRoleEntry(envFile)?.data?.env === 'x' &&
+      envRecs().length === 1,
+    JSON.stringify([textOf(rebindBackReply).slice(0, 40), latestRoleEntry(envFile)?.data ?? null]),
   );
   const laterReply = await askTool.execute('env4', { companion: 'envcompanion', message: 'still there?' });
   report(
@@ -1477,6 +1609,49 @@ async function main() {
     envShow.split('\n').includes(`env: x (${containerOf('x')})`),
     envShow.split('\n').find((l) => l.startsWith('env:')) ?? 'missing',
   );
+  const oldCoordFile = compFileFor('oldcoord');
+  fs.writeFileSync(
+    oldCoordFile,
+    [
+      JSON.stringify({
+        type: 'session',
+        id: 'stub-oldcoord',
+        timestamp: new Date().toISOString(),
+        cwd: TMP,
+      }),
+      JSON.stringify({
+        type: 'custom',
+        id: 'stub-oldcoord-role',
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        customType: 'companion-role',
+        data: {
+          role: 'writer',
+          mode: 'write',
+          tools: ['sandbox', 'env'],
+          tier: 'high',
+          model: 'stub/stub-pro',
+          thinking: 'high',
+        },
+      }),
+      '',
+    ].join('\n'),
+  );
+  const oldCoordShow = textOf(await askTool.execute('env8', { command: 'show', companion: 'oldcoord' }));
+  const oldCoordErr = await errorOf(
+    askTool.execute('env9', { companion: 'oldcoord', message: 'pre-change probe' }),
+  );
+  report(
+    'a pre-change coordinator record whose grants are gone cannot be resumed: the ask fails naming the remedy, and show says so',
+    oldCoordShow
+      .split('\n')
+      .includes('env: - (recorded before env bindings existed; ask a new name with env)') &&
+      /recorded before env bindings existed — ask a new name with env/.test(oldCoordErr ?? ''),
+    JSON.stringify([
+      oldCoordShow.split('\n').find((l) => l.startsWith('env:')) ?? 'missing',
+      oldCoordErr ?? 'no throw',
+    ]),
+  );
   const preChangeFile = compFileFor('cached');
   fs.writeFileSync(
     preChangeFile,
@@ -1491,19 +1666,136 @@ async function main() {
       })
       .join('\n')}\n`,
   );
-  const preChangeShow = textOf(await askTool.execute('env8', { command: 'show', companion: 'cached' }));
-  const preChangeErr = await errorOf(
-    askTool.execute('env9', { companion: 'cached', message: 'pre-change probe' }),
+  const preChangeReply = await askTool.execute('env9b', {
+    companion: 'cached',
+    message: 'pre-change probe',
+  });
+  const preChangeShow = textOf(await askTool.execute('env9c', { command: 'show', companion: 'cached' }));
+  const preChangeRec = childSessions()
+    .filter((s) => s.file === preChangeFile)
+    .at(-1);
+  report(
+    'a pre-change record whose grants all still exist resumes main-bound: the ask re-records env main, show renders it, and the shape is the main one',
+    textOf(preChangeReply).startsWith('stub sub-agent result: pre-change probe') &&
+      latestRoleEntry(preChangeFile)?.data?.env === 'main' &&
+      customEntry(preChangeFile)?.data?.env === undefined &&
+      preChangeShow.split('\n').includes('env: main (host bash)') &&
+      JSON.stringify(preChangeRec?.tools) === '["read","grep","find","ls","url-read"]' &&
+      JSON.stringify((preChangeRec?.customTools ?? []).map((t) => t.name)) === '["url-read"]',
+    JSON.stringify([
+      textOf(preChangeReply).slice(0, 40),
+      latestRoleEntry(preChangeFile)?.data ?? null,
+      preChangeShow.split('\n').find((l) => l.startsWith('env:')) ?? 'missing',
+      preChangeRec?.tools ?? null,
+      (preChangeRec?.customTools ?? []).map((t) => t.name),
+    ]),
+  );
+
+  console.log('re-creating a write companion across main and env bindings');
+  writeFixtureRole({
+    name: 'envwriter',
+    description: 'test env writer',
+    prompt: 'ENVWRITER-CONTRACT-TEXT',
+    tier: 'high',
+    mode: 'write',
+    tools: ['workflow'],
+  });
+  appendChildRule({ match: 'ENVWRITER one', behavior: 'reply', reply: 'envwriter one done' });
+  await askTool.execute('ew1', {
+    companion: 'envwriter',
+    message: 'ENVWRITER one',
+    role: 'envwriter',
+    env: 'x',
+  });
+  const ewFile = compFileFor('envwriter');
+  const ewRecs = () => childSessions().filter((s) => s.file === ewFile);
+  const ewHeaderCwd = JSON.parse(fs.readFileSync(ewFile, 'utf8').split('\n', 1)[0])?.cwd;
+  report(
+    'the env-bound write companion carries the plug beside the workflow tool in the env worktree',
+    ewRecs().length === 1 &&
+      ewHeaderCwd === envWorktree &&
+      JSON.stringify(ewRecs()[0].tools) === '["read","grep","find","ls","edit","write","bash","workflow"]' &&
+      JSON.stringify(ewRecs()[0].customTools.map((t) => t.name)) === '["workflow","bash"]',
+    JSON.stringify([
+      ewRecs().length,
+      ewHeaderCwd,
+      ewRecs()[0]?.tools,
+      ewRecs()[0]?.customTools?.map((t) => t.name),
+    ]),
+  );
+  appendChildRule({
+    match: 'ENVWRITER two',
+    behavior: 'call-tool',
+    tool: 'workflow',
+    args: {
+      spec: {
+        name: 'ew-cwd',
+        nodes: [{ id: 'c', prompt: 'ENVWRITER two child', model: 'stub/stub-pro', thinking: 'off' }],
+      },
+    },
+    reply: 'envwriter two done',
+  });
+  const ewMainReply = await askTool.execute('ew2', {
+    companion: 'envwriter',
+    message: 'ENVWRITER two',
+    env: 'main',
+  });
+  const ewChildDir = path.join(SESSIONS_ROOT, '_subagents', 'parent-1');
+  const ewChildFile = fs
+    .readdirSync(ewChildDir)
+    .filter((f) => f.startsWith('work.c.') && f.endsWith('.jsonl'))
+    .sort()
+    .at(-1);
+  const ewChildCwd = ewChildFile
+    ? JSON.parse(fs.readFileSync(path.join(ewChildDir, ewChildFile), 'utf8').split('\n', 1)[0])?.cwd
+    : null;
+  report(
+    're-binding a write companion x → main recreates the session with the built-in bash and no custom bash, its cwd unchanged',
+    textOf(ewMainReply) === 'envwriter two done' &&
+      ewRecs().length === 2 &&
+      JSON.stringify(ewRecs()[1].tools) === '["read","grep","find","ls","edit","write","bash","workflow"]' &&
+      JSON.stringify(ewRecs()[1].customTools.map((t) => t.name)) === '["workflow"]' &&
+      ewChildCwd === ewHeaderCwd &&
+      ewHeaderCwd === envWorktree,
+    JSON.stringify([
+      textOf(ewMainReply).slice(0, 40),
+      ewRecs().length,
+      ewRecs()[1]?.tools,
+      ewRecs()[1]?.customTools?.map((t) => t.name),
+      ewChildCwd,
+      ewHeaderCwd,
+    ]),
+  );
+  fs.rmSync(DOCKER_ARGV_LOG, { force: true });
+  appendChildRule({
+    match: 'ENVWRITER three',
+    behavior: 'call-tool',
+    tool: 'bash',
+    args: { command: 'echo rehomed' },
+  });
+  const ewEnvReply = await askTool.execute('ew3', {
+    companion: 'envwriter',
+    message: 'ENVWRITER three',
+    env: 'x',
+  });
+  const rehomedArgv = dockerArgvLines().find((l) =>
+    new RegExp(
+      `^exec -e PI_SANDBOX_EXEC_ID=[0-9a-f-]{36} -w ${re(envWorktree)} sf-dev-x bash -lc echo rehomed$`,
+    ).test(l),
   );
   report(
-    'a pre-change record without env cannot be resumed: the ask fails naming the remedy, and show says so',
-    preChangeShow
-      .split('\n')
-      .includes('env: - (recorded before env bindings existed; ask a new name with env)') &&
-      /recorded before env bindings existed — ask a new name with env/.test(preChangeErr ?? ''),
+    're-binding main → x recreates the session with the plug, whose call lands in sf-dev-x at the binding primary worktree',
+    textOf(ewEnvReply).startsWith('stub sub-agent result:') &&
+      ewRecs().length === 3 &&
+      JSON.stringify(ewRecs()[2].customTools.map((t) => t.name)) === '["workflow","bash"]' &&
+      Boolean(rehomedArgv) &&
+      lastToolText(ewFile, 'bash').split('\n')[0] === `[sf-dev-x] ${envWorktree}`,
     JSON.stringify([
-      preChangeShow.split('\n').find((l) => l.startsWith('env:')) ?? 'missing',
-      preChangeErr ?? 'no throw',
+      textOf(ewEnvReply).slice(0, 40),
+      ewRecs().length,
+      ewRecs()[2]?.customTools?.map((t) => t.name),
+      rehomedArgv ?? null,
+      lastToolText(ewFile, 'bash').split('\n')[0],
     ]),
   );
   process.env.PATH = prevPath;

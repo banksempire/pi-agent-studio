@@ -4,7 +4,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 const PRODUCT_ROOT = path.resolve(__dirname, '..');
-const SKILL = path.join(PRODUCT_ROOT, 'skills', 'env-management', 'env.mjs');
+const SKILL = path.join(PRODUCT_ROOT, 'skills', 'development-pipeline', 'env.mjs');
 const NEST = path.join(PRODUCT_ROOT, 'src', 'pi-nest', 'src');
 
 let pass = 0;
@@ -70,7 +70,7 @@ function liveFixtureRoot(ws) {
 }
 
 async function main() {
-  console.log('env-management skill: self-test (delegated)');
+  console.log('development-pipeline env.mjs: self-test (delegated)');
   const self = runSkill(['--self-test']);
   for (const line of self.out.split('\n')) {
     if (/^\s*(✓|✗)/.test(line)) console.log(`  ${line.trim()}`);

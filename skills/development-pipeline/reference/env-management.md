@@ -1,11 +1,6 @@
----
-name: env-management
-description: "Create, list and remove a dev environment — a git branch with worktrees under .branch/<name>/, its dev container and its review ports — from a host shell with one self-contained CLI. Use when an environment must be created before a loop's first ask, inspected, or torn down; the consultant runs it from its host bash, never inside a dev container."
----
-
 # Env management
 
-One CLI, next to this file: `node …/env.mjs <command>`. It needs the docker socket, so it runs
+One CLI, `skills/development-pipeline/env.mjs` beside the skill's `SKILL.md`: `node …/env.mjs <command>`. It needs the docker socket, so it runs
 from a host shell — the consultant's — never inside a dev container, which has no socket.
 
 **Workspace root.** Every command takes `[--workspace <root>]`; without it the root is found by

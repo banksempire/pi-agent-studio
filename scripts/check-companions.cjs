@@ -1262,7 +1262,7 @@ async function main() {
   report(
     'env with an absent container fails naming sf-dev-<env> and the skill',
     nopeErr ===
-      "ask failed for nope-c: env 'nope' has no running container sf-dev-nope (absent) — create it through the env-management skill first" &&
+      "ask failed for nope-c: env 'nope' has no running container sf-dev-nope (absent) — create it through development-pipeline's env.mjs add first" &&
       !fs.existsSync(compFileFor('nope-c')),
     nopeErr ?? 'no throw',
   );
@@ -1273,7 +1273,7 @@ async function main() {
   report(
     'env with a stopped container fails naming sf-dev-<env> and the state',
     deadErr ===
-      "ask failed for dead-c: env 'dead' has no running container sf-dev-dead (exited) — create it through the env-management skill first" &&
+      "ask failed for dead-c: env 'dead' has no running container sf-dev-dead (exited) — create it through development-pipeline's env.mjs add first" &&
       !fs.existsSync(compFileFor('dead-c')),
     deadErr ?? 'no throw',
   );
@@ -1549,7 +1549,7 @@ async function main() {
   report(
     're-binding to a dead env fails loud and leaves the latest record unchanged',
     rebindDeadErr ===
-      "ask failed for envcompanion: env 'deady' has no running container sf-dev-deady (exited) — create it through the env-management skill first" &&
+      "ask failed for envcompanion: env 'deady' has no running container sf-dev-deady (exited) — create it through development-pipeline's env.mjs add first" &&
       latestRoleEntry(envFile)?.data?.env === 'y',
     JSON.stringify([rebindDeadErr ?? 'no throw', latestRoleEntry(envFile)?.data ?? null]),
   );
@@ -1577,7 +1577,7 @@ async function main() {
   report(
     'a later ask fails loud when the recorded box is gone',
     boxGoneErr ===
-      "ask failed for envcompanion: env 'x' has no running container sf-dev-x (absent) — create it through the env-management skill first",
+      "ask failed for envcompanion: env 'x' has no running container sf-dev-x (absent) — create it through development-pipeline's env.mjs add first",
     boxGoneErr ?? 'no throw',
   );
   setDockerState('running');

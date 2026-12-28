@@ -308,7 +308,7 @@ export function buildContainerBashTool({
         throw new Error(
           `bash: cannot resolve a dev box from '${execCwd}' — the rule is a session cwd under ${
             envsRoot() ?? '<workspace>/.branch'
-          }/<branch>/… → sf-dev-<branch>; create a dev environment through the env-management skill first`,
+          }/<branch>/… → sf-dev-<branch>; create a dev environment through development-pipeline's env.mjs add first`,
         );
       }
       const killSwitch = new AbortController();
@@ -336,7 +336,7 @@ export function buildContainerBashTool({
         }
         if (state !== 'running') {
           throw new Error(
-            `bash ${target} is not running (${state ?? 'absent'}) — create a dev environment through the env-management skill first, or ask the agent that spawned you to`,
+            `bash ${target} is not running (${state ?? 'absent'}) — create a dev environment through development-pipeline's env.mjs add first, or ask the agent that spawned you to`,
           );
         }
         const execId = randomUUID();

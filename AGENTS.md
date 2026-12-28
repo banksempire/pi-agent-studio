@@ -11,7 +11,7 @@ Read on demand; a line's keywords name when.
 - [`references/agents/skills-and-roles.md`](references/agents/skills-and-roles.md) — adding a skill or role, role discovery and shadowing, the `consultant` session role, `check:skills`, `scripts/skill-leaks.json`
 - [`skills/instruction-writing/SKILL.md`](skills/instruction-writing/SKILL.md) — before adding or rewording a tool (its `description`, `promptSnippet`, `promptGuidelines`: `reference/tool-descriptions.md`); the craft of manuals, skills and roles
 - [`references/agents/sdk-contract.md`](references/agents/sdk-contract.md) — before an engine pin move; `createAgentSession`, `ModelRuntime`, `SessionManager`, `SettingsManager`, `DefaultResourceLoader`, `loadSkills`, `getAgentDir`
-- [`references/agents/env-tool.md`](references/agents/env-tool.md) — dev environments through the `env-management` skill, the narrowed mount, the container bash, `ask`'s env, `check:envtools`
+- [`references/agents/env-tool.md`](references/agents/env-tool.md) — dev environments through `development-pipeline's env-management procedure (`env.mjs`), the narrowed mount, the container bash, `ask`'s env, `check:envtools`
 - [`references/agents/product-behaviors.md`](references/agents/product-behaviors.md) — composer Send / Queue / Stop / Retry, the message queue, the default model, the request pool, sub-agents and companions, task worktrees, the forum app, `url-read`
 
 ## Checks

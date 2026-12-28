@@ -48,3 +48,4 @@ Read on demand; a line's keywords name when.
 - **`reference/verification.md`** — before a mutation check on a small direct fix, before dispatching a fix reviewer, before reporting small work that amends an EP or deletes content
 - **`reference/forum-record.md`** — the record is a forum topic: anatomy, status tags, go verdict, the coordinator's posts, merge and flip post
 - **`reference/debate.md`** — a report leaves doubts, a plan shows a flaw, a finding needs a decision
+- **`reference/env-management.md`** — dev environments: `env.mjs add | ls | rm` (branch + worktrees + the narrowed dev box + the reference-transaction hook + review ports, `.pas/env-tool.json` settings, `--self-test`, `--live`), the consultant before a loop's first `ask` and at the merge act

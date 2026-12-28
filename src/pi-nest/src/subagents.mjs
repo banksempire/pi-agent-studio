@@ -1226,7 +1226,7 @@ export function createSubagentManager({
         env: typebox.Type.Optional(
           typebox.Type.String({
             description:
-              "the environment the companion is bound to - 'main' for the main checkouts with the host bash, or the name of a running dev environment created through the env-management skill; required on the first ask; a new value on a later ask re-binds the companion",
+              "the environment the companion is bound to - 'main' for the main checkouts with the host bash, or the name of a running dev environment created through development-pipeline's `env.mjs add`; required on the first ask; a new value on a later ask re-binds the companion",
           }),
         ),
       }),
@@ -1350,7 +1350,7 @@ export function createSubagentManager({
           const state = await containerState(boundContainer);
           if (state !== 'running') {
             throw new Error(
-              `ask failed for ${name}: env '${binding}' has no running container ${boundContainer} (${state ?? 'absent'}) — create it through the env-management skill first`,
+              `ask failed for ${name}: env '${binding}' has no running container ${boundContainer} (${state ?? 'absent'}) — create it through development-pipeline's env.mjs add first`,
             );
           }
           bindingWorktree = primaryWorktreeFor(binding);

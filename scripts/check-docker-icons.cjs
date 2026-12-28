@@ -204,7 +204,7 @@ function waitHttp(url, label, tries = 40) {
     }
 
     const banner =
-      '[suite-stack] STUDIO_BOX=cockpit — suites belong in a dev box (the env-management skill creates one; sessions inside it run bash there)';
+      "[suite-stack] STUDIO_BOX=cockpit — suites belong in a dev box (development-pipeline's env.mjs creates one; sessions inside it run bash there)";
     const probe = async (box) => {
       const saved = process.env.STUDIO_BOX;
       if (box === undefined) delete process.env.STUDIO_BOX;

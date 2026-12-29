@@ -9,14 +9,14 @@ Read on demand; a line's keywords name when.
 - [`references/agents/cli.md`](references/agents/cli.md) — `up`/`down`/`restart`/`daemon`, `--allow-host`, serve modes, `settings.json` precedence, `tui`, `doctor`, `audit.log`, OOM snapshots, state homes, the code root, fixed ports
 - [`references/agents/suites-and-seams.md`](references/agents/suites-and-seams.md) — a new `check:*` suite, the stub stack (`suite-stack.cjs`), `STUB_*` / `PI_SDK_DIR` / `PI_REAL_SDK_DIR` seams, suite logs, the standalone suite list
 - [`references/agents/skills-and-roles.md`](references/agents/skills-and-roles.md) — adding a skill or role, role discovery and shadowing, the `consultant` session role, `check:skills`, `scripts/skill-leaks.json`
-- [`skills/instruction-writing/SKILL.md`](skills/instruction-writing/SKILL.md) — before adding or rewording a tool (its `description`, `promptSnippet`, `promptGuidelines`: `reference/tool-descriptions.md`); the craft of manuals, skills and roles
+- [`skills/instruction-writing/SKILL.md`](skills/instruction-writing/SKILL.md) — before adding or rewording a tool (`description`, `promptSnippet`, `promptGuidelines`); the craft of manuals, skills and roles
 - [`references/agents/sdk-contract.md`](references/agents/sdk-contract.md) — before an engine pin move; `createAgentSession`, `ModelRuntime`, `SessionManager`, `SettingsManager`, `DefaultResourceLoader`, `loadSkills`, `getAgentDir`
-- [`references/agents/env-tool.md`](references/agents/env-tool.md) — dev environments through `development-pipeline's env-management procedure (`env.mjs`), the narrowed mount, the container bash, `ask`'s env, `check:envtools`
+- [`references/agents/env-tool.md`](references/agents/env-tool.md) — dev environments through the `development-pipeline` env-management procedure (`env.mjs`), the narrowed mount, the container bash, `ask`'s env, `check:envtools`
 - [`references/agents/product-behaviors.md`](references/agents/product-behaviors.md) — composer Send / Queue / Stop / Retry, the message queue, the default model, the request pool, sub-agents and companions, task worktrees, the forum app, `url-read`
 
 ## Checks
 
-- Suites: `npm run check:<name>` — full list in `package.json`; the script name names its scenario and every run prints per-assertion ✓ lines describing what is checked (code files carry no comment headers, so read the script's assertions for its exact contract). Browser suites run minutes — one suite per command (workspace check-suite safety rules apply).
+- Suites: `npm run check:<name>` — full list in `package.json`; the script name names its scenario and every run prints per-assertion ✓ lines describing what is checked; read the script's assertions for its exact contract. Browser suites run minutes — one suite per command (workspace check-suite safety rules apply).
 - `typecheck` is `vue-tsc` (plain `tsc` does NOT check `.vue`); `build` is the prod build.
 
 ## Setup

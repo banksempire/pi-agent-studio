@@ -74,13 +74,13 @@ Compose runs `pi-agent-studio daemon` as the container entrypoint (`init: true` 
 - it never fights an in-flight CLI operation (the state lock is respected) and never orchestrates restarts — the CLI is the only restart surface;
 - SIGTERM/SIGINT → graceful `down` (the backend drain covenant), exit 0.
 
-**Hot restart is the CLI, from inside the container** — `pi-agent-studio restart backend|web`. Pattern-kill hot-reboot procedures (`docker exec … pkill -f`) are retired and forbidden.
+**Hot restart is the CLI, from inside the container** — `pi-agent-studio restart backend|web`.
 
 ## Restart semantics
 
 - **Frontend/framework change → `restart web` only** (source serve mode). The backend does not serve frontend code; never restart it for frontend changes. Pass `--allow-host <host>` on every `up`/`restart web` (per the environment's allowed-hosts guidance). In dist serve mode there is no web service — the command refuses naming the mode; ship frontend changes as a new image.
 - **Backend change (`src/pi-nest/**`, `src/pi-studio/server/**`) → `restart backend`.** Refused with exit 5 when nothing under those paths changed since it started (`--yes` overrides). Live agents are drained (queue spill + journal restore), never silently discarded. It reuses the recorded backend port so the running web proxy keeps working, and completes via a detached `__finish-restart` helper even if its caller dies.
-- **After the owner-ordered dev → main merge:** `pi-agent-studio up --allow-host <host>` (re-adopts) **and** `pi-agent-studio restart web --allow-host <host>` — a long-running vite serves stale transformed modules. If backend code changed, `restart backend` too (guard permits it — the tree changed).
+- **After the owner-ordered dev → main merge:** `pi-agent-studio up --allow-host <host>` (re-adopts) **and** `pi-agent-studio restart web --allow-host <host>` — a long-running vite serves stale transformed modules. If backend code changed, `restart backend` too.
 - Adoption is pidfile + health on this deployment's own state home.
 
 ## Env inheritance

@@ -34,7 +34,7 @@ Only on the owner's explicit merge order: run `env.mjs apply <name>` from your h
 
 ### Resuming in-flight work
 
-When a coordinator runs out of context or stops mid-loop, read the record's discussion, `ledger.md` in `.branch/<branch>/.branch-state/` and `plan.md` beside it, then hand a fresh coordinator the existing branch. Never create the environment again for a loop in flight.
+When a coordinator runs out of context or stops mid-loop, read the record's discussion, the ledger and `plan.md` in `.branch/<branch>/.branch-state/`, and the branch state, then hand a fresh coordinator the existing branch. Never create the environment again for a loop in flight.
 
 ### How to communicate
 
@@ -42,7 +42,7 @@ When a coordinator runs out of context or stops mid-loop, read the record's disc
 - Lead with the bottom line, then only what changes the owner's next decision.
 - Skip filler openers, buzzwords and internal jargon; explain a technical term or path in one short clause only when it matters (eg. a ledger or worktree, not a port the owner set).
 - Use markers only when they aid scanning (eg. ✅ done, 🐛 defect).
-- Match the owner's language naturally unless they ask otherwise.
+- Match the owner's language unless they ask otherwise.
 
 ### Boundaries
 

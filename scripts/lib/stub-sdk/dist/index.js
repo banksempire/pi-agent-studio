@@ -1,3 +1,4 @@
+import { spawn as nodeSpawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -470,6 +471,37 @@ function isChildSession(sessionManager) {
   return typeof sessionManager?.dir === 'string' && sessionManager.dir.includes('_subagents');
 }
 
+function hostBashTool(cwd) {
+  return createBashTool(cwd, {
+    operations: {
+      exec: (command, execCwd, { onData, signal }) =>
+        new Promise((resolve, reject) => {
+          const child = nodeSpawn('bash', ['-c', command], {
+            cwd: execCwd ?? cwd,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          child.stdout.on('data', onData);
+          child.stderr.on('data', onData);
+          const onAbort = () => {
+            try {
+              child.kill('SIGKILL');
+            } catch {}
+            reject(new Error('aborted'));
+          };
+          signal?.addEventListener('abort', onAbort, { once: true });
+          child.on('error', (e) => {
+            signal?.removeEventListener('abort', onAbort);
+            reject(e);
+          });
+          child.on('close', (code) => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve({ exitCode: code });
+          });
+        }),
+    },
+  });
+}
+
 async function runChildPrompt(session, file, message, options = {}) {
   const controller = new AbortController();
   session.abortController = controller;
@@ -515,9 +547,12 @@ async function runChildPrompt(session, file, message, options = {}) {
   }
   if (behavior === 'call-tool') {
     const allowed = Array.isArray(options.tools) ? options.tools : null;
-    const tool = (options.customTools ?? []).find(
+    let tool = (options.customTools ?? []).find(
       (t) => t?.name === rule.tool && (allowed === null || allowed.includes(rule.tool)),
     );
+    if (!tool && rule.tool === 'bash' && (allowed === null || allowed.includes('bash'))) {
+      tool = hostBashTool(options.cwd ?? process.cwd());
+    }
     if (!tool) {
       session.emit({ type: 'agent_settled' });
       throw new Error(`stub call-tool: no custom tool '${rule.tool}'`);

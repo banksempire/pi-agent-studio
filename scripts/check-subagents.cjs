@@ -5588,6 +5588,31 @@ async function containerBashTests() {
         boundPresentText.includes('box-output'),
       boundPresentText.slice(0, 160),
     );
+    const wsQ = path.join(TMP, 'ws-q');
+    for (const d of [
+      'pi-agent-studio/.git',
+      'StudioFramework/.git',
+      'quant-studio/.git',
+      'references/enhancement-proposals/.git',
+      '.branch/env-q/quant-studio',
+      '.branch/env-w/enhancement-proposals',
+    ]) {
+      fs.mkdirSync(path.join(wsQ, d), { recursive: true });
+    }
+    for (const env of ['env-q', 'env-w']) {
+      fs.symlinkSync(path.join(wsQ, 'StudioFramework'), path.join(wsQ, '.branch', env, 'StudioFramework'));
+    }
+    setEnvWorkspaceRoot(wsQ);
+    report(
+      'primaryWorktreeFor never resolves the UI framework sibling link env.mjs add makes beside the worktrees — a qs-only or wep-only env binds to its own worktree, not the link (existsSync follows links; StudioFramework sorts first)',
+      wsRootMod.primaryWorktreeFor('env-q') === path.join(wsQ, '.branch', 'env-q', 'quant-studio') &&
+        wsRootMod.primaryWorktreeFor('env-w') ===
+          path.join(wsQ, '.branch', 'env-w', 'enhancement-proposals') &&
+        fs.lstatSync(path.join(wsQ, '.branch', 'env-q', 'StudioFramework')).isSymbolicLink(),
+      JSON.stringify([wsRootMod.primaryWorktreeFor('env-q'), wsRootMod.primaryWorktreeFor('env-w')]),
+    );
+    setEnvWorkspaceRoot(BOX_WS);
+    fs.rmSync(wsQ, { recursive: true, force: true });
     fs.rmSync(envPWorktree, { recursive: true, force: true });
     const argvBeforeBound = dockerArgvLines().length;
     const boundMissingError = await boundToolFor(path.join(TMP, 'elsewhere'))

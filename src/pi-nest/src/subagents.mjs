@@ -35,7 +35,8 @@ import { containerOf, envsRoot, noWorkspaceError, primaryWorktreeFor } from './w
 import { WriteLane } from './write-lane.mjs';
 
 export const SUBAGENTS_DIRNAME = '_subagents';
-export const CHILD_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read', 'bash'];
+export const CHILD_READ_TOOLS = ['read', 'grep', 'find', 'ls', 'forum-read'];
+export const CHILD_TOOLS = [...CHILD_READ_TOOLS, 'bash'];
 export const CHILD_TOOLS_WRITE = [...CHILD_TOOLS, 'edit', 'write'];
 export { FORUM_MAINTAINER_CAPABILITY };
 
@@ -400,6 +401,7 @@ export function createSubagentManager({
         additionalSkillPaths: [productSkillsDir()],
         ...childLoaderOptions(appendContract),
       });
+    const boxLane = Boolean(run.container);
     return sdk.createAgentSession({
       cwd,
       sessionManager: sm,
@@ -408,10 +410,13 @@ export function createSubagentManager({
       modelRuntime: requestPool?.runtimeFor('sub') ?? modelRuntime ?? parent?.modelRuntime,
       model: model ?? parent?.model ?? undefined,
       thinkingLevel: thinkingLevel ?? undefined,
-      tools: [...(run.mode === 'write' ? CHILD_TOOLS_WRITE : CHILD_TOOLS), ...childGrants],
+      tools: [
+        ...(run.mode === 'write' ? CHILD_TOOLS_WRITE : boxLane ? CHILD_TOOLS : CHILD_READ_TOOLS),
+        ...childGrants,
+      ],
       customTools: [
         ...(forumStore ? [buildForumReadTool()] : []),
-        ...(backendHasDocker() ? [buildContainerBashTool({ cwd, container: run.container ?? null })] : []),
+        ...(boxLane && backendHasDocker() ? [buildContainerBashTool({ cwd, container: run.container })] : []),
         ...(childGrants.includes('ask')
           ? [buildAskTool({ agentId: run.parent, asker: { kind: 'child', id: run.id } })]
           : []),
@@ -1118,7 +1123,7 @@ export function createSubagentManager({
     });
   }
 
-  function buildWorkflowTool(agentId, { container = null, cwd = null, resolveBinding = null } = {}) {
+  function buildWorkflowTool(agentId, { cwd = null, resolveBinding = null } = {}) {
     return sdk.defineTool({
       name: 'workflow',
       label: 'Workflow',
@@ -1126,16 +1131,17 @@ export function createSubagentManager({
         'Run a deterministic DAG of sub-agents from a JSON spec and block until it completes.',
         'Each node names a role (a discovered role file, or "custom" for none) or a model or tier - every node needs one; there is no session-model fallback.',
         'Nodes run in dependency order (needs); a prompt references an upstream result as {{nodeId}}, and forEach runs a node once per entry of an upstream array or line list.',
-        'mode defaults to read; set write for nodes that edit files or run commands.',
-        'A failed node skips its dependents while unrelated nodes continue; failure "abort-all" stops the run at the first failure.',
-        "Every node's final message comes back inline in the result, in full; the child transcript under the sessions root is the only artifact.",
+        'mode defaults to read; set write for nodes that edit files or run commands — a main-lane read node has no bash, a main-lane write node the host bash, a box node the container bash.',
+        'A failed node skips its dependents while unrelated nodes continue; "abort-all" stops the run at the first failure.',
+        "Every node's final message comes back inline in full; the child transcript is the only artifact.",
       ].join(' '),
       promptSnippet:
         'Run a JSON-defined DAG of sub-agents (dependency-ordered nodes, result references, forEach fan-out)',
       promptGuidelines: [
         'For multi-step plans with dependencies, prefer this tool - it is deterministic and every node result comes back inline and in full.',
         'The call blocks until the run completes - never plan to keep working while it runs.',
-        'Choose each node mode yourself: read by default, write only for nodes that must edit files or run commands, each in its own task-worktree cwd; you own version control and merge task branches yourself, or hand the merge of a fan-out to one integrator write node that needs every task of the group.',
+        'Choose each node mode yourself: read by default, write only for nodes that must edit files or run commands; you own version control and merge task branches yourself, or hand the merge of a fan-out to one integrator write node that needs every task of the group.',
+        "Name the lane with env: an unbound caller must pass it — 'main' for the main lane, or a running dev environment's name; a bound caller's children inherit its binding and passing env there is refused.",
         "A node with a role takes the role alone - omit tier, model and thinking; override a role's tier, model or thinking only when the user explicitly asks, as a node-level override.",
         'Set spec.tier or a node tier to high, mid or low to run on the Model Configs tiers; an explicit node model (provider-qualified) plus thinking overrides a tier.',
         'If this tool fails, confuses you, or forces a workaround, file grounded feedback on the forum under tool:workflow, quoting the failing call; check that topic for known issues before heavy use.',
@@ -1145,19 +1151,64 @@ export function createSubagentManager({
           {},
           {
             description:
-              'Workflow spec: { name?, output? (node id), failure?: "isolate"|"abort-all", tier? ("high"|"mid"|"low" - the default for nodes without their own), model?+thinking? (provider-qualified default), nodes: [{ id, prompt, role? (a discovered role name, or "custom"), mode?: "read"|"write", needs?: [node ids], forEach?: node id, model?+thinking?, tier?, cwd? (write nodes: own worktree), branch?, onFailure?: "fail"|"continue" }] }',
+              'Workflow spec: { name?, output? (node id), failure?: "isolate"|"abort-all", tier? ("high"|"mid"|"low" - the default for nodes without their own), model?+thinking? (provider-qualified default), nodes: [{ id, prompt, role? (a discovered role name, or "custom"), mode?: "read"|"write", needs?: [node ids], forEach?: node id, model?+thinking?, tier?, cwd? (a working-directory path passed through — the engine creates nothing; write nodes: a task worktree you made), branch?, onFailure?: "fail"|"continue" }] }',
             additionalProperties: true,
           },
         ),
+        env: typebox.Type.Optional(
+          typebox.Type.String({
+            description:
+              "the lane the children run in — 'main' for the main lane, or a running dev environment's name (created through development-pipeline's env.mjs add); required unless the caller is bound to a lane, whose children inherit the binding",
+          }),
+        ),
       }),
       async execute(_id, params, signal, onUpdate) {
-        const bound = resolveBinding?.() ?? null;
-        const boundEnv = bound?.env && bound.env !== 'main' ? bound.env : null;
+        const binding = resolveBinding?.() ?? null;
+        const wantedEnv = typeof params?.env === 'string' && params.env.trim() ? params.env.trim() : null;
+        let lane = null;
+        if (binding != null) {
+          if (wantedEnv) {
+            throw new Error(
+              `workflow failed: env is refused — this caller is bound to '${binding}'; its children inherit the binding.`,
+            );
+          }
+          lane = binding;
+        } else {
+          if (!wantedEnv) {
+            throw new Error(
+              "workflow failed: env is required — 'main' for the main lane, or a running dev environment's name (created through development-pipeline's env.mjs add). 'main' opens the main lane.",
+            );
+          }
+          if (wantedEnv !== 'main') {
+            if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(wantedEnv)) {
+              throw new Error(
+                `workflow failed: invalid env '${wantedEnv}' (letters, digits, - and _); 'main' for the main lane`,
+              );
+            }
+            const laneContainer = containerOf(wantedEnv);
+            const state = await containerState(laneContainer);
+            if (state !== 'running') {
+              throw new Error(
+                `workflow failed: env '${wantedEnv}' has no running container ${laneContainer} (${state ?? 'absent'}) — create it through development-pipeline's env.mjs add first`,
+              );
+            }
+            const laneWorktree = primaryWorktreeFor(wantedEnv);
+            if (!laneWorktree) {
+              const base = envsRoot();
+              throw new Error(
+                base
+                  ? `workflow failed: env '${wantedEnv}' has no repository worktree under ${path.join(base, wantedEnv)}/`
+                  : `workflow failed: ${noWorkspaceError()}`,
+              );
+            }
+          }
+          lane = wantedEnv;
+        }
         const r = await runWorkflow(agentId, params.spec, {
           onUpdate,
           signal,
-          container: boundEnv ? containerOf(boundEnv) : container,
-          cwd: boundEnv ? (primaryWorktreeFor(boundEnv) ?? cwd) : cwd,
+          container: lane !== 'main' ? containerOf(lane) : null,
+          cwd: lane !== 'main' ? (primaryWorktreeFor(lane) ?? cwd) : cwd,
         });
         const head = r.ok
           ? `workflow '${r.name}' completed`
@@ -1397,12 +1448,8 @@ export function createSubagentManager({
           if (t === 'workflow')
             customTools.push(
               buildWorkflowTool(agentId, {
-                container: boundContainer,
                 cwd: sessionCwd,
-                resolveBinding: () => {
-                  const env = companionBindings.get(compFile);
-                  return env && env !== 'main' ? { env } : null;
-                },
+                resolveBinding: () => companionBindings.get(compFile) ?? null,
               }),
             );
           else if (t === 'forum-read') customTools.push(buildForumReadTool());
@@ -1416,10 +1463,7 @@ export function createSubagentManager({
             buildContainerBashTool({
               cwd: sessionCwd,
               container: boundContainer,
-              resolveBinding: () => {
-                const env = companionBindings.get(compFile);
-                return env && env !== 'main' ? { env } : null;
-              },
+              resolveBinding: () => companionBindings.get(compFile) ?? null,
             }),
           );
         }

@@ -72,17 +72,6 @@ export function backendHasDocker() {
   return dockerPresenceCache;
 }
 
-export function resolveContainerFor(cwd) {
-  if (!cwd) return null;
-  const root = envsRoot();
-  if (!root) return null;
-  const rel = path.relative(root, path.resolve(cwd));
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
-  const [env] = rel.split(path.sep);
-  if (!env || rel === env) return null;
-  return `sf-dev-${env}`;
-}
-
 export function buildContainerExecCommand({ cwd, container, command, execId }) {
   const args = ['exec'];
   if (execId) args.push('-e', `PI_SANDBOX_EXEC_ID=${execId}`);
@@ -295,9 +284,14 @@ export function buildContainerBashTool({
 } = {}) {
   const staticContainer = typeof container === 'string' && container ? container : null;
   const staticWorkdir = typeof workdir === 'string' && workdir ? workdir : null;
+  if (!staticContainer && typeof resolveBinding !== 'function') {
+    throw new Error(
+      "bash: a container bash needs a container or a bound env — the lane comes from the caller's binding or the workflow tool's env argument, never from a cwd",
+    );
+  }
   const resolveTargetFor = (callCwd) => {
     const binding = resolveBinding?.() ?? null;
-    const boundEnv = binding && typeof binding.env === 'string' && binding.env ? binding.env : null;
+    const boundEnv = typeof binding === 'string' && binding && binding !== 'main' ? binding : null;
     if (boundEnv) {
       const primary = primaryWorktreeFor(boundEnv);
       if (primary) return { container: containerOf(boundEnv), workdir: primary };
@@ -316,7 +310,7 @@ export function buildContainerBashTool({
       );
     }
     return {
-      container: staticContainer ?? resolveContainerFor(callCwd),
+      container: staticContainer,
       workdir: path.resolve(staticWorkdir ?? callCwd),
     };
   };
@@ -326,9 +320,7 @@ export function buildContainerBashTool({
       const { container: target, workdir: runDir } = resolveTargetFor(execCwd);
       if (!target) {
         throw new Error(
-          `bash: cannot resolve a dev box from '${execCwd}' — the rule is a session cwd under ${
-            envsRoot() ?? '<workspace>/.branch'
-          }/<branch>/… → sf-dev-<branch>; create a dev environment through development-pipeline's env.mjs add first`,
+          "bash: no dev box for this session — the lane comes from the caller's bound env or the workflow tool's env argument",
         );
       }
       const killSwitch = new AbortController();

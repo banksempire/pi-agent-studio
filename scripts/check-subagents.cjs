@@ -964,16 +964,18 @@ async function managerTests() {
     createSubagentManager,
     SUBAGENTS_DIRNAME,
     FORUM_MAINTAINER_CAPABILITY,
+    CHILD_READ_TOOLS,
     CHILD_TOOLS,
     CHILD_TOOLS_WRITE,
   } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
   const stub = await import(pathToFileURL(path.join(STUB_SDK, 'dist', 'index.js')).href);
   report('SUBAGENTS_DIRNAME', SUBAGENTS_DIRNAME === '_subagents');
   report(
-    'CHILD_TOOLS carries forum-read and bash without forum-write; write tools derive from it',
-    CHILD_TOOLS.join(',') === 'read,grep,find,ls,forum-read,bash' &&
+    'the child toolset constants carry the lane table: main-lane read without bash, box read with it, write adds edit and write on both lanes',
+    CHILD_READ_TOOLS.join(',') === 'read,grep,find,ls,forum-read' &&
+      CHILD_TOOLS.join(',') === 'read,grep,find,ls,forum-read,bash' &&
       CHILD_TOOLS_WRITE.join(',') === 'read,grep,find,ls,forum-read,bash,edit,write',
-    `${CHILD_TOOLS.join(',')} | ${CHILD_TOOLS_WRITE.join(',')}`,
+    `${CHILD_READ_TOOLS.join(',')} | ${CHILD_TOOLS.join(',')} | ${CHILD_TOOLS_WRITE.join(',')}`,
   );
 
   const parent = 'parent-1.jsonl';
@@ -1521,10 +1523,10 @@ async function managerTests() {
     JSON.stringify(wfRec?.tools),
   );
   report(
-    'read child allowlist carries forum-read and bash and never forum-write',
+    'a main-lane read child allowlist carries forum-read and never bash or forum-write',
     childSessionRecords().some(
-      (s) => Array.isArray(s.tools) && s.tools.join(',') === 'read,grep,find,ls,forum-read,bash',
-    ),
+      (s) => Array.isArray(s.tools) && s.tools.join(',') === CHILD_READ_TOOLS.join(','),
+    ) && childSessionRecords().every((s) => !(s.tools ?? []).includes('forum-write')),
     JSON.stringify(childSessionRecords().map((s) => s.tools)),
   );
   const wfMeta = readChildRuns('parent-1').find((r) => r.prompt === 'wf write task');
@@ -1582,6 +1584,7 @@ async function managerTests() {
         name: 'failspec',
         nodes: [{ id: 'a', prompt: 'explode quietly', model: 'stub/stub-pro', thinking: 'off' }],
       },
+      env: 'main',
     })
     .then(
       (v) => v,
@@ -1658,6 +1661,7 @@ async function managerTests() {
       name: 'truncate',
       nodes: [{ id: 'a', prompt: 'truncate probe', model: 'stub/stub-pro', thinking: 'off' }],
     },
+    env: 'main',
   });
   const truncText = truncCall?.content?.[0]?.text ?? '';
   const truncMeta = readChildRuns('parent-1').find((r) => r.prompt === 'truncate probe');
@@ -1690,6 +1694,7 @@ async function managerTests() {
         { id: 'final', needs: ['big'], prompt: 'big final probe', model: 'stub/stub-pro', thinking: 'off' },
       ],
     },
+    env: 'main',
   });
   const bigText = bigCall?.content?.[0]?.text ?? '';
   report(
@@ -2755,10 +2760,12 @@ async function managerTests() {
     };
     const abortFanCtrl = new AbortController();
     const abortFanTool = abortManager.toolsFor(parentId).find((t) => t.name === 'workflow');
-    const abortFanRun = abortFanTool.execute('wf-abortfan', { spec: abortFanSpec }, abortFanCtrl.signal).then(
-      (v) => v,
-      (e) => e,
-    );
+    const abortFanRun = abortFanTool
+      .execute('wf-abortfan', { spec: abortFanSpec, env: 'main' }, abortFanCtrl.signal)
+      .then(
+        (v) => v,
+        (e) => e,
+      );
     await delay(300);
     abortFanCtrl.abort();
     const abortFanResult = await abortFanRun;
@@ -2806,6 +2813,7 @@ async function managerTests() {
     .toolsFor(parentId)
     .find((t) => t.name === 'workflow')
     .execute('wf-once', {
+      env: 'main',
       spec: {
         name: 'once',
         nodes: [
@@ -3944,7 +3952,7 @@ async function managerTests() {
     };
     const parityTextOf = async (tool, callId) =>
       String(
-        await tool.execute(callId, { spec: paritySpec }).then(
+        await tool.execute(callId, { spec: paritySpec, env: 'main' }).then(
           (v) => v?.content?.[0]?.text ?? '',
           (e) => String(e?.message ?? e),
         ),
@@ -3966,13 +3974,11 @@ async function managerTests() {
     const childCustomTools = () =>
       childSessionRecords().filter((s) => Array.isArray(s.customTools) && s.customTools.length > 0);
     report(
-      'store-backed children receive exactly the main-shaped forum-read and the container bash as custom tools',
+      'store-backed read children carry exactly the main-shaped forum-read as their custom tool and no bash anywhere',
       childCustomTools().length > 0 &&
-        childCustomTools().every((s) => s.customTools.some((t) => t.name === 'bash')) &&
-        childCustomTools()
-          .filter((s) => s.customTools.some((t) => t.name === 'forum-read'))
-          .every((s) => s.customTools.map((t) => t.name).join(',') === 'forum-read,bash'),
-      JSON.stringify(childCustomTools().map((s) => s.customTools.map((t) => t.name))),
+        childCustomTools().every((s) => s.customTools.map((t) => t.name).join(',') === 'forum-read') &&
+        childCustomTools().every((s) => !(s.tools ?? []).includes('bash')),
+      JSON.stringify(childCustomTools().map((s) => [s.tools, s.customTools.map((t) => t.name)])),
     );
     report(
       'child forum-read is the main-shaped board tool (no run-thread params)',
@@ -3982,16 +3988,13 @@ async function managerTests() {
       JSON.stringify(childCustomTools().map((s) => commandUnion(s.customTools[0]))),
     );
     report(
-      'write-mode child without a store carries exactly the container bash as its custom tool',
+      'a main-lane write child keeps the builtin bash and carries no custom bash',
       childSessionRecords().some(
         (s) =>
           Array.isArray(s.tools) &&
-          s.tools.join(',') === 'read,grep,find,ls,forum-read,bash,edit,write' &&
+          s.tools.join(',') === CHILD_TOOLS_WRITE.join(',') &&
           Array.isArray(s.customTools) &&
-          s.customTools.length === 1 &&
-          s.customTools[0]?.name === 'bash' &&
-          s.customTools[0]?.parameters?.properties?.timeout?.description ===
-            'Timeout in seconds (default 600)',
+          s.customTools.length === 0,
       ),
     );
     const reportTranscripts = readChildRuns('parent-1').map((r) =>
@@ -4027,6 +4030,7 @@ async function managerTests() {
         tier: 'high',
         nodes: [{ id: 'solo', prompt: 'render probe' }],
       },
+      env: 'main',
     });
     const renderText = String(rendered?.content?.[0]?.text ?? '');
     report(
@@ -4073,6 +4077,7 @@ async function managerTests() {
           { id: 'fan', needs: ['list'], forEach: 'list', prompt: 'report fan audit {{item}} closely' },
         ],
       },
+      env: 'main',
     });
     const renderFanText = String(renderedFan?.content?.[0]?.text ?? '');
     report(
@@ -4097,6 +4102,7 @@ async function managerTests() {
             { id: 'tail', needs: ['good'], prompt: 'report render tail probe' },
           ],
         },
+        env: 'main',
       })
       .then(
         (v) => v,
@@ -4121,6 +4127,7 @@ async function managerTests() {
             { id: 'fan', needs: ['up'], forEach: 'up', prompt: 'never fan item {{item}}' },
           ],
         },
+        env: 'main',
       })
       .then(
         (v) => v,
@@ -5188,19 +5195,23 @@ async function containerBashTests() {
       args: { command: 'echo hi' },
     });
     const nodeCwd = path.join(BOX_WS, '.branch', 'env-a', 'tasks', 't1');
-    const boxWf = await manager.runWorkflow(boxParentId, {
-      name: 'boxbash',
-      nodes: [
-        {
-          id: 'b',
-          prompt: 'box bash probe',
-          model: 'stub/stub-pro',
-          thinking: 'off',
-          mode: 'write',
-          cwd: nodeCwd,
-        },
-      ],
-    });
+    const boxWf = await manager.runWorkflow(
+      boxParentId,
+      {
+        name: 'boxbash',
+        nodes: [
+          {
+            id: 'b',
+            prompt: 'box bash probe',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+            cwd: nodeCwd,
+          },
+        ],
+      },
+      { container: 'sf-dev-env-a' },
+    );
     report('a write node under an env dir completes with its bash call', boxWf.ok, boxWf.error);
     const bashResult = boxToolResult('b.');
     const boxArgv = execArgvFor(
@@ -5221,43 +5232,145 @@ async function containerBashTests() {
       fs.existsSync(BASH_LOG) ? fs.readFileSync(BASH_LOG, 'utf8').trim() : 'no log',
     );
     appendChildRule({ match: 'box read probe', behavior: 'reply', reply: 'read done' });
-    const boxReadWf = await manager.runWorkflow(boxParentId, {
-      name: 'boxread',
-      nodes: [{ id: 'r', prompt: 'box read probe', model: 'stub/stub-pro', thinking: 'off' }],
-    });
+    const boxReadWf = await manager.runWorkflow(
+      boxParentId,
+      {
+        name: 'boxread',
+        nodes: [{ id: 'r', prompt: 'box read probe', model: 'stub/stub-pro', thinking: 'off' }],
+      },
+      { container: 'sf-dev-env-a' },
+    );
     report('a read node completes', boxReadWf.ok, boxReadWf.error);
     const readRec = boxChildRecords().find((s) => String(s.file ?? '').includes(`${path.sep}work.r.`));
     report(
-      'a read child carries bash in tools and the container bash as its custom tool',
+      'a box-lane read child (the container named by runWorkflow) carries bash in tools and the container bash — with the container timeout default — as its custom tool',
       readRec?.tools?.join(',') === 'read,grep,find,ls,forum-read,bash' &&
-        JSON.stringify((readRec?.customTools ?? []).map((t) => t.name)) === '["bash"]',
+        JSON.stringify((readRec?.customTools ?? []).map((t) => t.name)) === '["bash"]' &&
+        readRec?.customTools?.[0]?.parameters?.properties?.timeout?.description ===
+          'Timeout in seconds (default 600)',
       JSON.stringify([readRec?.tools, (readRec?.customTools ?? []).map((t) => t.name)]),
     );
     appendChildRule({
-      match: 'box unresolved probe',
+      match: 'main-lane host bash probe',
       behavior: 'call-tool',
       tool: 'bash',
-      args: { command: 'echo nope' },
+      args: { command: 'echo hostlane' },
     });
+    const argvBeforeHostLane = dockerArgvLines().length;
+    const hostLogBefore = fs.existsSync(BASH_LOG) ? fs.readFileSync(BASH_LOG, 'utf8') : '';
     await manager.runWorkflow(boxParentId, {
-      name: 'unresolved',
+      name: 'hostlane',
       nodes: [
         {
-          id: 'u',
-          prompt: 'box unresolved probe',
+          id: 'hw',
+          prompt: 'main-lane host bash probe',
           model: 'stub/stub-pro',
           thinking: 'off',
           mode: 'write',
-          cwd: path.join(TMP, 'elsewhere'),
+          cwd: TMP,
         },
       ],
     });
-    const unresolvedText = String(boxToolResult('u.')?.content?.[0]?.text ?? '');
+    const hostLogAfter = fs.existsSync(BASH_LOG) ? fs.readFileSync(BASH_LOG, 'utf8') : '';
     report(
-      'a child whose cwd resolves no box fails with the cannot-resolve error',
-      unresolvedText.includes('cannot resolve a dev box') &&
-        unresolvedText.includes(path.join(TMP, 'elsewhere')),
-      unresolvedText.slice(0, 160),
+      "a main-lane write child's bash runs on the host: the fake host bash logged the command and docker was never called",
+      hostLogAfter.includes('echo hostlane') &&
+        hostLogAfter.length > hostLogBefore.length &&
+        dockerArgvLines().length === argvBeforeHostLane,
+      JSON.stringify([
+        hostLogAfter
+          .split('\n')
+          .filter((l) => l.includes('hostlane'))
+          .at(-1) ?? null,
+        dockerArgvLines().length,
+        argvBeforeHostLane,
+      ]),
+    );
+    const envProbeChildren = () => subagentRunIds(path.basename(boxParentId, '.jsonl')).length;
+    const envProbeTool = manager.toolsFor(boxParentId).find((t) => t.name === 'workflow');
+    const envProbeErr = async (callId, env) => {
+      const before = envProbeChildren();
+      const outcome = await envProbeTool
+        .execute(callId, {
+          spec: {
+            name: 'envprobe',
+            nodes: [{ id: 'a', prompt: 'never runs', model: 'stub/stub-pro', thinking: 'off' }],
+          },
+          ...(env === undefined ? {} : { env }),
+        })
+        .then(
+          (v) => v,
+          (e) => e,
+        );
+      return {
+        text: String(outcome?.message ?? outcome?.content?.[0]?.text ?? ''),
+        children: envProbeChildren() - before,
+      };
+    };
+    const noEnvProbe = await envProbeErr('wf-env-required', undefined);
+    report(
+      'an unbound workflow call without env rejects naming the two lane options before any node runs',
+      noEnvProbe.text ===
+        "workflow failed: env is required — 'main' for the main lane, or a running dev environment's name (created through development-pipeline's env.mjs add). 'main' opens the main lane." &&
+        noEnvProbe.children === 0,
+      JSON.stringify(noEnvProbe),
+    );
+    const invalidEnv = await envProbeErr('wf-env-invalid', 'bad!env');
+    report(
+      "an unbound workflow call with an invalid env rejects naming the rule and the 'main' option before any node runs",
+      invalidEnv.text ===
+        "workflow failed: invalid env 'bad!env' (letters, digits, - and _); 'main' for the main lane" &&
+        invalidEnv.children === 0,
+      JSON.stringify(invalidEnv),
+    );
+    setDockerState(null);
+    const absentEnv = await envProbeErr('wf-env-absent', 'env-a');
+    report(
+      'an unbound workflow call whose env has no running container rejects naming sf-dev-<env> and the state',
+      absentEnv.text ===
+        "workflow failed: env 'env-a' has no running container sf-dev-env-a (absent) — create it through development-pipeline's env.mjs add first" &&
+        absentEnv.children === 0,
+      JSON.stringify(absentEnv),
+    );
+    setDockerState('running');
+    const noWorktreeEnv = await envProbeErr('wf-env-noworktree', 'env-a');
+    report(
+      'an unbound workflow call whose env has no repository worktree rejects naming the branch path',
+      noWorktreeEnv.text ===
+        `workflow failed: env 'env-a' has no repository worktree under ${path.join(BOX_WS, '.branch', 'env-a')}/` &&
+        noWorktreeEnv.children === 0,
+      JSON.stringify(noWorktreeEnv),
+    );
+    appendChildRule({
+      match: 'main-lane env probe',
+      behavior: 'call-tool',
+      tool: 'bash',
+      args: { command: 'echo mainlane-fresh' },
+      reply: 'main lane done',
+    });
+    const argvBeforeMainLane = dockerArgvLines().length;
+    const mainLaneWf = await envProbeTool.execute('wf-env-main', {
+      spec: {
+        name: 'mainlane',
+        nodes: [
+          {
+            id: 'm',
+            prompt: 'main-lane env probe',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+          },
+        ],
+      },
+      env: 'main',
+    });
+    const mainLaneText = String(mainLaneWf?.content?.[0]?.text ?? '');
+    report(
+      "env 'main' opens the main lane and the run completes inline with no docker call",
+      mainLaneText.startsWith("workflow 'mainlane' completed") &&
+        mainLaneText.includes('main lane done') &&
+        dockerArgvLines().length === argvBeforeMainLane,
+      mainLaneText.split('\n').slice(0, 4).join(' | '),
     );
     setDockerState('exited');
     appendChildRule({
@@ -5266,19 +5379,23 @@ async function containerBashTests() {
       tool: 'bash',
       args: { command: 'echo stopped' },
     });
-    await manager.runWorkflow(boxParentId, {
-      name: 'stopped',
-      nodes: [
-        {
-          id: 's',
-          prompt: 'box stopped probe',
-          model: 'stub/stub-pro',
-          thinking: 'off',
-          mode: 'write',
-          cwd: path.join(BOX_WS, '.branch', 'env-b', 'tasks', 't3'),
-        },
-      ],
-    });
+    await manager.runWorkflow(
+      boxParentId,
+      {
+        name: 'stopped',
+        nodes: [
+          {
+            id: 's',
+            prompt: 'box stopped probe',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+            cwd: path.join(BOX_WS, '.branch', 'env-b', 'tasks', 't3'),
+          },
+        ],
+      },
+      { container: 'sf-dev-env-b' },
+    );
     const stoppedText = String(boxToolResult('s.')?.content?.[0]?.text ?? '');
     report(
       'a not-running box fails the bash call naming the container and state',
@@ -5294,19 +5411,23 @@ async function containerBashTests() {
       tool: 'bash',
       args: { command: 'echo daemon' },
     });
-    await manager.runWorkflow(boxParentId, {
-      name: 'daemon-down',
-      nodes: [
-        {
-          id: 'd',
-          prompt: 'daemon down probe',
-          model: 'stub/stub-pro',
-          thinking: 'off',
-          mode: 'write',
-          cwd: path.join(BOX_WS, '.branch', 'env-b', 'tasks', 't3'),
-        },
-      ],
-    });
+    await manager.runWorkflow(
+      boxParentId,
+      {
+        name: 'daemon-down',
+        nodes: [
+          {
+            id: 'd',
+            prompt: 'daemon down probe',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+            cwd: path.join(BOX_WS, '.branch', 'env-b', 'tasks', 't3'),
+          },
+        ],
+      },
+      { container: 'sf-dev-env-b' },
+    );
     const daemonText = String(boxToolResult('d.')?.content?.[0]?.text ?? '');
     report(
       'an unreachable docker daemon is named as missing docker, never as an absent container',
@@ -5324,19 +5445,23 @@ async function containerBashTests() {
       tool: 'bash',
       args: { command: 'echo hang', timeout: 1 },
     });
-    await manager.runWorkflow(boxParentId, {
-      name: 'boxhang',
-      nodes: [
-        {
-          id: 'h',
-          prompt: 'box hang probe',
-          model: 'stub/stub-pro',
-          thinking: 'off',
-          mode: 'write',
-          cwd: path.join(BOX_WS, '.branch', 'env-c', 'tasks', 't4'),
-        },
-      ],
-    });
+    await manager.runWorkflow(
+      boxParentId,
+      {
+        name: 'boxhang',
+        nodes: [
+          {
+            id: 'h',
+            prompt: 'box hang probe',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+            cwd: path.join(BOX_WS, '.branch', 'env-c', 'tasks', 't4'),
+          },
+        ],
+      },
+      { container: 'sf-dev-env-c' },
+    );
     const hangText = String(boxToolResult('h.')?.content?.[0]?.text ?? '');
     report(
       'a hanging docker exec rejects with the wrapper timeout message after the model timeout',
@@ -5349,19 +5474,23 @@ async function containerBashTests() {
       tool: 'bash',
       args: { command: 'echo abortme' },
     });
-    const abortWf = manager.runWorkflow(boxParentId, {
-      name: 'boxabort',
-      nodes: [
-        {
-          id: 'a',
-          prompt: 'box abort probe',
-          model: 'stub/stub-pro',
-          thinking: 'off',
-          mode: 'write',
-          cwd: path.join(BOX_WS, '.branch', 'env-d', 'tasks', 't5'),
-        },
-      ],
-    });
+    const abortWf = manager.runWorkflow(
+      boxParentId,
+      {
+        name: 'boxabort',
+        nodes: [
+          {
+            id: 'a',
+            prompt: 'box abort probe',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+            cwd: path.join(BOX_WS, '.branch', 'env-d', 'tasks', 't5'),
+          },
+        ],
+      },
+      { container: 'sf-dev-env-d' },
+    );
     abortWf.catch(() => {});
     await delay(400);
     report(
@@ -5383,19 +5512,23 @@ async function containerBashTests() {
       tool: 'bash',
       args: { command: 'echo failing' },
     });
-    await manager.runWorkflow(boxParentId, {
-      name: 'boxfail',
-      nodes: [
-        {
-          id: 'f',
-          prompt: 'box fail probe',
-          model: 'stub/stub-pro',
-          thinking: 'off',
-          mode: 'write',
-          cwd: path.join(BOX_WS, '.branch', 'env-e', 'tasks', 't6'),
-        },
-      ],
-    });
+    await manager.runWorkflow(
+      boxParentId,
+      {
+        name: 'boxfail',
+        nodes: [
+          {
+            id: 'f',
+            prompt: 'box fail probe',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+            cwd: path.join(BOX_WS, '.branch', 'env-e', 'tasks', 't6'),
+          },
+        ],
+      },
+      { container: 'sf-dev-env-e' },
+    );
     const failText = String(boxToolResult('f.')?.content?.[0]?.text ?? '');
     report(
       "a non-zero container exit is reported once — pi's own line, no duplicate exit line",
@@ -5412,29 +5545,37 @@ async function containerBashTests() {
       tool: 'bash',
       args: { command: 'echo hostshell' },
     });
-    await manager.runWorkflow(boxParentId, {
-      name: 'nodocker-write',
-      nodes: [
-        {
-          id: 'nw',
-          prompt: 'box nodocker write probe',
-          model: 'stub/stub-pro',
-          thinking: 'off',
-          mode: 'write',
-          cwd: nodeCwd,
-        },
-      ],
-    });
+    await manager.runWorkflow(
+      boxParentId,
+      {
+        name: 'nodocker-write',
+        nodes: [
+          {
+            id: 'nw',
+            prompt: 'box nodocker write probe',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+            cwd: nodeCwd,
+          },
+        ],
+      },
+      { container: 'sf-dev-env-a' },
+    );
     appendChildRule({
       match: 'box nodocker read probe',
       behavior: 'call-tool',
       tool: 'bash',
       args: { command: 'echo hostshell' },
     });
-    await manager.runWorkflow(boxParentId, {
-      name: 'nodocker-read',
-      nodes: [{ id: 'nr', prompt: 'box nodocker read probe', model: 'stub/stub-pro', thinking: 'off' }],
-    });
+    await manager.runWorkflow(
+      boxParentId,
+      {
+        name: 'nodocker-read',
+        nodes: [{ id: 'nr', prompt: 'box nodocker read probe', model: 'stub/stub-pro', thinking: 'off' }],
+      },
+      { container: 'sf-dev-env-a' },
+    );
     const noDockerWriteRec = boxChildRecords().find((s) =>
       String(s.file ?? '').includes(`${path.sep}work.nw.`),
     );
@@ -5469,19 +5610,23 @@ async function containerBashTests() {
         tool: 'bash',
         args: { command: 'echo hostshell' },
       });
-      await manager.runWorkflow(boxParentId, {
-        name: 'dockerhost-unix',
-        nodes: [
-          {
-            id: 'du',
-            prompt: 'box dockerhost write probe',
-            model: 'stub/stub-pro',
-            thinking: 'off',
-            mode: 'write',
-            cwd: nodeCwd,
-          },
-        ],
-      });
+      await manager.runWorkflow(
+        boxParentId,
+        {
+          name: 'dockerhost-unix',
+          nodes: [
+            {
+              id: 'du',
+              prompt: 'box dockerhost write probe',
+              model: 'stub/stub-pro',
+              thinking: 'off',
+              mode: 'write',
+              cwd: nodeCwd,
+            },
+          ],
+        },
+        { container: 'sf-dev-env-a' },
+      );
       const dockerHostWriteRec = boxChildRecords().find((s) =>
         String(s.file ?? '').includes(`${path.sep}work.du.`),
       );
@@ -5507,19 +5652,23 @@ async function containerBashTests() {
         tool: 'bash',
         args: { command: 'echo reprobe' },
       });
-      await manager.runWorkflow(boxParentId, {
-        name: 'dockerhost-reprobe',
-        nodes: [
-          {
-            id: 'dr',
-            prompt: 'box reprobe write probe',
-            model: 'stub/stub-pro',
-            thinking: 'off',
-            mode: 'write',
-            cwd: nodeCwd,
-          },
-        ],
-      });
+      await manager.runWorkflow(
+        boxParentId,
+        {
+          name: 'dockerhost-reprobe',
+          nodes: [
+            {
+              id: 'dr',
+              prompt: 'box reprobe write probe',
+              model: 'stub/stub-pro',
+              thinking: 'off',
+              mode: 'write',
+              cwd: nodeCwd,
+            },
+          ],
+        },
+        { container: 'sf-dev-env-a' },
+      );
       const reprobeText = String(boxToolResult('dr.')?.content?.[0]?.text ?? '');
       report(
         "a DOCKER_HOST tcp backend re-probes on the next call in the same process and the write child's bash lands in the container again",
@@ -5532,7 +5681,7 @@ async function containerBashTests() {
     }
     setDockerPresenceResolver(() => true);
     const wsRootMod = await import(pathToFileURL(path.join(NEST, 'workspace-root.mjs')).href);
-    const { resolveContainerFor, buildContainerBashTool } = await import(
+    const { buildContainerBashTool } = await import(
       pathToFileURL(path.join(NEST, 'container-bash.mjs')).href
     );
     const buildToolFor = (env) =>
@@ -5548,10 +5697,15 @@ async function containerBashTests() {
       JSON.stringify([rootBefore, wsRootMod.envsRoot()]),
     );
     report(
-      'the workspace root itself and an environment directory resolve no container',
-      resolveContainerFor(wsRootMod.envsRoot()) === null &&
-        resolveContainerFor(path.join(wsRootMod.envsRoot(), 'env-a')) === null &&
-        resolveContainerFor(path.join(wsRootMod.envsRoot(), 'env-a', 'tasks', 't1')) === 'sf-dev-env-a',
+      'buildContainerBashTool with neither a container nor a binding throws at build time — the lane is never inferred from a cwd',
+      (() => {
+        try {
+          buildContainerBashTool({ cwd: BOX_WS });
+          return false;
+        } catch (e) {
+          return String(e?.message ?? e).includes('needs a container or a bound env');
+        }
+      })(),
     );
     const argvBefore = fs.existsSync(DOCKER_ARGV_LOG)
       ? fs.readFileSync(DOCKER_ARGV_LOG, 'utf8').split('\n').filter(Boolean).length
@@ -5572,7 +5726,7 @@ async function containerBashTests() {
     const boundToolFor = (toolCwd) =>
       buildContainerBashTool({
         cwd: toolCwd,
-        resolveBinding: () => ({ env: 'env-p' }),
+        resolveBinding: () => 'env-p',
       });
     const envPDir = path.join(BOX_WS, '.branch', 'env-p');
     const envPWorktree = path.join(envPDir, 'pi-agent-studio');

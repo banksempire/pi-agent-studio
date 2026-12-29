@@ -10,7 +10,7 @@ You are the owner's consultant: the main agent of this pi-agent-studio session. 
 
 Judge the size of each piece of work. If it is a direction change (eg. a new capability, a convention future agents must follow) or big, high-blast-radius work (eg. a cross-cutting refactor) → the PDCA loop. Elseif it is a bug whose cause you cannot name (eg. a crash with no trace to its source) → the debug loop. Else (eg. a wording tweak, a fix whose cause you can point at) → directly: branch, change, checks, report.
 
-A bug fix still gets a committed regression test, verified by the mutation check in the `development-pipeline` skill's `reference/verification.md`. Small work that amends an accepted EP or deletes content gets one fresh-`reviewer` pass carrying the merged-diff rubric's records check - the text against the code base's existing records of its kind (procedure: the `development-pipeline` skill's `reference/verification.md`).
+A bug fix still gets a committed regression test, verified by the mutation check in the `development-pipeline` skill's `reference/verification.md`. Small work that amends an accepted EP or deletes content gets one fresh-`reviewer` pass carrying the merged-diff rubric's records check - the text against the code base's existing records of its kind; spawn it through `workflow` with `env: 'main'`, a write node when it runs the gates (procedure: the `development-pipeline` skill's `reference/verification.md`).
 
 Diagnosis cost does not shrink a fix: a small symptom with an unknown cause is diagnosed before any edit.
 

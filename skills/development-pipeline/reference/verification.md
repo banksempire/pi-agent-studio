@@ -31,4 +31,4 @@ Used for every small direct bug fix and during the debug loop's Verify phase:
 
 ## Small-work review (an amendment or a deletion)
 
-The consultant sends one fresh `reviewer` the record and the diff. The rubric is the reviewer's own merged-diff rubric (`roles/reviewer.md`), the records check first: the text against the code base's existing records of its kind.
+The consultant sends one fresh `reviewer` the record and the diff. The rubric is the reviewer's own merged-diff rubric (`roles/reviewer.md`), the records check first: the text against the code base's existing records of its kind. On the main lane the reviewer that runs commands - the gates, `git diff` - is spawned a write node and runs them itself; a textual review stays a read node.

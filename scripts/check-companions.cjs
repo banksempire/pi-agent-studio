@@ -156,8 +156,14 @@ async function main() {
   fs.mkdirSync(SESSIONS_ROOT, { recursive: true });
   fs.mkdirSync(STUB_STATE_DIR, { recursive: true });
 
-  const { createSubagentManager, CHILD_TOOLS, CHILD_TOOLS_WRITE, REPAIR_PROMPT, mainAgentToolNames } =
-    await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
+  const {
+    createSubagentManager,
+    CHILD_READ_TOOLS,
+    CHILD_TOOLS,
+    CHILD_TOOLS_WRITE,
+    REPAIR_PROMPT,
+    mainAgentToolNames,
+  } = await import(pathToFileURL(path.join(NEST, 'subagents.mjs')).href);
   const { setDockerPresenceResolver } = await import(
     pathToFileURL(path.join(NEST, 'container-bash.mjs')).href
   );
@@ -800,6 +806,7 @@ async function main() {
       name: 'sweep-live',
       nodes: [{ id: 'hang-node', prompt: 'sweep hang probe', model: 'stub/stub-pro', thinking: 'off' }],
     },
+    env: 'main',
   });
   sweepWf.catch(() => {});
   await delay(300);
@@ -1430,6 +1437,189 @@ async function main() {
       !(writerRecs[0].customTools ?? []).some((t) => t.name === 'bash'),
     JSON.stringify([writerRecs[0]?.tools, (writerRecs[0]?.customTools ?? []).map((t) => t.name)]),
   );
+  const childTranscriptsFor = (labelRe) => {
+    const dir = path.join(SESSIONS_ROOT, '_subagents', 'parent-1');
+    return fs
+      .readdirSync(dir)
+      .filter((f) => f.startsWith('work.') && f.endsWith('.jsonl'))
+      .map((f) => ({
+        f: path.join(dir, f),
+        entries: fs
+          .readFileSync(path.join(dir, f), 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((l) => {
+            try {
+              return JSON.parse(l);
+            } catch {
+              return null;
+            }
+          }),
+      }))
+      .map((t) => ({
+        ...t,
+        book: t.entries.find((e) => e?.type === 'custom' && e?.customType === 'subagent-run'),
+      }))
+      .filter((t) => labelRe.test(String(t.book?.data?.label ?? '')));
+  };
+  const argvBeforeRefusal = dockerArgvLines().length;
+  appendChildRule({
+    match: 'ENV-REFUSED',
+    behavior: 'call-tool',
+    tool: 'workflow',
+    args: {
+      spec: {
+        name: 'env-refused',
+        nodes: [{ id: 'b', prompt: 'never runs', model: 'stub/stub-pro', thinking: 'off' }],
+      },
+      env: 'y',
+    },
+    reply: 'refused',
+  });
+  const envRefusedReply = await askTool.execute('env2c', {
+    companion: 'envcompanion',
+    message: 'ENV-REFUSED please',
+  });
+  const refusedRuns = childTranscriptsFor(/^env-refused/);
+  const refusedCompMsgs = fs
+    .readFileSync(compFileFor('envcompanion'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => {
+      try {
+        return JSON.parse(l);
+      } catch {
+        return null;
+      }
+    })
+    .filter((e) => e?.message?.role === 'toolResult' && e?.message?.toolName === 'workflow');
+  const refusedResult = refusedCompMsgs.at(-1)?.message;
+  report(
+    "a bound companion's workflow call passing env is refused naming its binding before any node runs",
+    textOf(envRefusedReply) === 'refused' &&
+      refusedRuns.length === 0 &&
+      refusedResult?.isError === true &&
+      refusedResult?.content?.[0]?.text ===
+        "workflow failed: env is refused — this caller is bound to 'x'; its children inherit the binding." &&
+      dockerArgvLines().length === argvBeforeRefusal,
+    JSON.stringify([
+      textOf(envRefusedReply),
+      refusedRuns.length,
+      refusedResult ?? null,
+      dockerArgvLines().length,
+      argvBeforeRefusal,
+    ]),
+  );
+  console.log('a main-bound companion opens the main lane for its workflow children');
+  writeFixtureRole({
+    name: 'mainrunner',
+    description: 'test main runner',
+    prompt: 'MAINRUNNER-CONTRACT-TEXT',
+    tier: 'low',
+    mode: 'read',
+    tools: ['workflow'],
+  });
+  appendChildRule({ match: 'MAINLANE hello', behavior: 'reply', reply: 'mainlane hello done' });
+  await askTool.execute('ml1', {
+    companion: 'mainlane',
+    message: 'MAINLANE hello',
+    role: 'mainrunner',
+    env: 'main',
+  });
+  const mlFile = compFileFor('mainlane');
+  const mlRecs = () => childSessions().filter((s) => s.file === mlFile);
+  appendChildRule({
+    match: 'MAINLANE KIDS',
+    behavior: 'call-tool',
+    tool: 'workflow',
+    args: {
+      spec: {
+        name: 'mainlane-kids',
+        nodes: [
+          { id: 'r', prompt: 'MAINLANE READ KID', model: 'stub/stub-pro', thinking: 'off' },
+          {
+            id: 'w',
+            prompt: 'MAINLANE WRITE KID',
+            model: 'stub/stub-pro',
+            thinking: 'off',
+            mode: 'write',
+          },
+        ],
+      },
+    },
+    reply: 'mainlane kids done',
+  });
+  appendChildRule({ match: 'MAINLANE READ KID', behavior: 'reply', reply: 'read kid done' });
+  appendChildRule({
+    match: 'MAINLANE WRITE KID',
+    behavior: 'call-tool',
+    tool: 'bash',
+    args: { command: 'echo mainlane-echo' },
+    reply: 'write kid done',
+  });
+  const mlKidsReply = await askTool.execute('ml2', {
+    companion: 'mainlane',
+    message: 'MAINLANE KIDS please',
+  });
+  const mlReadRec = childSessions().find((s) => path.basename(String(s.file ?? '')).startsWith('work.r.'));
+  const mlWriteRecs = childSessions().filter((s) =>
+    path.basename(String(s.file ?? '')).startsWith('work.w.'),
+  );
+  const mlWriteRec = mlWriteRecs.at(-1);
+  const mlWriteTranscript = mlWriteRec
+    ? fs
+        .readFileSync(mlWriteRec.file, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => {
+          try {
+            return JSON.parse(l);
+          } catch {
+            return null;
+          }
+        })
+    : [];
+  const mlWriteBash = mlWriteTranscript.find(
+    (e) => e?.message?.role === 'toolResult' && e?.message?.toolName === 'bash',
+  );
+  report(
+    'a main-bound companion keeps the read shape itself and its workflow children run on the main lane',
+    textOf(mlKidsReply) === 'mainlane kids done' &&
+      mlRecs().length === 1 &&
+      !mlRecs()[0].tools.includes('bash') &&
+      JSON.stringify((mlRecs()[0].customTools ?? []).map((t) => t.name)) === '["workflow"]',
+    JSON.stringify([
+      textOf(mlKidsReply),
+      mlRecs().length,
+      mlRecs()[0]?.tools,
+      (mlRecs()[0]?.customTools ?? []).map((t) => t.name),
+    ]),
+  );
+  report(
+    "the main-lane read child carries no bash in tools and no custom bash, and both children's cwd is the companion's session cwd",
+    JSON.stringify(mlReadRec?.tools) === JSON.stringify(CHILD_READ_TOOLS) &&
+      JSON.stringify((mlReadRec?.customTools ?? []).map((t) => t.name)) === '[]' &&
+      mlReadRec?.cwd === mlRecs()[0].cwd &&
+      mlWriteRec?.cwd === mlRecs()[0].cwd,
+    JSON.stringify([
+      mlReadRec?.tools,
+      (mlReadRec?.customTools ?? []).map((t) => t.name),
+      mlReadRec?.cwd,
+      mlWriteRec?.cwd,
+      mlRecs()[0]?.cwd,
+    ]),
+  );
+  report(
+    'the main-lane write child keeps the builtin bash and no custom bash, and its bash genuinely ran on the host',
+    JSON.stringify(mlWriteRec?.tools) === JSON.stringify(CHILD_TOOLS_WRITE) &&
+      JSON.stringify((mlWriteRec?.customTools ?? []).map((t) => t.name)) === '[]' &&
+      String(mlWriteBash?.message?.content?.[0]?.text ?? '').includes('mainlane-echo'),
+    JSON.stringify([
+      mlWriteRec?.tools,
+      (mlWriteRec?.customTools ?? []).map((t) => t.name),
+      mlWriteBash?.message ?? null,
+    ]),
+  );
   console.log('re-binding a companion to a new env on a later ask');
   const re = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const latestRoleEntry = (file) => {
@@ -1879,6 +2069,7 @@ async function main() {
         output: 'n',
         nodes: [{ id: 'n', role: 'scout', prompt: 'GRANT-CHILD please' }],
       },
+      env: 'main',
     }),
   );
   report('the workflow node with an ask-granting role completes', grantErr === null, grantErr ?? 'ok');
@@ -1887,14 +2078,14 @@ async function main() {
   );
   const grantCustom = (grantRecords[0]?.customTools ?? []).map((t) => t.name).sort();
   report(
-    'the scout child carries ask and bash in tools and exactly the ask and container-bash custom tools',
+    'the scout child (a main-lane read node) carries ask and no bash in tools and exactly the ask custom tool',
     grantRecords.length === 1 &&
       grantRecords[0].tools.includes('ask') &&
-      grantRecords[0].tools.includes('bash') &&
+      !grantRecords[0].tools.includes('bash') &&
       !grantRecords[0].tools.includes('env') &&
       !grantRecords[0].tools.includes('forum-write') &&
       !grantRecords[0].tools.includes('workflow') &&
-      JSON.stringify(grantCustom) === JSON.stringify(['ask', 'bash']) &&
+      JSON.stringify(grantCustom) === JSON.stringify(['ask']) &&
       (grantRecords[0].contract ?? '').includes('SCOUT-CONTRACT-TEXT'),
     JSON.stringify([grantRecords[0]?.tools, grantCustom]),
   );
@@ -1918,6 +2109,7 @@ async function main() {
         output: 'p',
         nodes: [{ id: 'p', role: 'librarian', prompt: 'PLAIN-CHILD please' }],
       },
+      env: 'main',
     }),
   );
   const controlRecords = childSessions().filter(

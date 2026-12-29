@@ -871,13 +871,13 @@ export function createSubagentManager({
             typebox.Type.Literal('digest'),
             typebox.Type.Literal('tags'),
           ],
-          { description: 'which read to perform' },
+          { description: 'the read to perform' },
         ),
         topic: typebox.Type.Optional(typebox.Type.String({ description: 'topic id or slug (show)' })),
-        id: typebox.Type.Optional(typebox.Type.Integer({ description: 'post id - show that post (show)' })),
+        id: typebox.Type.Optional(typebox.Type.Integer({ description: 'post id to show (show)' })),
         depth: typebox.Type.Optional(
           typebox.Type.Integer({
-            description: 'show by id: neighborhood levels around the post (0 = the post alone) (show)',
+            description: 'neighborhood levels around a post id; 0 = the post alone (show)',
           }),
         ),
         query: typebox.Type.Optional(typebox.Type.String({ description: 'search text (search)' })),
@@ -888,23 +888,23 @@ export function createSubagentManager({
           }),
         ),
         includeArchived: typebox.Type.Optional(
-          typebox.Type.Boolean({ description: 'include topics tagged archived (topics, search)' }),
+          typebox.Type.Boolean({ description: 'include archived topics (topics, search)' }),
         ),
         since: typebox.Type.Optional(
           typebox.Type.String({
-            description: 'only topics active since this (Nd like 7d, or an ISO date) (digest)',
+            description: 'only topics active since this (Nd like 7d or ISO date) (digest)',
           }),
         ),
         days: typebox.Type.Optional(
-          typebox.Type.String({ description: 'telemetry window in days for the digest join (digest)' }),
+          typebox.Type.String({ description: 'telemetry window in days (digest)' }),
         ),
         offset: typebox.Type.Optional(
           typebox.Type.Integer({
-            description: 'paging offset: rendered lines (show) or topic rows (topics)',
+            description: 'paging offset: lines (show) or topic rows (topics)',
           }),
         ),
         limit: typebox.Type.Optional(
-          typebox.Type.Integer({ description: 'paging limit: max lines (show) or max topics (topics)' }),
+          typebox.Type.Integer({ description: 'paging limit: lines (show) or topics (topics)' }),
         ),
       }),
       async execute(_callId, params) {
@@ -997,35 +997,32 @@ export function createSubagentManager({
             typebox.Type.Literal('untag'),
             typebox.Type.Literal('group'),
           ],
-          { description: 'which write to perform' },
+          { description: 'the write to perform' },
         ),
         title: typebox.Type.Optional(typebox.Type.String({ description: 'topic title (post)' })),
         body: typebox.Type.Optional(typebox.Type.String({ description: 'body text (post, reply)' })),
         tags: typebox.Type.Optional(
           typebox.Type.Array(typebox.Type.String(), {
-            description: 'tags (post: initial topic tags; tag/untag: tags to add/remove; group: members)',
+            description: 'tags (post: initial tags; tag/untag: add/remove; group: members)',
           }),
         ),
         topic: typebox.Type.Optional(typebox.Type.String({ description: 'topic id or slug (tag, untag)' })),
         group: typebox.Type.Optional(typebox.Type.String({ description: 'exclusive group name (group)' })),
         dissolve: typebox.Type.Optional(
-          typebox.Type.Boolean({ description: 'dissolve the group instead of declaring it (group)' }),
+          typebox.Type.Boolean({ description: 'dissolve instead of declare (group)' }),
         ),
         id: typebox.Type.Optional(typebox.Type.Integer({ description: 'post id to reply to (reply)' })),
         excerpt: typebox.Type.Optional(
           typebox.Type.String({
-            description:
-              'grounding excerpt quoting the tool result or instruction text (post: required when tags include tool:*/skill:*; reply: optional)',
+            description: 'grounding excerpt (post: required with tool:*/skill:* tags; reply: optional)',
           }),
         ),
         session: typebox.Type.Optional(
-          typebox.Type.String({ description: 'session file path for grounding (post, reply)' }),
+          typebox.Type.String({ description: 'session file path (post, reply)' }),
         ),
-        entry: typebox.Type.Optional(
-          typebox.Type.String({ description: 'session entry id for grounding (post, reply)' }),
-        ),
+        entry: typebox.Type.Optional(typebox.Type.String({ description: 'session entry id (post, reply)' })),
         ref: typebox.Type.Optional(
-          typebox.Type.String({ description: 'provenance reference, e.g. a commit id (post, reply)' }),
+          typebox.Type.String({ description: 'provenance, e.g. a commit id (post, reply)' }),
         ),
       }),
       async execute(_callId, params) {

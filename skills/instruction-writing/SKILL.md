@@ -14,7 +14,7 @@ Read on demand; a line's keywords name when.
 - **`reference/the-rule.md`** — before writing a judgment conditional, a size rule, a "when it matters"
 - **`reference/the-three-kinds.md`** — writing or revising a manual, a skill, a role file
 - **`reference/their-maintenance.md`** — a fact changed: which kind takes it, which pointers move
-- **`reference/the-pruning.md`** — a pruning pass over an existing manual, skill or role — restated rules, explainable text, misplaced procedure
+- **`reference/the-pruning.md`** — after authoring any instruction file, a pass over grown text — restated rules, explainable text, misplaced procedure
 - **`reference/tool-descriptions.md`** — before adding or rewording a tool (`description`, `promptSnippet`, `promptGuidelines`)
 - **`reference/the-index.md`** — a manual's theme-reference list, a skill's reference index, an index line's wording
 - **`guard/check-skill-docs.mjs`** — after writing a skill-like doc: frontmatter, names, absolute paths, indexed references, forbidden terms

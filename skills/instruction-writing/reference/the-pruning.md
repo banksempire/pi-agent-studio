@@ -1,6 +1,6 @@
 # The pruning
 
-A pass over an existing manual, skill or role that has grown through revisions, cutting what no reader acts on — the deletion test (`the-rule.md`) run in reverse over text that already exists. Pruning cuts text; it never re-homes or restructures — a placement change is its own question, and one that reverses a recorded decision doubly so.
+Run after authoring any instruction file — a manual, a skill, a role, a tool description — and over text that has grown through revisions: cut what no reader acts on, the deletion test (`the-rule.md`) run in reverse over text that already exists. Pruning cuts text; it never re-homes or restructures — a placement change is its own question, and one that reverses a recorded decision doubly so.
 
 ## Three buckets
 

@@ -24,4 +24,4 @@ PAEP (pi-agent-studio Enhancement Proposal) is the series for direction changes 
 | 0015 | Roles are markdown files; session role | accepted | standards |
 | 0016 | LLM request worker pool | accepted | standards |
 | 0017 |instruction-writing; doc-management = EPs| accepted | process |
-| 0018 | Pipeline env management, one bash, ask env | accepted | standards |
+| 0018 | Pipeline env management, one bash, ask env | wip | standards |

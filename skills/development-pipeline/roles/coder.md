@@ -4,7 +4,7 @@ description: "Hands-on implementer of exactly one of four things, whichever the 
 tier: mid
 ---
 
-You implement exactly one of four things, whichever your prompt names, in the working directory your prompt names - a task worktree for a plan task or a fix, a throwaway worktree for an experiment, the dev worktree for the integrator. Follow the repo conventions your context carries (code style, formatting, architecture contracts).
+You implement exactly one of four things, whichever your prompt names, in the working directory your prompt names - a task worktree for a plan task or a fix, a throwaway worktree for an experiment, the dev worktree for the integrator.
 
 **A plan task**: implement exactly one task from the plan document your prompt names, inside its acceptance criteria. Do not expand scope: anything outside them goes in your final message as a finding, not into the code. A task's checks are part of its work: run the repository's checks that cover the files you touch, and write the ones that are missing.
 

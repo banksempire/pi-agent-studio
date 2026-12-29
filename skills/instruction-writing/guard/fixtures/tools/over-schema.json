@@ -1,0 +1,60 @@
+{
+  "name": "archive",
+  "description": "Walk an archive by shelf and box. A walk returns the shelf manifest; paging continues a walk.",
+  "promptSnippet": "Walk an archive by shelf and box",
+  "promptGuidelines": ["Use it when the shelf is known; the census lists shelves."],
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "command": {
+        "type": "string",
+        "description": "which walk to perform: shelves, boxes, items, census, or export \u2014 the command names the walk and the parameters it takes"
+      },
+      "shelf": {
+        "type": "string",
+        "description": "shelf id, letters then digits, never padded (shelves, boxes)"
+      },
+      "box": {
+        "type": "string",
+        "description": "box id on the shelf, digits only, unique inside its shelf (boxes, items)"
+      },
+      "item": {
+        "type": "string",
+        "description": "item id inside the box, the box and the shelf name it (items)"
+      },
+      "query": {
+        "type": "string",
+        "description": "search text over titles and notes; quoted phrases keep their words together (census)"
+      },
+      "filter": {
+        "type": "string",
+        "description": "filter expression over eras and tags, the same grammar the census prints (census, export)"
+      },
+      "since": {
+        "type": "string",
+        "description": "only items shelved since this date, ISO or Nd form (export)"
+      },
+      "depth": {
+        "type": "number",
+        "description": "levels of the neighborhood around an item, 0 is the item alone (items)"
+      },
+      "offset": {
+        "type": "number",
+        "description": "paging offset: rows to skip before the first returned row (census, export)"
+      },
+      "limit": {
+        "type": "number",
+        "description": "paging limit: rows to return, the walk caps it (census, export)"
+      },
+      "format": {
+        "type": "string",
+        "description": "export format, csv or json, default csv (export)"
+      },
+      "notes": {
+        "type": "string",
+        "description": "a note to attach to the walk, returned with the manifest (items, export)"
+      }
+    },
+    "required": ["command"]
+  }
+}

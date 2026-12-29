@@ -1,0 +1,6 @@
+---
+name: long-description
+description: "A description that runs past the cap for the always-loaded layer: it keeps talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking and talking."
+---
+
+A skill body with a description past the description cap.

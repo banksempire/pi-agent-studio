@@ -5,6 +5,7 @@ const { spawnSync } = require('node:child_process');
 
 const PRODUCT_ROOT = path.join(__dirname, '..');
 const PRODUCT_SKILLS = path.join(PRODUCT_ROOT, 'skills');
+const AGENTS_SKILLS = path.join(PRODUCT_ROOT, '.agents', 'skills');
 const GUARD = path.join(PRODUCT_SKILLS, 'instruction-writing', 'guard', 'check-skill-docs.mjs');
 const LEAKS = path.join(PRODUCT_ROOT, 'scripts', 'skill-leaks.json');
 
@@ -118,11 +119,22 @@ function writeSkill(dir, name, body) {
     mentions.join(', '),
   );
 
-  const guard = runGuard(['--self-test', '--forbid-file', LEAKS, PRODUCT_SKILLS]);
+  const guardInputs = [PRODUCT_SKILLS];
+  if (fs.existsSync(AGENTS_SKILLS)) guardInputs.push(AGENTS_SKILLS);
+  const guard = runGuard(['--self-test', '--forbid-file', LEAKS, ...guardInputs]);
   report(
     'the portable guard passes over the product skills (structure, roles.json, cross-skill roles, forbidden terms from the data)',
     guard.status === 0,
     guard.error ? String(guard.error.message ?? guard.error) : `exit ${guard.status}`,
+  );
+  report(
+    "the repository's .agents/skills are guarded with the product skills — frontmatter, the description cap, indexed references",
+    !fs.existsSync(AGENTS_SKILLS) ||
+      (guard.status === 0 &&
+        /description within 600 characters — .*doc-management[/\\]SKILL\.md/.test(guard.stdout)),
+    fs.existsSync(AGENTS_SKILLS)
+      ? 'the description-cap line covers .agents/skills/doc-management'
+      : 'no .agents/skills in this checkout',
   );
 
   const leakRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'check-skills-leak-'));

@@ -8,6 +8,7 @@
     "pi-agent-studio": "node bin/pi-agent-studio.mjs",
     "build": "vue-tsc --noEmit && vite build",
     "check:authapi": "node scripts/check-auth-api.cjs",
+    "check:caps": "node scripts/check-caps.cjs",
     "check:backend-restart": "node scripts/check-backend-restart.cjs",
     "check:bubble-anchor": "node scripts/check-bubble-anchor.cjs",
     "check:chat-idempotency": "node scripts/check-chat-idempotency.cjs",

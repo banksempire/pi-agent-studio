@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const LABEL_FRONTMATTER = 'frontmatter parses';
 const LABEL_NAME = 'name matches the directory or file stem';
 const LABEL_DESCRIPTION = 'description present';
+const labelDescriptionCap = (cap) => `description within ${cap} characters`;
 const LABEL_ROLES = 'role files parse and name-match';
 const LABEL_ABSOLUTE = 'references carry no absolute paths';
 const LABEL_INDEXED = 'every reference/*.md is indexed by SKILL.md';
@@ -13,13 +14,15 @@ const LABEL_ROLES_JSON = 'a skill ships no roles.json';
 const LABEL_CROSS_ROLES = "names no other skill's roles";
 const LABEL_FORBIDDEN = 'carries no forbidden term';
 const LABEL_NOT_FOUND = 'not found';
+const DEFAULT_DESCRIPTION_CAP = 600;
 const FIXTURE_DIR_NAME = 'fixtures';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.join(SCRIPT_DIR, 'fixtures');
 const FORBID_FILE = path.join(FIXTURES, 'forbid.json');
 const HEADER =
-  'check:skill-docs — skill documents: frontmatter, names, descriptions, role files, absolute paths, indexed references, roles.json, cross-skill roles, forbidden terms';
-const USAGE = 'usage: node check-skill-docs.mjs [--self-test] [--forbid-file <json>] <path>…';
+  'check:skill-docs — skill documents: frontmatter, names, descriptions, the description cap, role files, absolute paths, indexed references, roles.json, cross-skill roles, forbidden terms';
+const USAGE =
+  'usage: node check-skill-docs.mjs [--self-test] [--max-description <characters>] [--forbid-file <json>] <path>…';
 const URL_REGION = /[a-zA-Z][a-zA-Z0-9+.-]*:[/][/][^\s)]*/g;
 const ROOTED_TOKEN = /\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*/g;
 const TOKEN_BOUNDARY = /^[\s([{<"']/;
@@ -210,7 +213,7 @@ function findDetail(findings) {
   return findings.map((f) => `line ${f.line}: ${f.token}`).join('; ');
 }
 
-function pushFrontmatterChecks(out, file, fm, expectedName, what) {
+function pushFrontmatterChecks(out, file, fm, expectedName, what, caps) {
   pushAssertion(out, LABEL_FRONTMATTER, file, fm.ok, fm.reason);
   pushAssertion(
     out,
@@ -226,6 +229,16 @@ function pushFrontmatterChecks(out, file, fm, expectedName, what) {
     fm.description !== null && fm.description !== '',
     descriptionDetail(fm.description),
   );
+  if (fm.description !== null && fm.description !== '') {
+    const length = fm.description.length;
+    pushAssertion(
+      out,
+      labelDescriptionCap(caps.description),
+      file,
+      length <= caps.description,
+      `${length} characters (cap ${caps.description})`,
+    );
+  }
 }
 
 function pushAbsoluteCheck(out, file, text) {
@@ -233,7 +246,7 @@ function pushAbsoluteCheck(out, file, text) {
   pushAssertion(out, LABEL_ABSOLUTE, file, findings.length === 0, findDetail(findings));
 }
 
-function checkDoc(file, out, forbidData) {
+function checkDoc(file, out, forbidData, caps) {
   let text;
   try {
     text = readText(file);
@@ -241,7 +254,7 @@ function checkDoc(file, out, forbidData) {
     pushAssertion(out, LABEL_FRONTMATTER, file, false, errorMessage(err));
     return;
   }
-  pushFrontmatterChecks(out, file, parseFrontmatter(text), stemOf(file), 'file stem');
+  pushFrontmatterChecks(out, file, parseFrontmatter(text), stemOf(file), 'file stem', caps);
   pushAbsoluteCheck(out, file, text);
   pushForbiddenCheck(out, file, text, stemOf(file), forbidData);
 }
@@ -288,7 +301,7 @@ function checkReferences(dir, skillMdText, out, skillName, forbidData) {
   }
 }
 
-function checkSkill(dir, out, forbidData) {
+function checkSkill(dir, out, forbidData, caps) {
   const skillMd = path.join(dir, 'SKILL.md');
   let text;
   try {
@@ -299,7 +312,7 @@ function checkSkill(dir, out, forbidData) {
   }
   const fm = parseFrontmatter(text);
   const skillName = fm.name ?? path.basename(dir);
-  pushFrontmatterChecks(out, skillMd, fm, path.basename(dir), 'directory');
+  pushFrontmatterChecks(out, skillMd, fm, path.basename(dir), 'directory', caps);
   pushForbiddenCheck(out, skillMd, text, skillName, forbidData);
   const rolesDir = path.join(dir, 'roles');
   if (fs.existsSync(rolesDir) && fs.statSync(rolesDir).isDirectory()) {
@@ -375,7 +388,7 @@ function checkCrossSkillRoles(skills, out) {
   }
 }
 
-function scanInputs(inputs, forbidData) {
+function scanInputs(inputs, forbidData, caps) {
   const out = [];
   const seen = new Set();
   const missing = new Set();
@@ -383,7 +396,7 @@ function scanInputs(inputs, forbidData) {
     if (seen.has(p)) return;
     seen.add(p);
     if (hasSkillMd(p)) {
-      checkSkill(p, out, forbidData);
+      checkSkill(p, out, forbidData, caps);
       return;
     }
     const entries = fs.readdirSync(p, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
@@ -392,10 +405,10 @@ function scanInputs(inputs, forbidData) {
       if (entry.name === FIXTURE_DIR_NAME) continue;
       const entryPath = path.join(p, entry.name);
       if (entry.isDirectory() && hasSkillMd(entryPath)) {
-        checkSkill(entryPath, out, forbidData);
+        checkSkill(entryPath, out, forbidData, caps);
         skills.push(entryPath);
       } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
-        checkDoc(entryPath, out, forbidData);
+        checkDoc(entryPath, out, forbidData, caps);
       }
     }
     checkCrossSkillRoles(skills, out);
@@ -410,7 +423,7 @@ function scanInputs(inputs, forbidData) {
       continue;
     }
     if (st.isDirectory()) visit(p);
-    else if (st.isFile() && p.toLowerCase().endsWith('.md')) checkDoc(p, out, forbidData);
+    else if (st.isFile() && p.toLowerCase().endsWith('.md')) checkDoc(p, out, forbidData, caps);
   }
   for (const m of missing) {
     out.push({
@@ -450,7 +463,7 @@ function describeFails(fails, expected) {
   return `expected ${expected}, got ${fails.length}: ${got}`;
 }
 
-function selfTestRun() {
+function selfTestRun(caps) {
   let forbidData = null;
   let forbidWhy = null;
   try {
@@ -461,6 +474,7 @@ function selfTestRun() {
   const entries = scanInputs(
     [FIXTURES, path.join(FIXTURES, 'cross-skill'), path.join(FIXTURES, 'cross-skill-ref')],
     forbidData,
+    caps,
   );
   const groups = new Map();
   for (const e of entries) {
@@ -481,6 +495,7 @@ function selfTestRun() {
     ['comment-description', LABEL_FRONTMATTER],
     ['misnamed-skill', LABEL_NAME],
     ['no-description', LABEL_DESCRIPTION],
+    ['long-description', labelDescriptionCap(caps.description)],
     ['misnamed-role', LABEL_ROLES],
     ['absolute-path', LABEL_ABSOLUTE],
     ['unindexed', LABEL_INDEXED],
@@ -540,7 +555,7 @@ function selfTestRun() {
   cases.push(['excepted — zero failures', excepted.length === 0, describeFails(excepted, 'zero failures')]);
   cases.push([
     'the self-test sees every fixture directory',
-    groups.size === 15,
+    groups.size === 16,
     `saw ${groups.size} fixture directories`,
   ]);
   let ok = true;
@@ -558,11 +573,21 @@ function usage() {
 function main(argv) {
   let selfTest = false;
   let forbidFile = null;
+  const caps = { description: DEFAULT_DESCRIPTION_CAP };
   const inputs = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--self-test') selfTest = true;
-    else if (a === '--forbid-file') {
+    else if (a === '--max-description') {
+      const value = Number(argv[i + 1]);
+      if (!Number.isInteger(value) || value <= 0) {
+        console.error('check:skill-docs: --max-description needs a positive integer');
+        usage();
+        return 2;
+      }
+      caps.description = value;
+      i += 1;
+    } else if (a === '--forbid-file') {
       const value = argv[i + 1];
       if (value === undefined) {
         console.error('check:skill-docs: --forbid-file needs a path');
@@ -589,12 +614,12 @@ function main(argv) {
   console.log(HEADER);
   let failed = false;
   if (selfTest) {
-    const ok = selfTestRun();
+    const ok = selfTestRun(caps);
     console.log(ok ? 'check:skill-docs self-test OK' : 'check:skill-docs self-test FAILED');
     failed = !ok || failed;
   }
   if (inputs.length > 0) {
-    failed = !printResults(scanInputs(inputs, forbidData)) || failed;
+    failed = !printResults(scanInputs(inputs, forbidData, caps)) || failed;
     console.log(failed ? 'check:skill-docs FAILED' : 'check:skill-docs OK');
   } else if (!selfTest) {
     usage();

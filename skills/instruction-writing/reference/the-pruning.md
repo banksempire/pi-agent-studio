@@ -8,6 +8,10 @@ Run after authoring any instruction file — a manual, a skill, a role, a tool d
 - **Misplaced procedure** — how-to in the wrong reader's file: the caller's procedure inside the worker's reference; a tool's mechanics restated in a skill whose readers hold the tool — the description rides every holder's prompt, so the skill keeps only the delta the description lacks.
 - **Restated rules** — one rule, several homes: keep the file its reader actually loads, cut the rest. Two duplications are by design: a role restates what it must stand alone on; a frontmatter description carries one routing clause.
 
+## Shrink to budget
+
+After the buckets, when a char cap still presses (`the-rule.md`), compress what remains toward the cap: the same rules in fewer characters — compression, distinct from deletion. No semantic loss, ever: every rule and fact survives a trim, terser, never lost; what cannot compress moves to the reference the file points at (the convention's §7 valve), never silently deleted. The after-cutting verification below checks compressions as hard as cuts — a densified sentence must still state its rule.
+
 ## Before cutting
 
 - Map who loads what — a manual in the working directory's chain loads on every call, a skill and its references on demand, a tool's description in every holder's prompt, a child holds a smaller tool set: a home the reader never opens is not a home.

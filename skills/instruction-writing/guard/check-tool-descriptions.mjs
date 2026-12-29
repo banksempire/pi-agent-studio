@@ -11,14 +11,15 @@ const LABEL_REPEAT = 'no promptGuidelines sentence repeats the description';
 const labelDescription = (cap) => `description present and under ${cap} bytes`;
 const labelSnippet = (cap) => `promptSnippet present and under ${cap} bytes`;
 const labelGuideline = (cap) => `each promptGuideline under ${cap} bytes`;
-const DEFAULT_CAPS = { description: 800, snippet: 120, guideline: 300 };
+const labelSchema = (cap) => `parameters schema under ${cap} bytes`;
+const DEFAULT_CAPS = { description: 800, snippet: 120, guideline: 300, schema: 1200 };
 const MIN_SENTENCE = 40;
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.join(SCRIPT_DIR, 'fixtures', 'tools');
 const HEADER =
-  'check:tool-descriptions — tool definitions: description and snippet under their caps, no name prefix, every parameter described, no sentence repeated in the guidelines, guidelines short';
+  'check:tool-descriptions — tool definitions: description and snippet under their caps, the parameters schema under its budget, no name prefix, every parameter described, no sentence repeated in the guidelines, guidelines short';
 const USAGE =
-  'usage: node check-tool-descriptions.mjs [--self-test] [--max-description <bytes>] [--max-snippet <bytes>] [--max-guideline <bytes>] (<file.json> | -)…';
+  'usage: node check-tool-descriptions.mjs [--self-test] [--max-description <bytes>] [--max-snippet <bytes>] [--max-guideline <bytes>] [--max-schema <bytes>] (<file.json> | -)…';
 const NAME = 'check:tool-descriptions';
 
 function bytes(text) {
@@ -82,6 +83,15 @@ function checkTool(def, file, caps, out) {
     tool,
     bare.length === 0,
     bare.length === 0 ? '' : `no description: ${bare.join(', ')}`,
+  );
+  const schemaBytes = bytes(JSON.stringify(def.parameters ?? {}));
+  push(
+    out,
+    labelSchema(caps.schema),
+    file,
+    tool,
+    schemaBytes <= caps.schema,
+    `${schemaBytes} bytes (cap ${caps.schema})`,
   );
   const guidelines = Array.isArray(def.promptGuidelines) ? def.promptGuidelines : [];
   const repeated = sentences(def.description).find((sentence) =>
@@ -168,6 +178,7 @@ function selfTestRun(caps) {
     ['no-snippet.json', labelSnippet(caps.snippet)],
     ['prefixed-snippet.json', LABEL_PREFIX],
     ['undescribed-param.json', LABEL_PARAMS],
+    ['over-schema.json', labelSchema(caps.schema)],
     ['repeated-guideline.json', LABEL_REPEAT],
     ['long-guideline.json', labelGuideline(caps.guideline)],
     ['malformed.txt', LABEL_JSON],
@@ -185,7 +196,7 @@ function selfTestRun(caps) {
   ]);
   cases.push([
     'the self-test sees every fixture file',
-    files.length === 9,
+    files.length === 10,
     `saw ${files.length} fixture files`,
   ]);
   let ok = true;
@@ -208,6 +219,7 @@ function main(argv) {
     '--max-description': 'description',
     '--max-snippet': 'snippet',
     '--max-guideline': 'guideline',
+    '--max-schema': 'schema',
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];

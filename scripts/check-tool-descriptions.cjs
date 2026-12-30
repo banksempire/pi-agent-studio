@@ -61,8 +61,8 @@ async function main() {
       ok.out.trim().split('\n').slice(-2).join(' | '),
     );
     report(
-      'every shipped tool was checked (seven checks per tool)',
-      /^35 checks, 0 failures$/.test(summary),
+      'every shipped tool was checked (eight checks per tool)',
+      /^40 checks, 0 failures$/.test(summary),
       summary,
     );
 
@@ -77,6 +77,22 @@ async function main() {
       'a shipped tool with a name-prefixed snippet fails the guard naming the rule',
       red.code === 1 && /FAIL promptSnippet carries no name prefix/.test(red.out),
       red.out.trim().split('\n').slice(-2).join(' | '),
+    );
+    const inflated = path.join(tmp, 'inflated.json');
+    const inflatedDef = { ...defs.find((d) => d.name === 'forum-write') };
+    inflatedDef.parameters = {
+      ...inflatedDef.parameters,
+      properties: {
+        ...inflatedDef.parameters.properties,
+        filler: { type: 'string', description: 'x'.repeat(400) },
+      },
+    };
+    fs.writeFileSync(inflated, JSON.stringify([inflatedDef]));
+    const schemaRed = runGuard(inflated);
+    report(
+      'a shipped tool with an inflated parameters schema fails the guard naming the budget',
+      schemaRed.code === 1 && /FAIL parameters schema under 1200 bytes/.test(schemaRed.out),
+      schemaRed.out.trim().split('\n').slice(-2).join(' | '),
     );
     const self = runGuardWithSelfTest();
     report(
